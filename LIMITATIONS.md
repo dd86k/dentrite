@@ -43,7 +43,8 @@ Known gaps, by area.
 
 ## Images
 
-- SDL3_image is only loaded at run time, no configuration links it.
+- SDL3_image is only loaded at run time, no configuration links it. Without it only PNG loads.
+- PNG: 16-bit samples keep their high byte, gamma, color profiles and APNG frames are ignored.
 - One texture per image, no atlas, so many images split batches.
 - SVGs load at their own size, not the display scale.
 - No mipmaps (below half size aliases), no rounded corners.

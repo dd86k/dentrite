@@ -1,7 +1,8 @@
 /// Pictures to draw: premultiplied RGBA8 pixels in memory, which each renderer uploads when first drawn.
 ///
-/// Files are decoded elsewhere, such as by `dentrite.sdlimage` in `dentrite:sdl3`. A renderer keeps a texture
-/// per image while it is drawn and frees it some frames after it stops being drawn, so images need no disposing.
+/// `dentrite.png` decodes PNG files, `dentrite.sdlimage` in `dentrite:sdl3` the other formats. A renderer keeps a
+/// texture per image while it is drawn and frees it some frames after it stops being drawn, so images need no
+/// disposing.
 module dentrite.image;
 
 import dentrite.geom : Size;

@@ -1195,7 +1195,7 @@ Node progressPage()
 }
 
 /// Images: pictures drawn in code shown in each fit, tinted, at 2x density and in an island, and files opened
-/// through SDL3_image when it is there.
+/// through SDL3_image, PNG only without it.
 Node imagesPage(Gallery g)
 {
     Image land = landscape(96, 64);
@@ -1204,9 +1204,8 @@ Node imagesPage(Gallery g)
     Image scene = landscape(24, 24);
     Image dot = ringImage(24);
     Signal!Image opened = signal!Image(null);
-    Signal!string status = signal(canLoadImages() ? "Nothing opened yet" : "SDL3_image was not found, so files "
-        ~ "cannot be opened. DENTRITE_SDL_IMAGE names its file.");
-    Signal!bool canOpen = signal(canLoadImages());
+    Signal!string status = signal(canLoadImages() ? "Nothing opened yet" : "SDL3_image was not found, so only PNG "
+        ~ "files open. DENTRITE_SDL_IMAGE names its file.");
 
     /// Loads the first chosen file, or shows why not.
     void picked(string[] paths)
@@ -1265,8 +1264,7 @@ Node imagesPage(Gallery g)
             captioned("ui.imageView, cover", framed(island((Ui ui) { ui.imageView(land, Fit.cover); }), 200, 60)),
         )),
         section("From a file", column(gap: 8, cross: CrossAlign.start)(
-            button("Open image", onClick: () { g.host.fileDialog(FileDialogKind.open, &picked, types); },
-                enabled: &canOpen.get),
+            button("Open image", onClick: () { g.host.fileDialog(FileDialogKind.open, &picked, types); }),
             framed(imageView(() => opened.get), 320, 200),
             label(&status.get, "muted", wrap: true),
         )),

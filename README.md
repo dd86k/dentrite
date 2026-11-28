@@ -65,7 +65,7 @@ Tested with ldc2 1.40 and dmd 2.110 on Debian 13.
 
 ```sh
 apt install libsdl3-dev libfreetype-dev libharfbuzz-dev # required deps
-apt install libsdl3-image-dev      # optional, image files, loaded at run time
+apt install libsdl3-image-dev      # optional, image files other than PNG, loaded at run time
 dub test                           # test every subpackage, from the repo root
 dub test :core                     # test core library, no SDL needed
 rdmd tools/apidoc.d                # builds API reference into bin/apidoc/
@@ -126,7 +126,7 @@ dynamic configuration.
 | `dock.d` | Docking: tabs, splitters, floating panes, layout save and restore. |
 | `access.d` | Accessibility tree, diffed per frame. |
 | `text.d` | Fonts with fallback, shaping cache, wrapping, glyph atlas. |
-| `image.d` | Premultiplied RGBA8 images. |
+| `image.d`, `png.d` | Premultiplied RGBA8 images, PNG reading and writing. |
 | `draw.d` | Draw commands, tessellator, batches, layer compositor. |
 | `host.d` | Window contents: input routing, focus, keys, frames, screenshots. |
 | `platform.d` | `Platform` and `Renderer` interfaces, events, window options. |
@@ -151,7 +151,7 @@ dynamic configuration.
 | `sdl3.d`, `c/sdl.d` | SDL3 platform: window, events, clipboard, cursors, file dialogs, tray icons. |
 | `deadkeys.d`, `c/wayland.d` | Dead keys on Wayland without an input method. |
 | `accesskit.d`, `c/accesskit.d` | AccessKit adapter. |
-| `sdlimage.d`, `c/sdlimage.d` | Image files through SDL3_image. |
+| `sdlimage.d`, `c/sdlimage.d` | Image files through SDL3_image, PNG without it. |
 
 ### Environment variables
 

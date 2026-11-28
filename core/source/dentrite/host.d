@@ -2222,7 +2222,7 @@ class Host : Services
         }
     }
 
-    /// Sets the icon the window system shows for the window, such as one from `loadImage`. Several sizes let
+    /// Sets the icon the window system shows for the window, such as one from `loadPNG`. Several sizes let
     /// it pick the closest: `h.icon(icon16, icon32, icon64)`.
     void icon(Image[] sizes...)
     {
