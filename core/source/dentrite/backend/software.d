@@ -506,3 +506,20 @@ unittest
     assert(px(0, 4) == 0xff000080, "tinted to half");
     assert(px(4, 4) == 0xffffff00 && px(5, 5) == 0xffffff00);
 }
+
+// A shadow with a blur wider than twice its radius blends every pixel once, so none is darker than its core.
+unittest
+{
+    DrawList l;
+    l.shadow(Rect(20, 20, 60, 40), 8, 24, Color(0, 0, 0, 0x80));
+    FrameMesh m = new FrameMesh;
+    Tessellator t;
+    t.run(l, m, 100, 80);
+    SoftwareRenderer r = new SoftwareRenderer;
+    r.render(m, new GlyphAtlas(64, 64), Color(255, 255, 255, 255));
+    foreach (uint p; r.pixels)
+    {
+        assert((p & 0xff) >= 127, "blended twice");
+    }
+    assert((r.pixels[40 * 100 + 50] & 0xff) == 127, "solid core");
+}

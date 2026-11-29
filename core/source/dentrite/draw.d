@@ -661,14 +661,38 @@ struct Tessellator
         }
     }
 
-    /// Soft shadow: the rect with a fade as wide as the blur.
+    /// Soft shadow: the rect with a fade as wide as the blur, centered on its outline.
+    /// NOTE: the core is an inset rounded rect, so blurs over twice the radius do not fold the corners.
     private void shadow(const ref DrawCmd c)
     {
         Rect p = snapRect(c.r);
         float radius = min(c.radius * ppp, min(p.w, p.h) / 2);
-        float blur = max(1f, c.width * ppp);
-        roundedPath(p, radius, segmentsFor(radius + blur));
-        fillConvex(scratch, c.fill.premul, blur);
+        float h = max(1f, c.width * ppp) / 2;
+        int seg = segmentsFor(radius + h);
+        outer.length = 0;
+        outer.assumeSafeAppend();
+        roundedPathInto(outer, p.inset(-h), radius + h, seg);
+        inner.length = 0;
+        inner.assumeSafeAppend();
+        roundedPathInto(inner, p.inset(min(h, min(p.w, p.h) / 2)), max(0f, radius - h), seg);
+        size_t n = inner.length;
+        uint base = cast(uint) nv;
+        float uv = GlyphAtlas.whiteUV;
+        uint color = c.fill.premul;
+        foreach (size_t i; 0 .. n)
+        {
+            vertex(inner[i].x, inner[i].y, uv, uv, color);
+            vertex(outer[i].x, outer[i].y, uv, uv, 0);
+        }
+        foreach (uint i; 1 .. cast(uint) n - 1)
+        {
+            triangle(base, base + 2 * i, base + 2 * (i + 1));
+        }
+        foreach (uint i; 0 .. cast(uint) n)
+        {
+            uint j = (i + 1) % cast(uint) n;
+            quad(base + 2 * i, base + 2 * i + 1, base + 2 * j + 1, base + 2 * j);
+        }
     }
 
     /// Filled convex polygon in logical points.
