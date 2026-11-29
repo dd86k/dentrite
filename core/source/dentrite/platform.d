@@ -37,11 +37,12 @@ struct WindowOptions
     double maxFps = 120;         /// frame rate cap, for when vsync does not limit it
     RendererKind renderer;       /// renderer drawing the frames
     string[FontKind.max + 1] fonts; /// font file for each `FontKind` slot
-    /// Font file bytes for each slot, such as from `import("Inter.otf")`, used over `fonts` where not empty.
-    immutable(ubyte)[][FontKind.max + 1] fontData;
+    /// Font of each slot by path or bytes, such as `FontFile(data: import("Inter.otf"))` or `findFont("Inter")`,
+    /// used over `fonts` where set.
+    FontFile[FontKind.max + 1] fontFiles;
     string[] fallbackFonts;      /// files for characters the slot fonts lack, tried in order
     FontFile[] fallbackFontData; /// fallback fonts tried before `fallbackFonts`, by path or bytes
-    bool systemFallbacks = true; /// after `fallbackFonts`, try well-known system fonts, see `systemFallbackFonts`
+    bool systemFallbacks = true; /// after `fallbackFonts`, try system fonts, see `systemFallbackFonts`
     string themePath;            /// theme file, reloadable with Ctrl+R
     /// Validates every style the app reads, throws on errors. By default checks `LibraryStyles` only, so app
     /// sections fail it.

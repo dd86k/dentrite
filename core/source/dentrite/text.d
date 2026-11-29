@@ -30,20 +30,30 @@ enum FontKind : ubyte
     mono,     /// fixed pitch, for addresses, bytes and code
 }
 
-/// Font file by path or by its bytes, such as `FontFile(data: import("Inter.otf"))`.
+/// Font file by path or by its bytes, such as `FontFile(data: import("Inter.otf"))`. `findFont` finds one by
+/// family name.
 struct FontFile
 {
     string path;             /// file to open, when `data` is empty
     immutable(ubyte)[] data; /// font file bytes, kept for the life of the text system
+    int face;                /// face in a `.ttc` collection, a variable font's named instance in the high 16 bits
 
-    /// Opens it as `face`. False when FreeType cannot.
-    private bool open(FT_Library lib, out FT_Face face) const
+    /// Font file bytes: `data`, else read from `path`. Throws if the file cannot be read.
+    immutable(ubyte)[] bytes() const
+    {
+        import std.file : read;
+
+        return data.length > 0 ? data : cast(immutable(ubyte)[]) read(path);
+    }
+
+    /// Opens it as `ft`. False when FreeType cannot.
+    private bool open(FT_Library lib, out FT_Face ft) const
     {
         if (data.length > 0)
         {
-            return FT_New_Memory_Face(lib, data.ptr, cast(c_long) data.length, 0, &face) == 0;
+            return FT_New_Memory_Face(lib, data.ptr, cast(c_long) data.length, face, &ft) == 0;
         }
-        return FT_New_Face(lib, path.toStringz, 0, &face) == 0;
+        return FT_New_Face(lib, path.toStringz, face, &ft) == 0;
     }
 }
 
@@ -502,7 +512,7 @@ final class TextSystem
     int rasterized;          /// glyphs rasterized so far
 
     private FT_Library lib;                 /// FreeType library
-    private immutable(ubyte)[][FontKind.max + 1] files; /// font file bytes per slot
+    private FontFile[FontKind.max + 1] files; /// font of each slot, its bytes loaded
     private FontFile[] fallbacks;           /// fallback fonts, tried in order
     private bool[] badFallback;             /// fallbacks that did not open
     private SizedFont[] sized;              /// every sized font, by id
@@ -516,12 +526,10 @@ final class TextSystem
     /// Loads one font file per slot. `fallbacks` open when a character needs them, and bad ones are skipped.
     this(string[FontKind.max + 1] paths, string[] fallbacks = null)
     {
-        import std.file : read;
-
-        immutable(ubyte)[][FontKind.max + 1] slots;
+        FontFile[FontKind.max + 1] slots;
         foreach (size_t i, string p; paths)
         {
-            slots[i] = cast(immutable(ubyte)[]) read(p);
+            slots[i] = FontFile(p);
         }
         FontFile[] more;
         foreach (string p; fallbacks)
@@ -531,11 +539,14 @@ final class TextSystem
         this(slots, more);
     }
 
-    /// Takes the font file bytes of each slot. `fallbacks` open when a character needs them, and bad ones are
-    /// skipped.
-    this(immutable(ubyte)[][FontKind.max + 1] slots, FontFile[] fallbacks)
+    /// Loads the font of each slot, by path or bytes. `fallbacks` open when a character needs them, and bad ones
+    /// are skipped. Throws if a slot file cannot be read.
+    this(FontFile[FontKind.max + 1] slots, FontFile[] fallbacks)
     {
-        files = slots;
+        foreach (size_t i, FontFile f; slots)
+        {
+            files[i] = FontFile(f.path, f.bytes(), f.face);
+        }
         this.fallbacks = fallbacks.dup;
         badFallback = new bool[fallbacks.length];
         enforce(FT_Init_FreeType(&lib) == 0, "FreeType init failed");
@@ -576,15 +587,15 @@ final class TextSystem
         atlas.clear();
     }
 
-    /// Replaces the font of slot `kind` with font file bytes `data`, throwing if FreeType cannot open them. Every
+    /// Replaces the font of slot `kind` with `f`, throwing if it cannot be read or FreeType cannot open it. Every
     /// run and glyph is redone.
-    void setFont(FontKind kind, immutable(ubyte)[] data)
+    void setFont(FontKind kind, FontFile f)
     {
+        FontFile loaded = FontFile(f.path, f.bytes(), f.face);
         FT_Face test;
-        enforce(data.length > 0 && FT_New_Memory_Face(lib, data.ptr, cast(c_long) data.length, 0, &test) == 0,
-            "bad font file");
+        enforce(loaded.data.length > 0 && loaded.open(lib, test), "bad font file");
         FT_Done_Face(test);
-        files[kind] = data;
+        files[kind] = loaded;
         dropFonts();
         runs = null;
         atlas.clear();
@@ -600,6 +611,12 @@ final class TextSystem
         }
         sized = null;
         bySize = null;
+    }
+
+    /// Font of each slot, its bytes loaded.
+    FontFile[FontKind.max + 1] slotFonts() const
+    {
+        return files;
     }
 
     /// Font of `kind` at logical `size` and the current scale.
@@ -635,8 +652,7 @@ final class TextSystem
         f.px = px64 / 64.0f;
         if (file <= FontKind.max)
         {
-            immutable(ubyte)[] data = files[file];
-            enforce(FT_New_Memory_Face(lib, data.ptr, cast(c_long) data.length, 0, &f.face) == 0, "bad font file");
+            enforce(files[file].open(lib, f.face), "bad font file");
         }
         else if (fallbacks[file - FontKind.max - 1].open(lib, f.face) == false)
         {
@@ -1016,53 +1032,6 @@ private bool isEmoji(dchar c)
     return false;
 }
 
-/// Well-known system fonts that exist here, in order: wide coverage first, then CJK, then symbols and emoji.
-string[] systemFallbackFonts()
-{
-    import std.file : exists;
-    import std.process : environment;
-
-    string[] candidates;
-    version (Windows)
-    {
-        string dir = environment.get("WINDIR", `C:\Windows`) ~ `\Fonts\`;
-        foreach (string f; ["segoeui.ttf", "arial.ttf", "msyh.ttc", "YuGothR.ttc", "malgun.ttf", "Nirmala.ttf",
-            "seguisym.ttf", "seguiemj.ttf"])
-        {
-            candidates ~= dir ~ f;
-        }
-    }
-    else version (OSX)
-    {
-        candidates = ["/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-            "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-            "/System/Library/Fonts/Apple Symbols.ttf"];
-    }
-    else
-    {
-        foreach (string f; ["noto/NotoSans-Regular.ttf", "dejavu/DejaVuSans.ttf", "TTF/DejaVuSans.ttf",
-            "dejavu-sans-fonts/DejaVuSans.ttf", "noto-cjk/NotoSansCJK-Regular.ttc",
-            "google-noto-cjk/NotoSansCJK-Regular.ttc", "noto/NotoSansCJK-Regular.ttc",
-            "droid/DroidSansFallbackFull.ttf", "wqy/wqy-microhei.ttc", "noto/NotoSansSymbols-Regular.ttf",
-            "noto/NotoSansSymbols2-Regular.ttf", "noto/NotoColorEmoji.ttf"])
-        {
-            foreach (string dir; ["/usr/share/fonts/truetype/", "/usr/share/fonts/opentype/", "/usr/share/fonts/"])
-            {
-                candidates ~= dir ~ f;
-            }
-        }
-    }
-    string[] found;
-    foreach (string p; candidates)
-    {
-        if (exists(p))
-        {
-            found ~= p;
-        }
-    }
-    return found;
-}
-
 /// Glyph key bin and whole pixel pen for a glyph drawn at physical `x`.
 ubyte subpixel(float x, out int penX)
 {
@@ -1305,7 +1274,8 @@ unittest
 
     immutable(ubyte)[] inter = cast(immutable(ubyte)[]) read("fonts/Inter-Regular.otf");
     immutable(ubyte)[] mono = cast(immutable(ubyte)[]) read("fonts/JetBrainsMono-Regular.ttf");
-    TextSystem t = new TextSystem([inter, inter, mono], [FontFile(data: inter)]);
+    TextSystem t = new TextSystem([FontFile(data: inter), FontFile(data: inter), FontFile(data: mono)],
+        [FontFile(data: inter)]);
     scope (exit)
     {
         t.dispose();
@@ -1313,10 +1283,58 @@ unittest
     ShapedRun greek = t.shape(FontKind.mono, 14, "aἀb");
     assert(greek.glyphs[1] != 0 && greek.faces.length == 3, "the fallback from bytes has U+1F00");
     float before = t.measure(FontKind.ui, 13, "illegal");
-    t.setFont(FontKind.ui, mono);
+    t.setFont(FontKind.ui, FontFile(data: mono));
     assert(t.cachedRuns == 0);
     assert(t.measure(FontKind.ui, 13, "illegal") > before * 1.2, "mono is wider");
-    assertThrown(t.setFont(FontKind.ui, cast(immutable(ubyte)[]) "not a font"));
-    assertThrown(t.setFont(FontKind.ui, null));
+    assertThrown(t.setFont(FontKind.ui, FontFile(data: cast(immutable(ubyte)[]) "not a font")));
+    assertThrown(t.setFont(FontKind.ui, FontFile.init));
+    assertThrown(t.setFont(FontKind.ui, FontFile(data: inter, face: 1)), "Inter-Regular.otf has one face");
     assert(t.measure(FontKind.ui, 13, "illegal") > before * 1.2, "a bad font keeps the old one");
+}
+
+version (unittest)
+{
+    /// Font collection file holding the faces of font files `fonts`, in order.
+    immutable(ubyte)[] collection(const(ubyte)[][] fonts)
+    {
+        import std.bitmanip : bigEndianToNative, nativeToBigEndian;
+
+        ubyte[] ttc = cast(ubyte[]) "ttcf" ~ nativeToBigEndian(0x0001_0000u)
+            ~ nativeToBigEndian(cast(uint) fonts.length);
+        ttc.length += 4 * fonts.length;
+        foreach (size_t i, const(ubyte)[] f; fonts)
+        {
+            uint at = cast(uint) ttc.length;
+            ttc[12 + 4 * i .. 16 + 4 * i] = nativeToBigEndian(at);
+            ttc ~= f;
+            ubyte[2] count = f[4 .. 6];
+            ushort tables = bigEndianToNative!ushort(count);
+            foreach (size_t t; 0 .. tables)
+            {
+                // Table offsets count from the start of the file.
+                size_t o = at + 12 + 16 * t + 8;
+                ubyte[4] offset = ttc[o .. o + 4];
+                ttc[o .. o + 4] = nativeToBigEndian(bigEndianToNative!uint(offset) + at);
+            }
+            ttc.length = (ttc.length + 3) & ~3;
+        }
+        return cast(immutable(ubyte)[]) ttc;
+    }
+}
+
+// A face index past the first opens that face of a collection, as a slot and as a fallback.
+unittest
+{
+    import std.file : read;
+
+    immutable(ubyte)[] ttc = collection([cast(ubyte[]) read("fonts/Inter-Regular.otf"),
+        cast(ubyte[]) read("fonts/JetBrainsMono-Regular.ttf")]);
+    TextSystem t = new TextSystem([FontFile(data: ttc), FontFile(data: ttc, face: 1), FontFile(data: ttc, face: 1)],
+        [FontFile(data: ttc, face: 0)]);
+    scope (exit)
+    {
+        t.dispose();
+    }
+    assert(t.measure(FontKind.uiStrong, 13, "illegal") > t.measure(FontKind.ui, 13, "illegal") * 1.2);
+    assert(t.shape(FontKind.mono, 14, "aἀb").faces.length == 3, "Inter, the first face, has U+1F00");
 }

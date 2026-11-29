@@ -61,7 +61,11 @@ Known gaps, by area.
 - OpenType features apply to a whole label, text box or text area, not a
   range. Other widgets shape with the font defaults. Variable font axes stay at
   their defaults.
-- System fonts come from a fixed path list, no fontconfig.
+- Without fontconfig (Windows, macOS, Linux without it), fallbacks come
+  from a fixed path list, and `findFont` reads the font folders and maps
+  generic names to a fixed family list. It skips named instances of
+  variable fonts and fontconfig's substitutes for a missing family, such as
+  Liberation Sans for Arial.
 - Input methods: the platform draws the candidate list. A press in a text
   area waits for the commit. Lists show no composition.
 - X11 without an input method: dead key accents do not show.

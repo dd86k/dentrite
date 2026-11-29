@@ -12,6 +12,7 @@ import dentrite.access;
 import dentrite.containers : PanelStyle, ScrollStyle, SeparatorStyle, scrollIntoView;
 import dentrite.dock : DockStyle;
 import dentrite.draw;
+import dentrite.fontfind : systemFallbackFonts;
 import dentrite.image : Image;
 import dentrite.island : IslandStyle;
 import dentrite.loop : Alarms, FrameClock;
@@ -113,7 +114,7 @@ final class App
     void delegate()[] beforeFrame;
 
     private WindowOptions opts;   /// main window settings, for the theme file and check
-    private immutable(ubyte)[][FontKind.max + 1] fonts; /// font file bytes per slot, with `setFont` changes
+    private FontFile[FontKind.max + 1] fonts; /// font of each slot, its bytes loaded, with `setFont` changes
     private FontFile[] fallbacks; /// fallback fonts in the order they are tried
     private TextSystem[] texts;   /// text systems, one per scale in use
     private Alarms alarms;        /// calls from `at` and `after`
@@ -130,9 +131,9 @@ final class App
 
         platform = p;
         opts = o;
-        fonts = fontBytes(o);
         fallbacks = fallbackFiles(o);
-        texts ~= new TextSystem(fonts, fallbacks);
+        texts ~= new TextSystem(slotFonts(o), fallbacks);
+        fonts = texts[0].slotFonts;
         if (o.themePath.length > 0)
         {
             theme = new Theme(readText(o.themePath), o.themePath);
@@ -142,15 +143,15 @@ final class App
         schemeNow = signal(look is null ? ColorScheme.unknown : look.colorScheme());
     }
 
-    /// Font file bytes of each slot in `o`, read from `o.fonts` where `o.fontData` has none.
-    private static immutable(ubyte)[][FontKind.max + 1] fontBytes(ref const WindowOptions o)
+    /// Font of each slot in `o`, from `o.fonts` where `o.fontFiles` has none.
+    private static FontFile[FontKind.max + 1] slotFonts(ref const WindowOptions o)
     {
-        import std.file : read;
-
-        immutable(ubyte)[][FontKind.max + 1] slots;
+        FontFile[FontKind.max + 1] slots;
         foreach (size_t i; 0 .. slots.length)
         {
-            slots[i] = o.fontData[i].length > 0 ? o.fontData[i] : cast(immutable(ubyte)[]) read(o.fonts[i]);
+            const FontFile f = o.fontFiles[i];
+            bool set = f.data.length > 0 || f.path.length > 0;
+            slots[i] = set ? FontFile(f.path, f.data, f.face) : FontFile(o.fonts[i]);
         }
         return slots;
     }
@@ -159,11 +160,11 @@ final class App
     private static FontFile[] fallbackFiles(ref const WindowOptions o)
     {
         FontFile[] files = o.fallbackFontData.dup;
-        foreach (string p; o.fallbackFonts ~ (o.systemFallbacks ? systemFallbackFonts() : null))
+        foreach (string p; o.fallbackFonts)
         {
             files ~= FontFile(p);
         }
-        return files;
+        return o.systemFallbacks ? files ~ systemFallbackFonts() : files;
     }
 
     /// Open windows, the main one first.
@@ -480,16 +481,17 @@ final class App
         }
     }
 
-    /// Replaces the font of slot `kind` with font file bytes `data` and lays every window out again. Throws if
-    /// the bytes are not a font, keeping the old one.
-    void setFont(FontKind kind, immutable(ubyte)[] data)
+    /// Replaces the font of slot `kind` with `f`, by path or bytes, and lays every window out again. Throws if
+    /// it cannot be read or is not a font, keeping the old one.
+    void setFont(FontKind kind, FontFile f)
     {
-        texts[0].setFont(kind, data);
+        texts[0].setFont(kind, f);
+        f = texts[0].slotFonts[kind];
         foreach (TextSystem t; texts[1 .. $])
         {
-            t.setFont(kind, data);
+            t.setFont(kind, f);
         }
-        fonts[kind] = data;
+        fonts[kind] = f;
         foreach (Host h; hosts)
         {
             h.tree.restyle();
@@ -497,12 +499,16 @@ final class App
         }
     }
 
+    /// Replaces the font of slot `kind` with font file bytes `data`. Throws if the bytes are not a font.
+    void setFont(FontKind kind, immutable(ubyte)[] data)
+    {
+        setFont(kind, FontFile(data: data));
+    }
+
     /// Replaces the font of slot `kind` with font file `path`. Throws if it cannot be read or is not a font.
     void setFont(FontKind kind, string path)
     {
-        import std.file : read;
-
-        setFont(kind, cast(immutable(ubyte)[]) read(path));
+        setFont(kind, FontFile(path));
     }
 
     /// System light or dark appearance, `unknown` when the platform does not say. Effects reading it rerun when
@@ -1986,6 +1992,12 @@ class Host : Services
         app.setTheme(t);
     }
 
+    /// Replaces the font of slot `kind` in every window with `f`, such as from `findFont`, see `App.setFont`.
+    void setFont(FontKind kind, FontFile f)
+    {
+        app.setFont(kind, f);
+    }
+
     /// Replaces the font of slot `kind` in every window, see `App.setFont`.
     void setFont(FontKind kind, immutable(ubyte)[] data)
     {
@@ -2905,6 +2917,9 @@ unittest
     h.frame();
     assert(l.bounds.w > before * 1.2, "mono is wider");
     assertThrown(h.setFont(FontKind.ui, "fonts/missing.ttf"));
+    h.setFont(FontKind.ui, FontFile("fonts/Inter-Regular.otf"));
+    h.frame();
+    assert(l.bounds.w == before);
 }
 
 // A drag over the window reaches `onFileHover` in logical pixels, and leaving or dropping ends it once, before

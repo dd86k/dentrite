@@ -48,11 +48,13 @@ What each part does:
 - `WindowOptions.fonts` takes three files: body text, strong text (buttons,
   headers) and monospace. No font is built in. `fonts/` in the repository
   has Inter and JetBrains Mono with their licenses. Characters missing from
-  them come from `fallbackFonts`, then from well-known system fonts. Emoji
-  prefer a color font among those, such as Noto Color Emoji.
-  `fontData` and `fallbackFontData` take file bytes instead, such as from
-  `import("Inter.otf")`. `w.setFont(FontKind.ui, path)` swaps a font while
-  the app runs.
+  them come from `fallbackFonts`, then from system fonts (fontconfig's
+  list where it loads). Emoji prefer a color font among those, such as Noto
+  Color Emoji. `fontFiles` and `fallbackFontData` take a `FontFile`
+  instead, by bytes such as from `import("Inter.otf")`, or an installed
+  font from `findFont("DejaVu Sans", FontWeight.bold)` in
+  `dentrite.fontfind`. `w.setFont(FontKind.ui, path)` swaps a font while
+  the app runs, and takes a `FontFile` too.
 - `scope Window w` opens the main window and closes it at scope exit.
   Chapter 12 opens more.
 - The UI is built once, inside `effectScope`. Builders like `label` and

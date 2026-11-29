@@ -173,6 +173,17 @@ enum ubyte FT_PIXEL_MODE_GRAY = 2;      /// 8-bit gray bitmap
 enum ubyte FT_PIXEL_MODE_BGRA = 7;      /// premultiplied BGRA bitmap
 enum c_long FT_FACE_FLAG_SCALABLE = 1;   /// has outlines
 enum c_long FT_FACE_FLAG_COLOR = 1 << 14; /// has color glyphs
+enum c_long FT_STYLE_FLAG_ITALIC = 1;   /// italic or oblique
+enum c_long FT_STYLE_FLAG_BOLD = 2;     /// bold
+enum int FT_SFNT_OS2 = 2;               /// `FT_Get_Sfnt_Table` tag of the OS/2 table
+
+/// Start of the OS/2 table, the part read here.
+struct TT_OS2_Head
+{
+    ushort version_;      /// table version, 0xFFFF when absent
+    short xAvgCharWidth;  /// average advance, font units
+    ushort usWeightClass; /// weight, 100 to 900
+}
 
 FT_Error FT_Init_FreeType(FT_Library* lib);            /// new library
 FT_Error FT_Done_FreeType(FT_Library lib);             /// frees the library
@@ -186,3 +197,4 @@ FT_Error FT_Load_Glyph(FT_Face face, uint glyph, int flags); /// loads into the 
 FT_Error FT_Render_Glyph(FT_GlyphSlot slot, int mode); /// renders the slot
 void FT_Set_Transform(FT_Face face, FT_Matrix* matrix, FT_Vector* delta); /// transform applied on load
 uint FT_Get_Char_Index(FT_Face face, c_ulong charcode); /// glyph of a code point, 0 if missing
+void* FT_Get_Sfnt_Table(FT_Face face, int tag); /// SFNT table `tag` of the face, null if absent
