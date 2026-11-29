@@ -417,11 +417,14 @@ private bool closer(ref const FontInfo a, ref const FontInfo b, int weight, bool
 unittest
 {
     import std.algorithm.searching : canFind;
+    import std.path : buildPath;
 
+    const string regular = buildPath("fonts", "Inter-Regular.otf");
+    const string semiBold = buildPath("fonts", "Inter-SemiBold.otf");
     FontInfo[] fonts = scanFonts(["fonts", "fonts/missing"]);
     assert(fonts.length == 4);
-    assert(fonts.canFind(FontInfo("fonts/Inter-Regular.otf", 0, "Inter", 400, false)));
-    assert(fonts.canFind(FontInfo("fonts/Inter-SemiBold.otf", 0, "Inter", 600, false)), "typographic family");
+    assert(fonts.canFind(FontInfo(regular, 0, "Inter", 400, false)));
+    assert(fonts.canFind(FontInfo(semiBold, 0, "Inter", 600, false)), "typographic family");
     assert(fonts.canFind!(f => f.family == "JetBrains Mono" && f.weight == 400));
     assert(fonts.canFind!(f => f.family == "Noto Color Emoji"));
 }
@@ -429,11 +432,15 @@ unittest
 // The closest face takes the nearest weight, keeps upright for a missing italic, and ignores case.
 unittest
 {
+    import std.path : buildPath;
+
+    const string regular = buildPath("fonts", "Inter-Regular.otf");
+    const string semiBold = buildPath("fonts", "Inter-SemiBold.otf");
     FontInfo[] fonts = scanFonts(["fonts"]);
-    assert(closest(fonts, "Inter", FontWeight.regular, false).path == "fonts/Inter-Regular.otf");
-    assert(closest(fonts, "inter", FontWeight.bold, false).path == "fonts/Inter-SemiBold.otf");
-    assert(closest(fonts, "Inter", FontWeight.medium, false).path == "fonts/Inter-SemiBold.otf", "ties go heavier");
-    assert(closest(fonts, "Inter", FontWeight.light, true).path == "fonts/Inter-Regular.otf");
+    assert(closest(fonts, "Inter", FontWeight.regular, false).path == regular);
+    assert(closest(fonts, "inter", FontWeight.bold, false).path == semiBold);
+    assert(closest(fonts, "Inter", FontWeight.medium, false).path == semiBold, "ties go heavier");
+    assert(closest(fonts, "Inter", FontWeight.light, true).path == regular);
     assert(closest(fonts, "Inter Display", FontWeight.regular, false) == FontFile.init);
 }
 
