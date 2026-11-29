@@ -9,7 +9,7 @@ import dentrite.text;
 import dentrite.widgets.icons;
 import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.searching : any;
-import std.math : abs, ceil, isInfinity, isNaN, round;
+import std.math : abs, ceil, isInfinity, round;
 import std.string : stripRight;
 import std.utf : stride;
 
@@ -56,7 +56,7 @@ struct TabInfo
     string tooltip; /// text shown while the pointer rests on the tab, null for none
     string badge;   /// short text after the title, such as "×2", null for none
     bool locked;    /// lock after the title, such as for a read-only file
-    float progress = float.nan; /// small bar after the title, filled from 0 to 1, NaN for none
+    float progress = -1; /// small bar after the title, filled from 0 to 1, negative for none
     bool modified;  /// dot for unsaved changes
 }
 
@@ -124,7 +124,7 @@ package(dentrite) float lineWidth(TextSystem t, const ref TabLook l, const ref T
     {
         w += l.markGap + l.iconSize;
     }
-    if (isNaN(info.progress) == false)
+    if (info.progress >= 0)
     {
         w += l.markGap + barW;
     }
@@ -158,7 +158,7 @@ package(dentrite) void paintLine(ref PaintContext ctx, const ref TabLook l, cons
         paintIcon(*ctx.list, Icon.lock, Rect(x, round(mid - l.iconSize / 2), l.iconSize, l.iconSize), ink);
         x += l.iconSize;
     }
-    if (isNaN(info.progress) == false)
+    if (info.progress >= 0)
     {
         x += l.markGap;
         Rect bar = Rect(x, round(mid - barH / 2), barW, barH);
@@ -1199,4 +1199,12 @@ unittest
     h.inject(PointerKind.move, mid(bar.tabRect(2)));
     h.frame();
     assert(h.tooltips.shown == false, "no text on the third tab");
+}
+
+// Equal tab content compares equal, so `Signal.set` skips it.
+unittest
+{
+    assert(TabInfo.init == TabInfo.init);
+    assert(TabInfo("a", progress: 0.5f) == TabInfo("a", progress: 0.5f));
+    assert(TabInfo("a") != TabInfo("a", progress: 0));
 }
