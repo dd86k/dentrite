@@ -1,6 +1,17 @@
 /// SDL3 subset used by dentrite. Checked against SDL 3.2.10 headers.
 module dentrite.c.sdl;
 
+/// Log message priorities, in header order.
+enum SDL_LogPriority : int
+{
+    invalid, trace, verbose, debug_, info, warn, error, critical,
+}
+
+/// Receives SDL log messages. Not @nogc, so it can log through the app's logger.
+/// NOTE: may run on threads druntime does not know, call `thread_attachThis` before using the GC.
+alias SDL_LogOutputFunction = extern (C) void function(void* userdata, int category, SDL_LogPriority priority,
+    const(char)* message) nothrow;
+
 extern (C) nothrow @nogc:
 
 /// Opaque window.
@@ -363,6 +374,17 @@ enum uint SDL_PEN_MOUSEID = 0xfffffffe;                 /// mouse id of mouse ev
 char* SDL_GetClipboardText();                           /// clipboard, free with SDL_free
 bool SDL_SetClipboardText(const(char)* text);           /// sets the clipboard
 bool SDL_OpenURL(const(char)* url);                     /// opens a URL with the system handler
+
+void SDL_GetLogOutputFunction(SDL_LogOutputFunction* callback, void** userdata); /// current receiver and its data
+void SDL_SetLogOutputFunction(SDL_LogOutputFunction callback, void* userdata);   /// replaces the receiver
+void SDL_SetLogPriorities(SDL_LogPriority priority); /// lowest priority shown, all categories
+
+enum uint SDL_MESSAGEBOX_ERROR = 0x10;       /// error icon
+enum uint SDL_MESSAGEBOX_WARNING = 0x20;     /// warning icon
+enum uint SDL_MESSAGEBOX_INFORMATION = 0x40; /// information icon
+
+/// Modal message box, usable before `SDL_Init`, null `window` for none. False on failure.
+bool SDL_ShowSimpleMessageBox(uint flags, const(char)* title, const(char)* message, SDL_Window* window);
 
 SDL_Cursor* SDL_CreateSystemCursor(SDL_SystemCursor id); /// stock cursor
 bool SDL_SetCursor(SDL_Cursor* cursor);                 /// active cursor

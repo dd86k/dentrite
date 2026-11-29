@@ -86,6 +86,13 @@ takes one image per size, change the window. `loadPNG(path)` and
 where they exist: the title also names the window for screen readers, and
 hiding ends presses and hover.
 
+dentrite and SDL write their messages to stderr. `setLogSink(&fn)` from
+`dentrite.log` sends them to the app's logger instead, with a `Severity`
+and the sender, `"dentrite"` or `"SDL"`. The sink may run on SDL's own
+threads. `new Window(o)` throws when the window cannot open, and
+`alert(Severity.critical, "App", ex.msg)` shows the reason in an OS message
+box, for a Windows app built without a console, which has no stderr to read.
+
 ## Builders
 
 Every retained widget has a builder function returning the node. Options

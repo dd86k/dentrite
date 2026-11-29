@@ -15,6 +15,7 @@ import dentrite.draw;
 import dentrite.fontfind : systemFallbackFonts;
 import dentrite.image : Image;
 import dentrite.island : IslandStyle;
+import dentrite.log : Severity, logLine;
 import dentrite.loop : Alarms, FrameClock;
 public import dentrite.loop : Alarm;
 import dentrite.node;
@@ -49,7 +50,6 @@ import std.algorithm.mutation : remove;
 import std.algorithm.searching : all, any, canFind;
 import std.math : abs, ceil, round;
 import std.meta : AliasSeq;
-import std.stdio : stderr;
 import std.utf : stride;
 
 /// Look of the window itself.
@@ -459,11 +459,11 @@ final class App
         try
         {
             setTheme(new Theme(readText(opts.themePath), opts.themePath));
-            stderr.writeln("dentrite: reloaded ", opts.themePath);
+            logLine(Severity.info, "reloaded ", opts.themePath);
         }
         catch (Exception ex)
         {
-            stderr.writeln("dentrite: theme not reloaded: ", ex.msg);
+            logLine(Severity.error, "theme not reloaded: ", ex.msg);
         }
     }
 
@@ -1080,7 +1080,7 @@ class Host : Services
             import std.file : write;
 
             write(screenshotPath, encodePNG(renderer.readPixels(), pixelW, pixelH));
-            stderr.writeln("dentrite: wrote ", screenshotPath);
+            logLine(Severity.info, "wrote ", screenshotPath);
             screenshotPath = null;
         }
         platformWindow.present();
@@ -1140,7 +1140,7 @@ class Host : Services
                 p.passPointer == false);
             if (w is null)
             {
-                stderr.writeln("dentrite: popup window failed, keeping popups inside the window");
+                logLine(Severity.warning, "popup window failed, keeping popups inside the window");
                 popupWindows = null;
                 tree.root.screen = Rect.init;
                 tree.root.markNeedsLayout();

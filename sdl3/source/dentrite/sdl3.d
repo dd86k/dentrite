@@ -4,7 +4,7 @@ module dentrite.sdl3;
 import core.stdc.stdlib : free, malloc;
 import core.stdc.string : strdup;
 import core.sync.mutex : Mutex;
-import core.thread : Thread;
+import core.thread : Thread, thread_attachThis, thread_detachThis;
 import core.time : Duration, MonoTime, msecs, nsecs;
 import dentrite.access : AccessAdapter, AccessDemand, AccessUpdate;
 import dentrite.accesskit : AccessKitAdapter;
@@ -16,6 +16,7 @@ import dentrite.deadkeys : DeadKeys;
 import dentrite.draw : FrameMesh;
 import dentrite.geom;
 import dentrite.image : Image;
+import dentrite.log;
 import dentrite.node : CursorShape, Mod, PointerKind, PointerSource;
 import dentrite.platform;
 import dentrite.text : GlyphAtlas;
@@ -24,8 +25,8 @@ import std.algorithm.comparison : max, min;
 import std.algorithm.mutation : remove;
 import std.algorithm.sorting : sort;
 import std.exception : enforce;
+import std.format : format;
 import std.process : environment;
-import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
 
 /// SDL3 user event type that wakes the loop, set once SDL is up.
@@ -364,6 +365,94 @@ private string error()
     return fromStringz(SDL_GetError()).idup;
 }
 
+/// Sends SDL's messages to the log sink from the start, see `dentrite.log`. Calling `SDL_SetLogOutputFunction`
+/// later takes them back.
+shared static this()
+{
+    SDL_SetLogOutputFunction(&sdlLog, null);
+}
+
+/// Forwards an SDL message to the log sink, attaching SDL's thread to druntime for the call when it is not.
+private extern (C) void sdlLog(void* userdata, int category, SDL_LogPriority priority, const(char)* message) nothrow
+{
+    bool attached;
+    if (Thread.getThis() is null)
+    {
+        try
+        {
+            thread_attachThis();
+            attached = true;
+        }
+        catch (Exception)
+        {
+            return;
+        }
+    }
+    logFrom(severityOf(priority), "SDL", fromStringz(message));
+    if (attached)
+    {
+        try
+        {
+            thread_detachThis();
+        }
+        catch (Exception)
+        {
+        }
+    }
+}
+
+/// Severity of an SDL log priority.
+private Severity severityOf(SDL_LogPriority p) nothrow @nogc
+{
+    switch (p)
+    {
+    case SDL_LogPriority.trace:
+        return Severity.trace;
+    case SDL_LogPriority.verbose:
+    case SDL_LogPriority.debug_:
+        return Severity.debug_;
+    case SDL_LogPriority.warn:
+        return Severity.warning;
+    case SDL_LogPriority.error:
+        return Severity.error;
+    case SDL_LogPriority.critical:
+        return Severity.critical;
+    default:
+        return Severity.info;
+    }
+}
+
+/// Logs "title: text" and shows it in an OS message box with no parent window, which works before any window
+/// opens, such as when the first one failed. False if the box did not show.
+bool alert(Severity severity, string title, string text)
+{
+    logLine(severity, title, ": ", text);
+    uint flags = severity >= Severity.error ? SDL_MESSAGEBOX_ERROR
+        : severity == Severity.warning ? SDL_MESSAGEBOX_WARNING : SDL_MESSAGEBOX_INFORMATION;
+    if (SDL_ShowSimpleMessageBox(flags, title.toStringz, text.toStringz, null))
+    {
+        return true;
+    }
+    logLine(Severity.warning, "no message box, ", error());
+    return false;
+}
+
+// SDL priorities map to the severity of the same name
+unittest
+{
+    assert(severityOf(SDL_LogPriority.warn) == Severity.warning);
+    assert(severityOf(SDL_LogPriority.verbose) == Severity.debug_);
+    assert(severityOf(SDL_LogPriority.invalid) == Severity.info);
+}
+
+// SDL messages reach the log sink once the module is up
+unittest
+{
+    SDL_LogOutputFunction f;
+    SDL_GetLogOutputFunction(&f, null);
+    assert(f is &sdlLog);
+}
+
 /// Top-level SDL window with a GL 3.3 context or a software surface, its popups, text input and screen reader
 /// bridge. The main one belongs to `SdlPlatform`, which answers for it, the others come from
 /// `SdlPlatform.openWindow`.
@@ -407,7 +496,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
             }
             else
             {
-                stderr.writefln("dentrite: %s, drawing in software", why);
+                logLine(Severity.warning, why, ", drawing in software");
                 useGL = false;
                 SDL_DestroyWindow(win);
                 win = SDL_CreateWindow(o.title.toStringz, w, h, flags & ~SDL_WINDOW_OPENGL);
@@ -429,7 +518,8 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
             access = AccessKitAdapter.open(win, accessEvent, path.length > 0 ? path.toStringz : null);
             if (access is null)
             {
-                stderr.writeln("dentrite: accessibility off, AccessKit not found. DENTRITE_ACCESSKIT names its file");
+                logLine(Severity.warning,
+                    "accessibility off, AccessKit not found. DENTRITE_ACCESSKIT names its file");
             }
         }
     }
@@ -604,7 +694,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         SDL_Window* made = SDL_CreatePopupWindow(up is null ? win : up.win, w.x, w.y, w.w, w.h, flags);
         if (made is null)
         {
-            stderr.writeln("dentrite: SDL_CreatePopupWindow: ", error());
+            logLine(Severity.warning, "SDL_CreatePopupWindow: ", error());
             return null;
         }
         SdlPopup p = new SdlPopup;
@@ -623,7 +713,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
             p.gl = SDL_GL_CreateContext(made);
             if (p.gl is null)
             {
-                stderr.writeln("dentrite: popup GL context: ", error());
+                logLine(Severity.warning, "popup GL context: ", error());
                 SDL_DestroyWindow(made);
                 SDL_GL_MakeCurrent(win, gl);
                 return null;
@@ -837,7 +927,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
     private SDL_Cursor*[CursorShape.max + 1] cursors; /// stock cursors, made on first use
     private bool closed;            /// `close` already ran
     private FileRequest[] requests; /// file dialogs not answered or not handed out yet
-    private bool logInput;          /// DENTRITE_LOG_INPUT is set, so input events go to stderr
+    private bool logInput;          /// DENTRITE_LOG_INPUT is set, so input events are logged
     private DeadKeys deadKeys;      /// dead key accents on Wayland, null elsewhere
     private bool wayland;           /// SDL runs on Wayland
     private bool deadShown;         /// a dead key's accent is shown as composition
@@ -866,7 +956,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         logInput = environment.get("DENTRITE_LOG_INPUT").length > 0;
         if (logInput)
         {
-            stderr.writefln("dentrite: SDL video driver %s", fromStringz(SDL_GetCurrentVideoDriver()));
+            logLine(Severity.debug_, "SDL video driver ", fromStringz(SDL_GetCurrentVideoDriver()));
         }
         if (answerLock is null)
         {
@@ -893,7 +983,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         }
         if (logInput)
         {
-            stderr.writefln("dentrite: dead key accents %s", deadKeys is null ? "off" : "on");
+            logLine(Severity.debug_, "dead key accents ", deadKeys is null ? "off" : "on");
         }
     }
 
@@ -908,7 +998,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         }
         catch (Exception ex)
         {
-            stderr.writeln("dentrite: ", ex.msg);
+            logLine(Severity.error, ex.msg);
             return null;
         }
     }
@@ -1039,7 +1129,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
             }
             if (logInput)
             {
-                stderr.writefln("dentrite: dropped a stale repeat of scancode %d", s.key.scancode);
+                logLine(Severity.debug_, "dropped a stale repeat of scancode ", s.key.scancode);
             }
             dropText = true;
             return true;
@@ -1057,7 +1147,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         withSurface(icon, (SDL_Surface* s) { t = SDL_CreateTray(s, tooltip.toStringz); });
         if (t is null)
         {
-            stderr.writefln("dentrite: no tray icon, %s", error());
+            logLine(Severity.warning, "no tray icon, ", error());
             return null;
         }
         SdlTray tray = new SdlTray;
@@ -1458,23 +1548,23 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         }
     }
 
-    /// Writes key, text and composition events to stderr.
+    /// Logs key, text and composition events.
     private static void logEvent(ref SDL_Event s)
     {
         switch (s.type)
         {
         case SDL_EventType.keyDown:
         case SDL_EventType.keyUp:
-            stderr.writefln("dentrite: key %s scancode %d key 0x%x raw %d mods 0x%x%s at %d",
+            logLine(Severity.debug_, format("key %s scancode %d key 0x%x raw %d mods 0x%x%s at %d",
                 s.type == SDL_EventType.keyDown ? "down" : "up", s.key.scancode, s.key.key, s.key.raw, s.key.mod,
-                s.key.repeat ? " repeat" : "", s.key.timestamp);
+                s.key.repeat ? " repeat" : "", s.key.timestamp));
             break;
         case SDL_EventType.textEditing:
-            stderr.writefln("dentrite: compose \"%s\" start %d length %d", fromStringz(s.edit.text),
-                s.edit.start, s.edit.length);
+            logLine(Severity.debug_, format("compose \"%s\" start %d length %d", fromStringz(s.edit.text),
+                s.edit.start, s.edit.length));
             break;
         case SDL_EventType.textInput:
-            stderr.writefln("dentrite: text \"%s\"", fromStringz(s.text.text));
+            logLine(Severity.debug_, format("text \"%s\"", fromStringz(s.text.text)));
             break;
         default:
             break;

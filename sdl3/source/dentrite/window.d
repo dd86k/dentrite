@@ -2,10 +2,11 @@
 module dentrite.window;
 
 public import dentrite.host;
+public import dentrite.log;
 public import dentrite.platform;
+public import dentrite.sdl3 : alert;
 import dentrite.c.sdl : SDL_Window;
 import dentrite.sdl3 : SdlPlatform, SdlWindow;
-import std.stdio : stderr;
 
 /// Host on an SDL3 window. `scope Window w = new Window(o)` closes it at scope exit.
 final class Window : Host
@@ -18,7 +19,7 @@ final class Window : Host
         SdlPlatform p = new SdlPlatform(o);
         sdl = p.mainWindow;
         super(p, p.renderer, o);
-        stderr.writeln("dentrite: ", renderer.description());
+        logLine(Severity.info, renderer.description());
     }
 
     /// Opens another window in `owner`'s app, drawn as the main one, see `Host.openWindow`.
