@@ -40,6 +40,9 @@ jobs:
       - name: Guide snippets
         run: perl tools/sync-snippets.pl --check *.md
         working-directory: guide
+      # NOTE: compares against the tag only on tag pushes, checks the format otherwise
+      - name: Version
+        run: perl tools/check-version.pl ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
 
   test-windows:
     runs-on: windows-latest
