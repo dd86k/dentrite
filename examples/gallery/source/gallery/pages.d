@@ -32,6 +32,7 @@ import dentrite.widgets.progress;
 import dentrite.widgets.radio;
 import dentrite.widgets.slider;
 import dentrite.widgets.spinbox;
+import dentrite.widgets.splitpane;
 import dentrite.widgets.splitview;
 import dentrite.widgets.table;
 import dentrite.widgets.tabs;
@@ -49,7 +50,7 @@ import std.path : baseName;
 import std.random : Random, choice, uniform;
 import std.range : iota;
 import std.math : abs, sin, sqrt;
-import std.string : toLower;
+import std.string : lineSplitter, toLower;
 
 /// Styles the gallery theme may set: the library's, its own button variant and the chat page's.
 alias GalleryStyles = AliasSeq!(LibraryStyles, Variants!(ButtonStyle, "large"),
@@ -118,6 +119,7 @@ Page[] pages(Gallery g)
         Page("Layout", "Rows, columns, padding, panels, separators, flex and scrolling.", () => layoutPage()),
         Page("Grids and stacks", "Cells in rows of equal columns, and children on top of each other.",
             () => gridsPage()),
+        Page("Split panes", "Two panes with a divider to drag, kept by size or by share.", () => splitPanesPage()),
         Page("Adaptive", "Layouts that change with the window size or the space they get.", () => adaptivePage(g)),
         Page("Dock", "Tab stacks and splits. Drag tabs to dock or float them, double click a tab bar for a new tab, "
             ~ "drop files on a stack to open them there.", () => dockPage(g)),
@@ -790,6 +792,53 @@ Node gridsPage()
         )),
     );
 }
+
+/// Split panes: beside, stacked, nested, and a value shown live.
+Node splitPanesPage()
+{
+    Signal!float files = signal(180f);
+    Signal!float share = signal(0.6f);
+    Signal!float term = signal(80f);
+    return column(gap: 22)(
+        section("Side by side, the left pane kept in pixels", column(gap: 6, cross: CrossAlign.start)(
+            label(() => format("Left pane %.0f px, at least 120.", files.get), "muted"),
+            narrow(560, sized(h: 160)(framed(splitPane(files, keep: Keep.first, minFirst: 120, minSecond: 160,
+                accessName: "Files")(paneText("Files", "main.d\nutil.d\nREADME.md"),
+                paneText("Editor", "The editor keeps the rest."))))))),
+        section("Stacked, kept as a share", column(gap: 6, cross: CrossAlign.start)(
+            label(() => format("Top pane %.0f%%.", share.get * 100), "muted"),
+            narrow(560, sized(h: 220)(framed(splitPane(share, vertical: true, minFirst: 50, minSecond: 50,
+                accessName: "Output")(paneText("Preview", "Both panes grow with the space."),
+                paneText("Output", "Built in 0.4 s."))))))),
+        section("Nested", narrow(560, sized(h: 240)(framed(splitPane(signal(150f), keep: Keep.first, minFirst: 100)(
+            paneText("Outline", "Introduction\nUsage\nLimits"),
+            splitPane(term, vertical: true, keep: Keep.second, minFirst: 60, minSecond: 40)(
+                paneText("Source", "The terminal below keeps its height."),
+                paneText("Terminal", "$ dub test"),
+            )))))),
+        section("Keys", label("Hover the line for its handle. Drag it, or double click to put it back. With focus, "
+            ~ "the arrows along it move 10 px, Home and End go to the limits and Enter puts it back. Escape during a "
+            ~ "drag puts back the size from before it.", "muted", wrap: true)),
+    );
+}
+
+/// `n` in a bordered pane.
+private Node framed(Node n)
+{
+    return panel(variant: "popup")(n);
+}
+
+/// Pane content with a heading and a muted label per line of `text`.
+private Node paneText(string title, string text)
+{
+    Node[] kids = [label(title, "strong")];
+    foreach (string l; text.lineSplitter)
+    {
+        kids ~= label(l, "muted");
+    }
+    return pad(x: 10, y: 8)(column(gap: 4, cross: CrossAlign.start)(kids));
+}
+
 /// Window breakpoint, and a squeeze, split views and a width cap at the width a slider sets.
 Node adaptivePage(Gallery g)
 {
@@ -827,7 +876,8 @@ Node adaptivePage(Gallery g)
             atWidth(width, bar),
         )),
         section("Split view, navigating", column(gap: 6, cross: CrossAlign.start)(
-            label("Below 500 px, one side at a time. Pick a folder, then go back.", "muted"),
+            label("Drag the line to resize the folders. Below 500 px, one side at a time. Pick a folder, then go back.",
+                "muted"),
             atWidth(width, sized(h: 200)(mailSplit())),
         )),
         section("Split view, drawer", column(gap: 6, cross: CrossAlign.start)(
@@ -869,7 +919,7 @@ private Node mailSplit()
         label(() => folder.get, "strong"),
         label(() => format("Messages in %s would list here.", folder.get), "muted"),
     ));
-    return splitView(shown, minW: 500, sideW: 160)(side, content);
+    return splitView(shown, minW: 500, sideW: 160, sideWidth: signal(float.nan))(side, content);
 }
 
 /// Button opening folder `f` and showing it when collapsed.

@@ -121,6 +121,7 @@ Known gaps, by area.
   whole text to the signal. Relayout shapes every line, fine for thousands of
   lines, not huge files.
 - Sliders: horizontal only, no tick marks.
+- Split panes: two panes each, nest them for more. Touch grabs the divider in the same 8 px band as the mouse.
 - Tab bars: no tab dragging, within a bar or between bars. Shortened titles
   are cut at a code point, which can split a character built from several.
 - Spin boxes: plain decimals only, no units, separators or hex.

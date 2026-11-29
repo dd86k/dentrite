@@ -363,6 +363,13 @@ width = 8
 [separator]
 color = gray.700
 
+[divider]
+line = gray.700
+lineHover = blue.500
+knob = blue.500
+grip = white
+focus = blue.400
+
 [dock]
 background = gray.950
 tabBar = gray.800

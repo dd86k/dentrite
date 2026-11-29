@@ -9,8 +9,9 @@ import dentrite.node;
 import dentrite.signals : Signal, effect, signal;
 import dentrite.widgets.button : button;
 import dentrite.widgets.icons : Icon;
-import std.algorithm.comparison : max, min;
-import std.math : isInfinity;
+import dentrite.widgets.splitpane : Divider;
+import std.algorithm.comparison : clamp, max, min;
+import std.math : isInfinity, isNaN, round;
 
 /// Look of a split view.
 struct SplitViewStyle
@@ -45,13 +46,16 @@ final class SplitView : Node, Updatable
     Collapse mode;         /// what shows when narrower than `minW`
     Signal!bool sideShown; /// while collapsed, true shows the sidebar or opens its drawer
     Signal!bool collapsed; /// set after each layout to whether it collapsed, or null
-    private Node rule;     /// line between the sidebar and the content
+    /// Sidebar width side by side, written by dragging the divider, NaN for `sideW`. Null keeps a plain line.
+    Signal!float sideWidth;
+    private Node rule;     /// line or divider between the sidebar and the content
     private Node backBar;  /// bar over the content while navigating, with the back button
     private bool narrow;   /// collapsed at the last layout
+    private float startW;  /// `sideWidth` at creation, put back by a reset
 
     /// Splits `side` and `content`. A null `sideShown` starts on the sidebar when navigating, closed otherwise.
     this(Node side, Node content, float sideW, float minW, Collapse mode, Signal!bool sideShown,
-        Signal!bool collapsed, string backLabel)
+        Signal!bool collapsed, string backLabel, Signal!float sideWidth = null)
     {
         assert(side.parent is null && content.parent is null, "node already has a parent");
         this.side = side;
@@ -61,7 +65,23 @@ final class SplitView : Node, Updatable
         this.mode = mode;
         this.sideShown = sideShown is null ? signal(mode == Collapse.navigate) : sideShown;
         this.collapsed = collapsed;
-        rule = vrule();
+        this.sideWidth = sideWidth;
+        if (sideWidth is null)
+        {
+            rule = vrule();
+        }
+        else
+        {
+            startW = sideWidth.peek;
+            Divider d = new Divider(false);
+            d.move = (float px) { this.sideWidth.set(px); };
+            d.reset = () { this.sideWidth.set(startW); };
+            rule = d;
+            effect(() {
+                this.sideWidth.get;
+                markNeedsLayout();
+            });
+        }
         backBar = panel(variant: "toolbar")(row()(button(backLabel, () { this.sideShown.set(true); },
             icon: Icon.chevronLeft, variant: "toolbar")));
         effect(() {
@@ -115,9 +135,21 @@ final class SplitView : Node, Updatable
         if (narrow == false)
         {
             show([side, rule, content]);
-            float sw = min(sideW, w);
-            side.layout(Constraints.tight(Size(sw, h)));
             float rw = rule.layout(Constraints(0, float.infinity, h, h)).w;
+            float sw = min(sideW, w);
+            if (Divider d = cast(Divider) rule)
+            {
+                // The content keeps the width it has at `minW`.
+                float lo = min(sideW / 2, w);
+                float hi = max(lo, w - rw - max(0f, minW - sideW - rw));
+                float want = sideWidth.peek;
+                sw = round(clamp(isNaN(want) ? sideW : want, lo, hi));
+                d.first = sw;
+                d.lo = lo;
+                d.hi = hi;
+                d.room = max(0f, w - rw);
+            }
+            side.layout(Constraints.tight(Size(sw, h)));
             content.layout(Constraints.tight(Size(max(0f, w - sw - rw), h)));
             side.offset = Point.init;
             rule.offset = Point(sw, 0);
@@ -155,6 +187,13 @@ final class SplitView : Node, Updatable
     /// The children, with a scrim over the content and a background under an open drawer.
     override void paint(ref PaintContext ctx, Point origin)
     {
+        if (drawerOpen == false && children.length == 3)
+        {
+            paintChild(ctx, origin, side);
+            paintChild(ctx, origin, content);
+            paintChild(ctx, origin, rule);
+            return;
+        }
         if (drawerOpen == false)
         {
             paintChildren(ctx, origin);
@@ -176,6 +215,13 @@ final class SplitView : Node, Updatable
     /// Deepest node under `p`. With the drawer open, the content counts as this view, for closing it.
     override Node hitTest(Point p, Point origin)
     {
+        if (drawerOpen == false && children.length == 3 && Rect(origin.x, origin.y, size.w, size.h).contains(p))
+        {
+            if (Node hit = rule.hitTest(p, origin + rule.offset))
+            {
+                return hit;
+            }
+        }
         if (drawerOpen == false)
         {
             return super.hitTest(p, origin);
@@ -254,9 +300,11 @@ struct SplitViewSpec
     Collapse mode;         /// what shows when narrower than `minW`
     Signal!bool collapsed; /// set after each layout to whether it collapsed, or null
     string backLabel;      /// caption of the back button while navigating
+    Signal!float sideWidth; /// sidebar width set by dragging the divider, or null for a plain line
 
     /// Stores the options. Needed because `opCall` hides the struct literal.
-    this(Signal!bool sideShown, float minW, float sideW, Collapse mode, Signal!bool collapsed, string backLabel)
+    this(Signal!bool sideShown, float minW, float sideW, Collapse mode, Signal!bool collapsed, string backLabel,
+        Signal!float sideWidth)
     {
         this.sideShown = sideShown;
         this.minW = minW;
@@ -264,20 +312,23 @@ struct SplitViewSpec
         this.mode = mode;
         this.collapsed = collapsed;
         this.backLabel = backLabel;
+        this.sideWidth = sideWidth;
     }
 
     /// The split view over `side` and `content`.
     SplitView opCall(Node side, Node content)
     {
-        return new SplitView(side, content, sideW, minW, mode, sideShown, collapsed, backLabel);
+        return new SplitView(side, content, sideW, minW, mode, sideShown, collapsed, backLabel, sideWidth);
     }
 }
 
 /// Sidebar beside the content, collapsing below `minW`: `splitView(shown, minW: 600)(list, details)`.
+/// A `sideWidth` signal puts a divider between them for the user to resize the sidebar while side by side.
 SplitViewSpec splitView(Signal!bool sideShown = null, float minW = 600, float sideW = 240,
-    Collapse mode = Collapse.navigate, Signal!bool collapsed = null, string backLabel = "Back")
+    Collapse mode = Collapse.navigate, Signal!bool collapsed = null, string backLabel = "Back",
+    Signal!float sideWidth = null)
 {
-    return SplitViewSpec(sideShown, minW, sideW, mode, collapsed, backLabel);
+    return SplitViewSpec(sideShown, minW, sideW, mode, collapsed, backLabel, sideWidth);
 }
 
 // Side by side at the bound, then the sidebar or the content with a back bar below it. The back button and
@@ -369,4 +420,58 @@ unittest
     h.injectKey(Key.escape);
     h.frame();
     assert(open.peek == false);
+}
+
+// With `sideWidth`, a drag on the divider resizes the sidebar between half `sideW` and the content's width at
+// `minW`, and the size stays when collapsing and coming back.
+unittest
+{
+    import dentrite.host : Host;
+    import dentrite.platform : Event, EventKind, Metrics;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.signals : Scope, effectScope;
+    import dentrite.widgets.menu : menuHost;
+    import std.math : isNaN;
+
+    Host h = menuHost(800, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    void resize(int w)
+    {
+        (cast(HeadlessPlatform) h.platform).size = Metrics(w, 300, 1);
+        Event e = Event(EventKind.resized);
+        h.handle(e);
+        h.frame();
+    }
+
+    Node side = new Fixed(Size(10, 10));
+    Node content = new Fixed(Size(10, 10));
+    Signal!float width = signal(float.nan);
+    SplitView v;
+    scope Scope s = effectScope(() { v = splitView(minW: 600, sideW: 200, sideWidth: width)(side, content); });
+    h.setRoot(v);
+    h.frame();
+    assert(side.size.w == 200 && content.bounds.x == 201);
+    h.inject(PointerKind.move, Point(203, 100));
+    h.inject(PointerKind.down, Point(203, 100));
+    h.inject(PointerKind.move, Point(263, 100));
+    h.frame();
+    assert(width.peek == 260 && side.size.w == 260 && content.bounds.x == 261);
+    h.inject(PointerKind.move, Point(0, 100));
+    h.frame();
+    assert(side.size.w == 100, "half of sideW at least");
+    h.inject(PointerKind.move, Point(1000, 100));
+    h.inject(PointerKind.up, Point(1000, 100));
+    h.frame();
+    assert(content.size.w == 399, "the content keeps its width at minW");
+    resize(500);
+    resize(800);
+    assert(side.size.w == 400);
+    h.inject(PointerKind.move, Point(400, 100));
+    h.inject(PointerKind.down, Point(400, 100), 2);
+    h.inject(PointerKind.up, Point(400, 100), 2);
+    h.frame();
+    assert(isNaN(width.peek) && side.size.w == 200, "a double click resets");
 }

@@ -8,6 +8,7 @@ import dentrite.signals;
 import dentrite.widgets.button;
 import dentrite.widgets.icons;
 import dentrite.widgets.label;
+import dentrite.widgets.splitpane;
 import dentrite.widgets.splitview;
 import dentrite.widgets.textbox;
 import std.format : format;
@@ -87,6 +88,16 @@ Node mail(Signal!string folder)
     );
     Node content = pad(all: 12)(label(() => folder.get));
     return splitView(shown, minW: 500, sideW: 160)(side, content);
+}
+
+/// Files beside the source over a console. The files keep their width and the console its height, as the window
+/// resizes. The signals hold what the user dragged, to save with the window layout.
+Node workspace(Signal!float filesW, Signal!float consoleH)
+{
+    return splitPane(filesW, keep: Keep.first, minFirst: 120)(
+        label("Files"),
+        splitPane(consoleH, vertical: true, keep: Keep.second, minSecond: 60)(label("Source"), label("Console")),
+    );
 }
 
 /// The sidebar keeps its width, the content takes the rest, and the bars stay at the edges.
@@ -246,4 +257,28 @@ unittest
     h.click(Role.button, "Back");
     h.frame();
     assert(h.shows(Role.button, "Sent"));
+}
+
+/// The files keep 200 px and the console 100 px as the window grows.
+unittest
+{
+    import dentrite.host : Host;
+    import dentrite.platform : Event, EventKind, Metrics;
+    import dentrite.headless : HeadlessPlatform;
+    import guide.harness;
+
+    Host h = testHost(600, 400);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.setRoot(workspace(signal(200f), signal(100f)));
+    h.frame();
+    (cast(HeadlessPlatform) h.platform).size = Metrics(900, 600, 1);
+    Event e = Event(EventKind.resized);
+    h.handle(e);
+    h.frame();
+    SplitPane outer = cast(SplitPane) h.tree.content;
+    SplitPane inner = cast(SplitPane) outer.b;
+    assert(outer.a.size.w == 200 && inner.b.size.h == 100);
 }

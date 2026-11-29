@@ -227,6 +227,37 @@ Node mail(Signal!string folder)
 
 `collapsed:` takes a signal that follows whether it collapsed, set after
 each layout, such as to show a button opening the drawer only then.
+`sideWidth:` takes a signal that puts a divider between the sidebar and the
+content, so the user can drag the sidebar wider or narrower. NaN means
+`sideW`.
+
+## Split panes
+
+`splitPane(pos, vertical:, keep:, minFirst:, minSecond:)(a, b)` puts two
+panes beside each other, or stacked with `vertical: true`, with a divider
+the user drags. The divider shows a handle under the pointer. `keep` says
+what `pos` holds and what stays fixed when the space changes:
+`Keep.first` or `Keep.second` holds that pane's size in pixels,
+`Keep.ratio`, the default, holds the first pane's share from 0 to 1. NaN
+means half each. Drags write `pos`, and layout clamps it to the minimums
+without writing it back, so a pane squeezed by a small window grows back.
+A double click or Enter on the divider puts back the value from creation:
+
+<!-- src="examples/source/guide/layout.d" from="Node workspace(" -->
+```d
+/// Files beside the source over a console. The files keep their width and the console its height, as the window
+/// resizes. The signals hold what the user dragged, to save with the window layout.
+Node workspace(Signal!float filesW, Signal!float consoleH)
+{
+    return splitPane(filesW, keep: Keep.first, minFirst: 120)(
+        label("Files"),
+        splitPane(consoleH, vertical: true, keep: Keep.second, minSecond: 60)(label("Source"), label("Console")),
+    );
+}
+```
+
+With focus, the arrows along the divider move it, Home and End go to the
+limits.
 
 `clamped(maxW: 640)(child)` keeps a child at most that wide, centered in
 a wider space, such as a form or long text in a wide window.
