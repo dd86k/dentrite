@@ -6,13 +6,15 @@
 /// IDs that the application maps to content.
 module dentrite.dock;
 
+import core.time : MonoTime, msecs;
 import dentrite.access : AccessPartTree;
 import dentrite.geom : Point, Rect;
 import dentrite.node;
 import dentrite.signals : Effect, Signal, effect, runWithOwner;
 import dentrite.text : FontKind, TextSystem;
 import dentrite.widgets.menu : Menu;
-import dentrite.widgets.tabs : TabInfo, TabLook, TabStrip, paintRow, paintSlot, rowWidth, slotRect;
+import dentrite.widgets.tabs : TabInfo, TabLook, TabStrip, paintProgressLine, paintRow, paintSlot, rowWidth,
+    sameButProgress, slotRect;
 import std.algorithm.comparison : max, min;
 import std.algorithm.mutation : remove;
 import std.algorithm.searching : countUntil;
@@ -783,8 +785,9 @@ struct DockStyle
     Color guide = Color(0x2c, 0x2c, 0x31, 0xf0);       /// drop button fill
     Color guideBorder = Color(0x55, 0x55, 0x5c, 0xff); /// drop button outline
     Color closeHover = Color(0xff, 0xff, 0xff, 0x1a);  /// close button under the pointer
-    Color track = Color(0xff, 0xff, 0xff, 0x20);       /// unfilled part of a tab's progress bar
-    Color progress = Color(0x4c, 0x8d, 0xf6, 0xff);    /// filled part of a tab's progress bar
+    Color track = Color(0xff, 0xff, 0xff, 0x20);       /// unfilled part of a tab's progress line
+    Color progress = Color(0x4c, 0x8d, 0xf6, 0xff);    /// done part of a tab's progress line and its busy segment
+    float progressHeight = 2; /// thickness of a tab's progress line, along its bottom edge
     float tabPadX = 12;    /// space between a tab title and the sides of its tab
     float iconSize = 12;   /// tab icon and lock size
     float iconGap = 6;     /// space between a tab icon and the title
@@ -1077,8 +1080,25 @@ final class DockView : Node, WindowKeys, AccessPartTree
                 next[id] = tabInfo(id);
             }
         }
+        bool layout = next.length != infos.length;
+        foreach (string id, TabInfo t; next)
+        {
+            TabInfo* old = id in infos;
+            if (old is null || sameButProgress(t, *old) == false)
+            {
+                layout = true;
+                break;
+            }
+        }
         infos = next;
-        markNeedsLayout();
+        if (layout)
+        {
+            markNeedsLayout();
+        }
+        else
+        {
+            markNeedsPaint();
+        }
     }
 
     /// Shows `s` instead, dropping any drag.
@@ -1733,7 +1753,7 @@ final class DockView : Node, WindowKeys, AccessPartTree
     private static TabLook lookOf(const ref DockStyle s)
     {
         return TabLook(s.font, s.size, s.tabPadX, s.iconSize, s.iconGap, s.closeSize, s.closeGap, s.markGap,
-            s.maxTitle, s.closeHover, s.track, s.progress);
+            s.maxTitle, s.closeHover, s.track, s.progress, s.progressHeight);
     }
 
     /// Width of the tab bar of `stack` left for tabs, beside its trailing node.
@@ -1908,12 +1928,14 @@ final class DockView : Node, WindowKeys, AccessPartTree
         }
     }
 
-    /// Tab bar of `n`: tabs scrolled to show the chosen one, close buttons on the chosen and hovered tabs, faded
-    /// edges where tabs are cut off, then the trailing node.
+    /// Tab bar of `n`: tabs scrolled to show the chosen one, progress lines, close buttons on the chosen and hovered
+    /// tabs, faded edges where tabs are cut off, then the trailing node. Repaints next frame while a tab is busy.
     private void paintBar(ref PaintContext ctx, Point origin, DockNode n, const ref DockStyle s)
     {
         TabLook l = lookOf(s);
         Rect bar = Rect(n.rect.x, n.rect.y, n.rect.w, tabBarHeight).translate(origin);
+        MonoTime now = tree.services is null ? MonoTime.init : tree.services.now;
+        bool busy;
         ctx.list.rect(bar, s.tabBar);
         ctx.list.hline(bar.x, bar.right, bar.bottom - 1, s.border);
         float[] ws = widthsOf(n, s);
@@ -1951,6 +1973,8 @@ final class DockView : Node, WindowKeys, AccessPartTree
                 Color ink = active ? s.textActive : s.text;
                 TabInfo info = infoOf(n.panes[i]);
                 paintRow(ctx, l, info, tr, ink, false);
+                busy |= paintProgressLine(ctx, l, info.progress,
+                    Rect(tr.x, tr.bottom - s.progressHeight, tr.w, s.progressHeight), now);
                 bool close = (active || over) && canClose(n.panes[i]);
                 if (close || info.modified)
                 {
@@ -1962,6 +1986,10 @@ final class DockView : Node, WindowKeys, AccessPartTree
         if (Node* t = n in trailers)
         {
             paintChild(ctx, origin, *t);
+        }
+        if (busy && tree.services !is null)
+        {
+            markNeedsPaintAt(now + 16.msecs);
         }
     }
 
@@ -3543,10 +3571,12 @@ unittest
     assert(asked == "watch" && m.isOpen == false, "not over a tab");
 }
 
-// Tab content from `setTabInfo` follows its signals, tabs show their tooltips, and new panes are asked too.
+// Tab content from `setTabInfo` follows its signals, tabs show their tooltips, new panes are asked too, and a
+// change of progress alone repaints without a new layout.
 unittest
 {
     import dentrite.signals : signal;
+    import dentrite.widgets.tabs : TabProgress;
     import std.algorithm.searching : canFind;
 
     DockFixture f = DockFixture.make();
@@ -3558,14 +3588,19 @@ unittest
     DockNode bw = f.v.space.find("watch");
     float w = f.v.tabRects(bw, s)[1].w;
     Signal!bool dirty = signal(false);
+    Signal!TabProgress done = signal(TabProgress.init);
     string[] asked;
     f.v.setTabInfo((string p) {
         asked ~= p;
-        return p == "watch" ? TabInfo(null, tooltip: "/w", modified: dirty.get) : TabInfo.init;
+        return p == "watch" ? TabInfo(null, tooltip: "/w", progress: done.get, modified: dirty.get) : TabInfo.init;
     });
     assert(f.v.titleOf("watch") == "watch" && f.v.tabRects(bw, s)[1].w == w, "a null title keeps the pane's");
     dirty.set(true);
     assert(f.v.tabRects(bw, s)[1].w == w + s.closeGap + s.closeSize, "room for the dot");
+    f.t.flush();
+    done.set(TabProgress.done(0.5f));
+    assert(f.t.needsLayout == false && f.v.infoOf("watch").progress == TabProgress.done(0.5f));
+    assert(f.v.tabRects(bw, s)[1].w == w + s.closeGap + s.closeSize, "the line takes no width");
     assert(f.v.tooltipAt(f.tab("watch", 1)) == "/w" && f.v.tooltipAt(f.tab("breakpoints", 0)) is null);
     assert(f.v.tooltipAt(Point(200, 300)) is null, "pane content");
     asked = null;

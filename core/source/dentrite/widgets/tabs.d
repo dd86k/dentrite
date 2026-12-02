@@ -1,12 +1,14 @@
 /// Tabs, a strip of titles choosing one page, on its own for app-managed content or in a view over fixed pages.
 module dentrite.widgets.tabs;
 
+import core.time : MonoTime, msecs;
 import dentrite.access : AccessParts;
 import dentrite.draw : DrawList;
 import dentrite.node;
 import dentrite.signals : Signal, effect;
 import dentrite.text;
 import dentrite.widgets.icons;
+import dentrite.widgets.progress : ProgressStyle, busyPhase, paintProgress;
 import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.searching : any;
 import std.math : abs, ceil, isInfinity, round;
@@ -41,14 +43,52 @@ struct TabsStyle
     float fade = 24;        /// fade at a cut edge of a strip wider than its space
     float markGap = 6;      /// space before each mark after a title
     float maxTitle = 0;     /// widest title before it is shortened, 0 for no limit
-    Color track = Color(0xff, 0xff, 0xff, 0x20);       /// unfilled part of a tab's progress bar
-    Color progress = Color(0x4c, 0x8d, 0xf6, 0xff);    /// filled part of a tab's progress bar
+    Color track = Color(0xff, 0xff, 0xff, 0x20);       /// unfilled part of a tab's progress line
+    Color progress = Color(0x4c, 0x8d, 0xf6, 0xff);    /// done part of a tab's progress line and its busy segment
+    float progressHeight = 2; /// thickness of a tab's progress line, along its top edge
     FontKind font = FontKind.ui; /// title font
     float size = 13;        /// title size
 }
 
-/// What a tab shows, for `TabBar.setTabs` and `DockView.tabInfo`. Marks follow the title in field order. The
-/// modified dot sits where the close button goes and gives way to it on the chosen or hovered tab.
+/// Progress shown as a line along a tab's edge: none, busy, or a fraction done. Build it with `done` or `busy`.
+struct TabProgress
+{
+    private float value = -1; /// -1 for none, -2 for busy, else 0 to 1
+
+    /// Busy with no known end, a segment crossing the line.
+    static TabProgress busy()
+    {
+        return TabProgress(-2);
+    }
+
+    /// Fraction `f` done, clamped to 0 to 1, NaN as 0.
+    static TabProgress done(float f)
+    {
+        return TabProgress(f >= 0 ? min(f, 1f) : 0);
+    }
+
+    /// True when the tab shows no line.
+    bool isNone() const
+    {
+        return value == -1;
+    }
+
+    /// True when the tab shows the busy segment.
+    bool isBusy() const
+    {
+        return value == -2;
+    }
+
+    /// Fraction done, 0 to 1. Only meaningful when neither none nor busy.
+    float fraction() const
+    {
+        return value;
+    }
+}
+
+/// What a tab shows, for `TabBar.setTabs` and `DockView.tabInfo`. Marks follow the title in field order, progress
+/// runs along an edge. The modified dot sits where the close button goes and gives way to it on the chosen or
+/// hovered tab.
 struct TabInfo
 {
     string title;   /// title, in a dock null for the pane's title
@@ -56,7 +96,7 @@ struct TabInfo
     string tooltip; /// text shown while the pointer rests on the tab, null for none
     string badge;   /// short text after the title, such as "×2", null for none
     bool locked;    /// lock after the title, such as for a read-only file
-    float progress = -1; /// small bar after the title, filled from 0 to 1, negative for none
+    TabProgress progress; /// line along an edge of the tab, none by default
     bool modified;  /// dot for unsaved changes
 }
 
@@ -73,15 +113,10 @@ package(dentrite) struct TabLook
     float markGap;    /// space before each mark
     float maxTitle;   /// widest title before it is shortened, 0 for no limit
     Color closeHover; /// close button under the pointer
-    Color track;      /// unfilled part of a progress bar
-    Color progress;   /// filled part of a progress bar
+    Color track;      /// unfilled part of a progress line
+    Color progress;   /// done part of a progress line and its busy segment
+    float progressHeight; /// progress line thickness
 }
-
-/// Width of a tab's progress bar.
-private enum float barW = 16;
-
-/// Height of a tab's progress bar.
-private enum float barH = 3;
 
 /// `title` cut at a code point with an ellipsis added to fit `maxW`, whole when it fits or `maxW` is 0.
 package(dentrite) string shortTitle(TextSystem t, FontKind font, float size, string title, float maxW)
@@ -124,10 +159,6 @@ package(dentrite) float lineWidth(TextSystem t, const ref TabLook l, const ref T
     {
         w += l.markGap + l.iconSize;
     }
-    if (info.progress >= 0)
-    {
-        w += l.markGap + barW;
-    }
     return w;
 }
 
@@ -158,17 +189,27 @@ package(dentrite) void paintLine(ref PaintContext ctx, const ref TabLook l, cons
         paintIcon(*ctx.list, Icon.lock, Rect(x, round(mid - l.iconSize / 2), l.iconSize, l.iconSize), ink);
         x += l.iconSize;
     }
-    if (info.progress >= 0)
+}
+
+/// Draws progress `p` as line `r`, the busy segment placed by time `now`. True while busy, so the caller repaints.
+package(dentrite) bool paintProgressLine(ref PaintContext ctx, const ref TabLook l, TabProgress p, Rect r,
+    MonoTime now)
+{
+    if (p.isNone)
     {
-        x += l.markGap;
-        Rect bar = Rect(x, round(mid - barH / 2), barW, barH);
-        ctx.list.rect(bar, l.track, barH / 2);
-        float f = clamp(info.progress, 0f, 1f);
-        if (f > 0)
-        {
-            ctx.list.rect(Rect(bar.x, bar.y, max(barH, round(barW * f)), barH), l.progress, barH / 2);
-        }
+        return false;
     }
+    ProgressStyle ps = ProgressStyle(track: l.track, fill: l.progress, radius: 0);
+    // one clock for every tab, so busy segments move together
+    paintProgress(ctx, r, ps, p.isBusy ? double.nan : p.fraction, busyPhase(ps, MonoTime.init, now));
+    return p.isBusy;
+}
+
+/// True if `a` and `b` differ at most in progress, which needs no new layout.
+package(dentrite) bool sameButProgress(TabInfo a, TabInfo b)
+{
+    a.progress = b.progress;
+    return a == b;
 }
 
 /// Draws the icon and title line of `info` in tab rect `r`, a picture icon at half strength when `faded`.
@@ -337,13 +378,25 @@ final class TabBar : Node, AccessParts
     /// Replaces titles, icons, tooltips and marks. Icons from `setIcons` win over the ones here.
     void setTabs(TabInfo[] tabs)
     {
-        if (tabs.length != this.tabs.length)
+        bool layout = tabs.length != this.tabs.length;
+        if (layout)
         {
             hot = -1;
             strip.reveal = true;
         }
+        for (size_t i = 0; layout == false && i < tabs.length; ++i)
+        {
+            layout = sameButProgress(tabs[i], this.tabs[i]) == false;
+        }
         this.tabs = tabs.dup;
-        markNeedsLayout();
+        if (layout)
+        {
+            markNeedsLayout();
+        }
+        else
+        {
+            markNeedsPaint();
+        }
     }
 
     /// Replaces the icons, empty or missing entries leave a tab text only.
@@ -430,7 +483,7 @@ final class TabBar : Node, AccessParts
     private static TabLook lookOf(const ref TabsStyle s)
     {
         return TabLook(s.font, s.size, s.padX, s.iconSize, s.iconGap, s.closeSize, s.closeGap, s.markGap, s.maxTitle,
-            s.closeHover, s.track, s.progress);
+            s.closeHover, s.track, s.progress, s.progressHeight);
     }
 
     /// Number of tabs.
@@ -662,7 +715,8 @@ final class TabBar : Node, AccessParts
         markNeedsPaint();
     }
 
-    /// Strip, tabs with icons, titles, marks and close buttons, the mark under the chosen tab and the focus ring.
+    /// Strip, tabs with icons, titles, marks, progress lines and close buttons, the mark under the chosen tab and the
+    /// focus ring. Repaints next frame while a tab is busy.
     override void paint(ref PaintContext ctx, Point origin)
     {
         TabsStyle s = ctx.style!TabsStyle();
@@ -670,6 +724,8 @@ final class TabBar : Node, AccessParts
         TextSystem t = ctx.text;
         Rect b = Rect(origin.x, origin.y, size.w, size.h);
         strip.settle(widths, shown, size.w, s.fade);
+        MonoTime now = tree.services is null ? MonoTime.init : tree.services.now;
+        bool busy;
         if (s.bar.a > 0)
         {
             ctx.list.rect(b, s.bar);
@@ -728,6 +784,7 @@ final class TabBar : Node, AccessParts
                 {
                     paintRow(ctx, l, info, r, ink, on == false);
                 }
+                busy |= paintProgressLine(ctx, l, info.progress, Rect(r.x, r.y, r.w, s.progressHeight), now);
                 if (slotted(i))
                 {
                     bool close = onClose !is null && on && (active || over_);
@@ -743,6 +800,10 @@ final class TabBar : Node, AccessParts
                 }
             }
         });
+        if (busy && tree.services !is null)
+        {
+            markNeedsPaintAt(now + 16.msecs);
+        }
     }
 }
 
@@ -1172,7 +1233,8 @@ unittest
     Signal!size_t cur = signal(size_t(0));
     Signal!bool dirty = signal(false);
     TabBar bar = tabBar(() => [TabInfo("A rather long file name.bin", tooltip: "/data/a.bin"),
-        TabInfo("b.bin", tooltip: "/data/b.bin", badge: "×2", locked: true, progress: 0.5f, modified: dirty.get),
+        TabInfo("b.bin", tooltip: "/data/b.bin", badge: "×2", locked: true, progress: TabProgress.done(0.5f),
+            modified: dirty.get),
         TabInfo("c.bin")], cur);
     h.setRoot(column()(row()(bar)));
     h.frame();
@@ -1182,7 +1244,7 @@ unittest
     assert(cut.endsWith("…") && cut.length < 20 && t.measure(s.font, s.size, cut) <= 80);
     assert(shortTitle(t, s.font, s.size, "c.bin", 80) == "c.bin" && shortTitle(t, s.font, s.size, cut, 0) == cut);
     assert(bar.tabRect(0).w == ceil(s.padX * 2 + t.measure(s.font, s.size, cut)));
-    float marks = s.markGap + t.measure(s.font, s.size, "×2") + s.markGap + s.iconSize + s.markGap + barW;
+    float marks = s.markGap + t.measure(s.font, s.size, "×2") + s.markGap + s.iconSize;
     assert(bar.tabRect(1).w == ceil(s.padX * 2 + t.measure(s.font, s.size, "b.bin") + marks));
     dirty.set(true);
     h.frame();
@@ -1205,6 +1267,17 @@ unittest
 unittest
 {
     assert(TabInfo.init == TabInfo.init);
-    assert(TabInfo("a", progress: 0.5f) == TabInfo("a", progress: 0.5f));
-    assert(TabInfo("a") != TabInfo("a", progress: 0));
+    assert(TabInfo("a", progress: TabProgress.done(0.5f)) == TabInfo("a", progress: TabProgress.done(0.5f)));
+    assert(TabInfo("a") != TabInfo("a", progress: TabProgress.done(0)));
+    assert(TabInfo("a", progress: TabProgress.busy) == TabInfo("a", progress: TabProgress.busy));
+}
+
+// Progress is none by default, fractions clamp to 0 to 1 with NaN as 0, and busy is neither.
+unittest
+{
+    assert(TabProgress.init.isNone && TabProgress.init.isBusy == false);
+    assert(TabProgress.busy.isBusy && TabProgress.busy.isNone == false);
+    assert(TabProgress.done(0.25f).fraction == 0.25f && TabProgress.done(-3).fraction == 0);
+    assert(TabProgress.done(7).fraction == 1 && TabProgress.done(float.nan).fraction == 0);
+    assert(TabProgress.done(0).isNone == false && TabProgress.done(0).isBusy == false);
 }

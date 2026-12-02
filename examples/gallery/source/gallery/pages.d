@@ -1006,7 +1006,8 @@ Node dockPage(Gallery g)
         case "search":
             return TabInfo(null, tooltip: "12 results", badge: "12");
         case "output":
-            return TabInfo(null, tooltip: "Read only, building", locked: true, progress: 0.6f);
+            return TabInfo(null, tooltip: "Read only, building", locked: true,
+                progress: TabProgress.done(0.6f));
         default:
             return TabInfo.init;
         }
@@ -1478,7 +1479,8 @@ Node tabsPage()
             TabInfo("app.d", tooltip: "~/src/app.d, unsaved", modified: true),
             TabInfo("pages.d", tooltip: "~/src/pages.d, open twice", badge: "×2"),
             TabInfo("shell.d", tooltip: "~/src/shell.d, read only", locked: true),
-            TabInfo("build.log", tooltip: "Building", progress: 0.6f),
+            TabInfo("build.log", tooltip: "Building", progress: TabProgress.done(0.6f)),
+            TabInfo("test.log", tooltip: "Testing, no end known", progress: TabProgress.busy),
         ], marked))),
         section("Wider than its space", column(gap: 8, cross: CrossAlign.start)(
             narrow(300, tabBar(months, far)),
