@@ -20,7 +20,7 @@ import dentrite.log;
 import dentrite.node : CursorShape, Mod, PointerKind, PointerSource;
 import dentrite.platform;
 import dentrite.text : GlyphAtlas;
-import std.math : ceil;
+import std.math : ceil, round;
 import std.algorithm.comparison : max, min;
 import std.algorithm.mutation : remove;
 import std.algorithm.sorting : sort;
@@ -740,6 +740,16 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
             cast(int) ceil(r.h * k));
     }
 
+    /// Records that SDL placed `p` at `x`, `y` in window coordinates from its parent, such as a Wayland compositor
+    /// sliding it on screen. Returns its top left in physical pixels from the window's top left.
+    private Point popupMoved(SdlPopup p, int x, int y)
+    {
+        float k = pixelW > 0 ? cast(float) windowW / pixelW : 1;
+        Point o = p.parent is null ? Point(0, 0) : p.parent.at.pos;
+        p.at = Rect(o.x + round(x / k), o.y + round(y / k), p.at.w, p.at.h);
+        return p.at.pos;
+    }
+
     /// Popup window with SDL id `id`, or null.
     private SdlPopup popupOf(uint id)
     {
@@ -1348,6 +1358,13 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
             e.kind = from is null ? EventKind.close : EventKind.none;
             break;
         case SDL_EventType.windowMoved:
+            if (from !is null)
+            {
+                e.kind = EventKind.popupMoved;
+                e.pos = top.popupMoved(from, s.window.data1, s.window.data2);
+                break;
+            }
+            goto case SDL_EventType.windowShown;
         case SDL_EventType.windowShown:
         case SDL_EventType.windowMaximized:
         case SDL_EventType.windowRestored:

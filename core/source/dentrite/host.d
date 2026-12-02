@@ -1160,6 +1160,21 @@ class Host : Services
             ceil(b.h * scale) + room * 2);
     }
 
+    /// Moves popup `s` in the tree to where the system put its window, top left `to` in physical pixels, so
+    /// drawing and input agree with the screen. Changes of a pixel or less are ignored as rounding.
+    private void popupMoved(ref Shown s, Point to)
+    {
+        Point d = to - s.at.pos;
+        if (abs(d.x) <= 1 && abs(d.y) <= 1)
+        {
+            return;
+        }
+        s.at = Rect(to.x, to.y, s.at.w, s.at.h);
+        s.popup.shift = s.popup.shift + Point(d.x / scale, d.y / scale);
+        tree.root.markNeedsLayout();
+        requestFrame();
+    }
+
     /// Popup in a window of its own with `id`, or null.
     private Shown* shownWith(uint id)
     {
@@ -1382,6 +1397,12 @@ class Host : Services
             break;
         case EventKind.access:
             runAccess(e.request);
+            break;
+        case EventKind.popupMoved:
+            if (Shown* s = shownWith(e.surface))
+            {
+                popupMoved(*s, e.pos);
+            }
             break;
         case EventKind.dismissed:
             if (Shown* s = shownWith(e.surface))
@@ -2606,8 +2627,40 @@ unittest
     menu.openAt(h.tree, Point(190, 90));
     h.frame();
     assert(p.popups.length == 2 && p.popups[1].id == 2);
+
+    Point was = Point((item.bounds.x + item.bounds.w / 2) * 2, (item.bounds.y + 4) * 2);
+    Rect asked = p.popups[1].at;
+    Event slid = { kind: EventKind.popupMoved, surface: 2, pos: asked.pos - Point(100, 60) };
+    h.handle(slid);
+    h.frame();
+    assert(menu.bounds.x == 140 && menu.bounds.y == 60, "follows its window");
+    assert(p.popups[1].at == asked, "not moved back");
+    Point now = Point((item.bounds.x + item.bounds.w / 2) * 2, (item.bounds.y + 4) * 2);
+    Event press = { kind: EventKind.pointer, pointer: PointerKind.down, pos: now, button: 1, clicks: 1 };
+    Event release = { kind: EventKind.pointer, pointer: PointerKind.up, pos: now, button: 1, clicks: 1 };
+    h.handle(press);
+    h.handle(release);
+    assert(clicks == 2, "window input reaches it where it is");
+    press.pos = release.pos = was;
+    h.handle(press);
+    h.handle(release);
+    assert(clicks == 2 && menu.isOpen == false, "where it was is outside");
+    h.frame();
+
+    menu.openAt(h.tree, Point(190, 90));
+    h.frame();
+    assert(menu.bounds.x == 190 && menu.bounds.y == 90, "reopens where placed");
+    slid.surface = 3;
+    slid.pos = p.popups[2].at.pos - Point(100, 60);
+    h.handle(slid);
+    h.frame();
+    assert(menu.bounds.x == 140 && menu.bounds.y == 60);
+    menu.moveTo(Rect(180, 80, 0, 0));
+    h.frame();
+    assert(menu.bounds.x == 180 && menu.bounds.y == 80, "a new placement drops the slide");
+    assert(p.popups[2].at.pos == Point(360 - 32, 160 - 32), "asks for the new placement");
     h.close();
-    assert(p.popups[1].closed);
+    assert(p.popups[2].closed);
 }
 
 // Breakpoints follow resizes in logical pixels, bounds included, and rerun their readers only on crossing one.

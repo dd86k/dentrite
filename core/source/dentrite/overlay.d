@@ -182,6 +182,12 @@ final class Stage : Node
         o = Point(round(o.x * ppp) / ppp, round(o.y * ppp) / ppp);
         bool inside = o.x >= 0 && o.y >= 0 && o.x + s.w <= window.w && o.y + s.h <= window.h;
         bool own = roomy && (below || inside == false);
+        if (own == false || o != p.placed)
+        {
+            p.shift = Point.init;
+        }
+        p.placed = own ? o : Point.init;
+        o = o + p.shift;
         if (o != p.offset || own != p.inWindow)
         {
             p.offset = o;
@@ -252,6 +258,8 @@ final class Stage : Node
         p.restore = null;
         p.atPoint = false;
         p.inWindow = false;
+        p.shift = Point.init;
+        p.placed = Point.init;
         removeChild(p);
         markNeedsPaint();
         if (p.onClose !is null)
@@ -412,6 +420,8 @@ final class Popup : Node
     private Rect at;      /// rectangle given to `openAt`
     private bool atPoint; /// `at` replaces the anchor until closed
     private bool inWindow; /// shown in an OS window of its own, set by `Stage.place`
+    package Point shift;  /// offset from `placed` to where the system put its window
+    package Point placed; /// placement `shift` was measured from, a new one drops `shift`
 
     /// Creates a closed popup around `content`.
     this(Node content)

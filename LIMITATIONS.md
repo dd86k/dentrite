@@ -15,8 +15,8 @@ Known gaps, by area.
   Screenshots hold the window only, not its popup windows.
 - Popup windows on Wayland: the window's place on screen is unknown, so
   popups are placed as if it sat at its display's top left. The compositor
-  moves those that do not fit, and a press in the main window where the
-  popup would have been still reaches the popup.
+  slides those that do not fit, and the popup follows where it went. A
+  submenu may open on the side with less room.
 - File dialogs on Linux need an XDG portal or zenity, else they answer as
   cancelled.
 - Wayland does not report minimizing, so a minimized window still draws the

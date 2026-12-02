@@ -94,6 +94,7 @@ enum EventKind
     fileLeave,   /// the drag over the window left or ended without files
     fileDrop,    /// files dropped on the window, which also ends the drag
     colorScheme, /// the system switched between light and dark, see `Appearance`
+    popupMoved,  /// the system put popup window `surface` elsewhere than asked, at `pos` from the window's top left
 }
 
 /// Input or window event from a platform. A field doc starting with an event kind, such as `pointer:`, says which
