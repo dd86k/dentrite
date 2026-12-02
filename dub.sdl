@@ -1,5 +1,6 @@
 name "dentrite"
 description "Retained UI on signals with immediate islands: core, SDL3 platform, GL 3.3 and software renderers"
+license "MIT-0"
 
 configuration "default" {
     targetType "none"
@@ -35,6 +36,7 @@ configuration "unittest-static" {
 subPackage {
     name "core"
     description "Core Dentrite library"
+    license "MIT-0"
     targetType "library"
     targetPath "bin"
     sourcePaths "core/source"
@@ -46,6 +48,7 @@ subPackage {
 subPackage {
     name "gl33"
     description "OpenGL 3.3 renderer (dynamically loaded)"
+    license "MIT-0"
     targetType "library"
     targetPath "bin"
     sourcePaths "gl33/source"
@@ -56,6 +59,7 @@ subPackage {
 subPackage {
     name "sdl3"
     description "SDL3 platform, supports GL 3.3 and software"
+    license "MIT-0"
     targetType "library"
     targetPath "bin"
     sourcePaths "sdl3/source"

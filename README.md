@@ -162,3 +162,9 @@ dynamic configuration.
 | `DENTRITE_SDL_IMAGE` | Path to SDL3_image, if not on the library path. |
 
 libaccesskit, SDL3_image, libwayland-client and libxkbcommon load at run time.
+
+## License
+
+MIT-0, see `LICENSE`.
+
+Fonts in `fonts/` are all licensed under SIL Open Font License 1.1 (OFL-1.1).
