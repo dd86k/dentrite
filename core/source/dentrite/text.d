@@ -22,8 +22,8 @@ import std.typecons : Yes;
 import std.uni : isMark;
 import std.utf : decode;
 
-/// Font slots that styles name.
-enum FontKind : ubyte
+/// Font slots that styles name. Slots past `mono` come from `TextSystem.addFont`.
+enum FontKind : ushort
 {
     ui,       /// proportional body text
     uiStrong, /// proportional, heavier, for headers and buttons
@@ -130,6 +130,9 @@ private hb_feature_t[] hbFeatures(Features f, return ref hb_feature_t[maxFeature
     return buf[0 .. n];
 }
 
+/// Font file index of the first fallback, past every `FontKind` slot.
+enum size_t fallbackBase = ushort.max + 1;
+
 /// Horizontal subpixel positions per pixel.
 enum int subpixelBins = 4;
 
@@ -137,7 +140,7 @@ enum int subpixelBins = 4;
 final class SizedFont
 {
     uint id;        /// index in `TextSystem.sized`, part of glyph keys
-    size_t file;    /// font file index: a `FontKind` slot, or a fallback numbered after the slots
+    size_t file;    /// font file index: a `FontKind` slot, or a fallback numbered from `fallbackBase`
     float px;       /// physical pixel size
     FT_Face face;   /// FreeType face, size set to `px`
     hb_font_t* hb;  /// HarfBuzz font over `face`
@@ -502,6 +505,12 @@ private struct RecentGlyph
     GlyphSlot* slot; /// placed glyph, null for an empty entry
 }
 
+/// Fonts added past the fixed slots, shared by the text systems of an app so a slot names one font in each.
+private final class AddedFonts
+{
+    FontFile[] files; /// font of slot `FontKind.max + 1 + i`, as given
+}
+
 /// Fonts, shaping cache and glyph atlas of one window.
 final class TextSystem
 {
@@ -513,6 +522,7 @@ final class TextSystem
 
     private FT_Library lib;                 /// FreeType library
     private FontFile[FontKind.max + 1] files; /// font of each slot, its bytes loaded
+    private AddedFonts added;               /// fonts of the slots past `mono`
     private FontFile[] fallbacks;           /// fallback fonts, tried in order
     private bool[] badFallback;             /// fallbacks that did not open
     private SizedFont[] sized;              /// every sized font, by id
@@ -549,6 +559,7 @@ final class TextSystem
         }
         this.fallbacks = fallbacks.dup;
         badFallback = new bool[fallbacks.length];
+        added = new AddedFonts;
         enforce(FT_Init_FreeType(&lib) == 0, "FreeType init failed");
         buffer = hb_buffer_create();
         atlas = new GlyphAtlas;
@@ -601,6 +612,36 @@ final class TextSystem
         atlas.clear();
     }
 
+    /// Slot of font `f`, past the fixed ones, added on first use: `FontKind serif =
+    /// tree.text.addFont(findFont("serif"))`. Text systems sharing fonts through `shareFonts` give the same slot.
+    /// A font by path opens from its file when used, without reading it whole, and draws as `ui` if that fails
+    /// later. Throws if FreeType cannot open it now.
+    FontKind addFont(FontFile f)
+    {
+        foreach (size_t i, ref const FontFile a; added.files)
+        {
+            if (a.path == f.path && a.face == f.face && a.data is f.data)
+            {
+                return cast(FontKind)(FontKind.max + 1 + i);
+            }
+        }
+        enforce(FontKind.max + 1 + added.files.length < fallbackBase, "too many fonts");
+        FT_Face test;
+        enforce((f.data.length > 0 || f.path.length > 0) && f.open(lib, test), "bad font file");
+        FT_Done_Face(test);
+        added.files ~= f;
+        return cast(FontKind)(FontKind.max + added.files.length);
+    }
+
+    /// Shares the fonts added to `other` and those added later, dropping the ones added here.
+    void shareFonts(TextSystem other)
+    {
+        added = other.added;
+        dropFonts();
+        runs = null;
+        atlas.clear();
+    }
+
     /// Frees every sized font.
     private void dropFonts()
     {
@@ -632,12 +673,12 @@ final class TextSystem
         {
             return null;
         }
-        SizedFont f = face(FontKind.max + 1 + i, size);
+        SizedFont f = face(fallbackBase + i, size);
         badFallback[i] = f is null;
         return f;
     }
 
-    /// Font file `file`, a slot or a fallback after the slots, at logical `size`. Null when a fallback does not
+    /// Font file `file`, a slot or a fallback from `fallbackBase`, at logical `size`. Null when a fallback does not
     /// open.
     private SizedFont face(size_t file, float size)
     {
@@ -654,7 +695,15 @@ final class TextSystem
         {
             enforce(files[file].open(lib, f.face), "bad font file");
         }
-        else if (fallbacks[file - FontKind.max - 1].open(lib, f.face) == false)
+        else if (file < fallbackBase)
+        {
+            // NOTE: a file that stops opening, such as one deleted or moved, draws as `ui`.
+            if (added.files[file - FontKind.max - 1].open(lib, f.face) == false)
+            {
+                enforce(files[FontKind.ui].open(lib, f.face), "bad font file");
+            }
+        }
+        else if (fallbacks[file - fallbackBase].open(lib, f.face) == false)
         {
             return null;
         }
@@ -683,6 +732,20 @@ final class TextSystem
         sized ~= f;
         bySize[key] = f;
         return f;
+    }
+
+    /// True if the font of `kind` has a glyph for every character of `text`, without fallbacks.
+    bool covers(FontKind kind, string text)
+    {
+        SizedFont f = font(kind, 16);
+        foreach (dchar c; text)
+        {
+            if (FT_Get_Char_Index(f.face, c) == 0)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// Line height of `kind` at logical `size`, in logical pixels.
@@ -863,7 +926,8 @@ final class TextSystem
         {
             FT_Set_Transform(f.face, null, null);
         }
-        if (FT_Load_Glyph(f.face, glyph, FT_LOAD_TARGET_LIGHT) != 0
+        // NOTE: Windows fonts such as Calibri and MS Gothic carry 1-bit bitmaps for small sizes
+        if (FT_Load_Glyph(f.face, glyph, FT_LOAD_TARGET_LIGHT | FT_LOAD_NO_BITMAP) != 0
             || FT_Render_Glyph(f.face.glyph, FT_RENDER_MODE_LIGHT) != 0)
         {
             return atlas.place(key, 0, 0, 0, null, 0, 0, curve);
@@ -1200,7 +1264,7 @@ unittest
     ShapedRun r = t.shape(FontKind.mono, 14, s);
     assert(r.glyphs.length == 3 && r.glyphs[1] != 0 && r.clusters == [0, 1, 4]);
     assert(r.faces.length == 3 && r.faces[0] is r.font && r.faces[2] is r.font);
-    assert(r.faces[1].file == FontKind.max + 2, "the second fallback, the first does not open");
+    assert(r.faces[1].file == fallbackBase + 1, "the second fallback, the first does not open");
     assert(r.pens[1] == before.pens[1] && r.pens[2] > r.pens[1] && r.width > r.pens[2]);
     assert(t.shape(FontKind.mono, 14, "ab").faces.length == 0, "one font, no faces");
     ShapedRun none = t.shape(FontKind.mono, 14, "中");
@@ -1337,4 +1401,52 @@ unittest
     }
     assert(t.measure(FontKind.uiStrong, 13, "illegal") > t.measure(FontKind.ui, 13, "illegal") * 1.2);
     assert(t.shape(FontKind.mono, 14, "aἀb").faces.length == 3, "Inter, the first face, has U+1F00");
+}
+
+// Added fonts take slots past mono, the same file gives the same slot, text systems sharing fonts agree,
+// coverage reports missing characters, and a bad file throws.
+unittest
+{
+    import std.exception : assertThrown;
+
+    TextSystem t = testText();
+    TextSystem other = testText();
+    scope (exit)
+    {
+        t.dispose();
+        other.dispose();
+    }
+    other.setScale(2);
+    other.shareFonts(t);
+    FontKind mono = t.addFont(FontFile("fonts/JetBrainsMono-Regular.ttf"));
+    assert(mono == FontKind.max + 1);
+    assert(t.addFont(FontFile("fonts/JetBrainsMono-Regular.ttf")) == mono, "same file, same slot");
+    FontKind semi = other.addFont(FontFile("fonts/Inter-SemiBold.otf"));
+    assert(semi == mono + 1 && t.addFont(FontFile("fonts/Inter-SemiBold.otf")) == semi, "shared slots");
+    assert(t.measure(mono, 14, "iiii") == t.measure(FontKind.mono, 14, "iiii"));
+    assert(t.measure(semi, 14, "Font") == t.measure(FontKind.uiStrong, 14, "Font"));
+    assert(other.measure(semi, 14, "Font") == other.measure(FontKind.uiStrong, 14, "Font"));
+    assert(t.covers(mono, "ab") && t.covers(mono, "a中") == false);
+    assertThrown(t.addFont(FontFile("fonts/missing.ttf")));
+    assertThrown(t.addFont(FontFile.init));
+}
+
+// An added font whose file goes away draws as ui at sizes not opened before. Posix only, as Windows does not
+// delete an open file.
+version (Posix) unittest
+{
+    import std.file : copy, deleteme, remove;
+
+    TextSystem t = testText();
+    scope (exit)
+    {
+        t.dispose();
+    }
+    string path = deleteme ~ ".ttf";
+    copy("fonts/JetBrainsMono-Regular.ttf", path);
+    FontKind k = t.addFont(FontFile(path));
+    assert(t.measure(k, 14, "iiii") == t.measure(FontKind.mono, 14, "iiii"));
+    remove(path);
+    assert(t.measure(k, 14, "iiii") == t.measure(FontKind.mono, 14, "iiii"), "the open size stays");
+    assert(t.measure(k, 20, "iiii") == t.measure(FontKind.ui, 20, "iiii"));
 }

@@ -6,7 +6,7 @@ import dentrite.node;
 import dentrite.signals : effect;
 import dentrite.text;
 import std.algorithm.comparison : max;
-import std.math : isInfinity, round;
+import std.math : isInfinity, isNaN, round;
 
 /// Look of text.
 struct TextStyle
@@ -120,6 +120,10 @@ final class Label : Node
     Node target;        /// control it names, focused by a click, see `labels`
     private ShapedRun run;  /// shaped content
     private Line[] lines;   /// wrapped lines
+    private FontFile font;  /// font from `setFont`, none when it has no path or data
+    private float fontSize; /// size from `setFont`, NaN for the style's
+    private FontKind slot;  /// slot of `font` once added
+    private bool slotSet;   /// `slot` is valid
 
     /// Creates a label.
     this(string text, string variant = null, bool wrap = false, TextAlign align_ = TextAlign.start)
@@ -128,6 +132,42 @@ final class Label : Node
         this.variant = variant;
         this.wrap = wrap;
         this.align_ = align_;
+    }
+
+    /// Draws with font `f`, such as from `findFont`, at `size`, over the style's font and size. NaN keeps the
+    /// style's size and `FontFile.init` its font. A font that does not open keeps the style's.
+    void setFont(FontFile f, float size = float.nan)
+    {
+        font = f;
+        fontSize = size;
+        slotSet = false;
+        markNeedsLayout();
+    }
+
+    /// Style `s` with the font and size of `setFont`, adding the font to the text system on first use.
+    private TextStyle withFont(TextStyle s)
+    {
+        if (slotSet == false && (font.path.length > 0 || font.data.length > 0) && tree !is null)
+        {
+            try
+            {
+                slot = tree.text.addFont(font);
+                slotSet = true;
+            }
+            catch (Exception)
+            {
+                font = FontFile.init;
+            }
+        }
+        if (slotSet)
+        {
+            s.font = slot;
+        }
+        if (isNaN(fontSize) == false)
+        {
+            s.size = fontSize;
+        }
+        return s;
     }
 
     /// Names `n` for screen readers and focuses it on a click, or stops for null.
@@ -179,7 +219,7 @@ final class Label : Node
         text = s;
         if (tree !is null && run !is null && wrap == false)
         {
-            TextStyle st = tree.style!TextStyle(variant);
+            TextStyle st = withFont(tree.style!TextStyle(variant));
             ShapedRun next = tree.text.shape(st.font, st.size, s, st.features);
             if (next.width == run.width)
             {
@@ -199,9 +239,9 @@ final class Label : Node
         {
             return;
         }
-        TextStyle before = tree is null ? TextStyle.init : tree.style!TextStyle(variant);
+        TextStyle before = tree is null ? TextStyle.init : withFont(tree.style!TextStyle(variant));
         variant = v;
-        TextStyle after = tree is null ? TextStyle.init : tree.style!TextStyle(variant);
+        TextStyle after = tree is null ? TextStyle.init : withFont(tree.style!TextStyle(variant));
         if (before.font == after.font && before.size == after.size && before.features == after.features)
         {
             markNeedsPaint();
@@ -213,7 +253,7 @@ final class Label : Node
     /// Shapes, wraps if allowed, and sizes to the widest line.
     protected override Size performLayout(Constraints c)
     {
-        TextStyle s = tree.style!TextStyle(variant);
+        TextStyle s = withFont(tree.style!TextStyle(variant));
         TextSystem t = tree.text;
         run = t.shape(s.font, s.size, text, s.features);
         if (wrap && isInfinity(c.maxW) == false && run.width / t.ppp > c.maxW)
@@ -235,7 +275,7 @@ final class Label : Node
     /// The lines.
     override void paint(ref PaintContext ctx, Point origin)
     {
-        TextStyle s = ctx.style!TextStyle(variant);
+        TextStyle s = withFont(ctx.style!TextStyle(variant));
         paintLines(ctx, run, lines, origin, size.w, align_, s);
     }
 }
@@ -314,3 +354,33 @@ unittest
 }
 
 version (unittest) import std.format : format;
+
+// A label set to a font file draws with it at the given size, a file that does not open keeps the style's font,
+// and FontFile.init goes back to it.
+unittest
+{
+    import dentrite.containers : CrossAlign, column;
+
+    TextSystem ts = testText();
+    scope (exit)
+    {
+        ts.dispose();
+    }
+    Label l = label("iiii");
+    Tree t = new Tree(ts, null, null);
+    t.viewport = Size(400, 200);
+    t.setRoot(column(cross: CrossAlign.start)(l));
+    t.flush();
+    assert(l.size.w == ts.measure(FontKind.ui, 13, "iiii"));
+    l.setFont(FontFile("fonts/JetBrainsMono-Regular.ttf"), 20);
+    t.flush();
+    assert(l.size.w == ts.measure(FontKind.mono, 20, "iiii"));
+    l.setFont(FontFile("fonts/missing.ttf"));
+    t.flush();
+    assert(l.size.w == ts.measure(FontKind.ui, 13, "iiii"));
+    l.setFont(FontFile("fonts/JetBrainsMono-Regular.ttf"));
+    t.flush();
+    l.setFont(FontFile.init);
+    t.flush();
+    assert(l.size.w == ts.measure(FontKind.ui, 13, "iiii"));
+}

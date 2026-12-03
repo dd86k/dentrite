@@ -1,6 +1,7 @@
-/// System fonts: finding one by family name, and the fallbacks for characters the app fonts lack.
+/// System fonts: finding one by family name, listing the installed families, and the fallbacks for characters
+/// the app fonts lack.
 ///
-/// Fontconfig answers both where it loads at run time. Elsewhere the font folders are read once per thread with
+/// Fontconfig answers each where it loads at run time. Elsewhere the font folders are read once per thread with
 /// FreeType, and generic names such as `sans-serif` map to a fixed list of families per system.
 module dentrite.fontfind;
 
@@ -9,6 +10,7 @@ import dentrite.c.fontconfig;
 import dentrite.c.freetype;
 import dentrite.text : FontFile;
 import std.string : fromStringz, toStringz;
+import std.algorithm.comparison : clamp;
 import std.uni : sicmp;
 
 /// Font weights, as OpenType numbers them.
@@ -102,6 +104,87 @@ FontFile[] systemFallbackFonts()
     return found;
 }
 
+/// Face of a font family.
+struct FontFace
+{
+    FontFile file; /// file and face in it
+    string style;  /// style name the font gives, such as `Bold Italic`
+    ushort weight; /// OpenType weight, 100 to 900
+    bool italic;   /// italic or oblique
+}
+
+/// Font family and its faces.
+struct FontFamily
+{
+    string name;      /// family name
+    FontFace[] faces; /// upright faces first, each lightest first
+
+    /// Face closest to `weight` and `italic`, or `FontFace.init` without faces.
+    FontFace closest(FontWeight weight = FontWeight.regular, bool italic = false) const
+    {
+        const(FontFace)* best;
+        foreach (ref const FontFace f; faces)
+        {
+            if (best is null || closer(f, *best, weight, italic))
+            {
+                best = &f;
+            }
+        }
+        return best is null ? FontFace.init : *best;
+    }
+}
+
+/// Installed font families, sorted by name without case. Fontconfig lists its outline fonts where it loads, else
+/// the font folders are read once per thread.
+FontFamily[] fontFamilies()
+{
+    return families(loadFontconfig() ? fcFaces() : installedFonts());
+}
+
+/// Families of the OpenType and TrueType files under `dirs`, sorted as `fontFamilies` sorts them, such as the
+/// fonts an app ships with.
+FontFamily[] fontFamiliesIn(const(string)[] dirs)
+{
+    return families(scanFonts(dirs));
+}
+
+/// `fonts` grouped by family name without case and sorted by it, upright faces first and lightest first. A family
+/// takes the name of its first face. A face with the style name of one found before it is skipped, as a copy.
+private FontFamily[] families(const(FontInfo)[] fonts)
+{
+    import std.algorithm.mutation : SwapStrategy;
+    import std.algorithm.sorting : sort;
+    import std.uni : icmp;
+
+    FontInfo[] all = fonts.dup;
+    all.sort!((a, b) {
+        int c = icmp(a.family, b.family);
+        if (c != 0)
+        {
+            return c < 0;
+        }
+        return a.italic != b.italic ? b.italic : a.weight < b.weight;
+    }, SwapStrategy.stable);
+    FontFamily[] list;
+    bool[string] styles;
+    foreach (ref const FontInfo f; all)
+    {
+        if (list.length == 0 || sicmp(list[$ - 1].name, f.family) != 0)
+        {
+            list ~= FontFamily(f.family);
+            styles = null;
+        }
+        string key = f.style.length > 0 ? f.style : f.path;
+        if (key in styles)
+        {
+            continue;
+        }
+        styles[key] = true;
+        list[$ - 1].faces ~= FontFace(FontFile(f.path, null, f.face), f.style, f.weight, f.italic);
+    }
+    return list;
+}
+
 /// Installed font face, as read from its file.
 private struct FontInfo
 {
@@ -110,6 +193,7 @@ private struct FontInfo
     string family; /// family name, the typographic one where the font has it
     ushort weight; /// OpenType weight, 100 to 900
     bool italic;   /// italic or oblique
+    string style;  /// style name, such as `Bold Italic`
 }
 
 /// Families to try for generic name `family` without fontconfig, or null when it is not generic.
@@ -269,6 +353,62 @@ private FontFile[] fcFallbacks()
     return list;
 }
 
+/// Faces fontconfig lists: outline OpenType and TrueType ones, variable fonts as their named instances.
+private FontInfo[] fcFaces()
+{
+    FcPattern* p = FcPatternCreate();
+    FcObjectSet* os = FcObjectSetCreate();
+    scope (exit)
+    {
+        FcObjectSetDestroy(os);
+        FcPatternDestroy(p);
+    }
+    FcPatternAddBool(p, FC_SCALABLE, 1);
+    foreach (const(char)* o; [FC_FAMILY, FC_STYLE, FC_FILE, FC_INDEX, FC_WEIGHT, FC_SLANT, FC_VARIABLE,
+        FC_FONTFORMAT])
+    {
+        FcObjectSetAdd(os, o);
+    }
+    FcFontSet* set = FcFontList(null, p, os);
+    if (set is null)
+    {
+        return null;
+    }
+    scope (exit)
+    {
+        FcFontSetDestroy(set);
+    }
+    FontInfo[] found;
+    foreach (FcPattern* f; set.fonts[0 .. set.nfont])
+    {
+        char* family;
+        char* style;
+        char* format;
+        FcBool variable;
+        int weight = FcWeightFromOpenType(FontWeight.regular);
+        int slant;
+        if (FcPatternGetString(f, FC_FAMILY, 0, &family) != FcResultMatch
+            || FcPatternGetString(f, FC_FONTFORMAT, 0, &format) != FcResultMatch)
+        {
+            continue;
+        }
+        string fmt = cast(string) format.fromStringz;
+        bool whole = FcPatternGetBool(f, FC_VARIABLE, 0, &variable) == FcResultMatch && variable != 0;
+        FontFile file = fcFile(f);
+        if ((fmt != "TrueType" && fmt != "CFF") || whole || file.path.length == 0)
+        {
+            continue;
+        }
+        FcPatternGetString(f, FC_STYLE, 0, &style);
+        FcPatternGetInteger(f, FC_WEIGHT, 0, &weight);
+        FcPatternGetInteger(f, FC_SLANT, 0, &slant);
+        ushort w = cast(ushort) clamp(FcWeightToOpenType(weight), 1, 1000);
+        found ~= FontInfo(file.path, file.face, family.fromStringz.idup, w, slant != FC_SLANT_ROMAN,
+            style is null ? null : style.fromStringz.idup);
+    }
+    return found;
+}
+
 /// Installed font faces, read from the font folders on the first call of each thread.
 private const(FontInfo)[] installedFonts()
 {
@@ -374,7 +514,8 @@ private void readFaces(FT_Library lib, string path, ref FontInfo[] found)
                 w = os2.usWeightClass < 10 ? cast(ushort)(os2.usWeightClass * 100) : os2.usWeightClass;
             }
             found ~= FontInfo(path, cast(int) i, f.family_name.fromStringz.idup, w,
-                (f.style_flags & FT_STYLE_FLAG_ITALIC) != 0);
+                (f.style_flags & FT_STYLE_FLAG_ITALIC) != 0,
+                f.style_name is null ? null : f.style_name.fromStringz.idup);
         }
         FT_Done_Face(f);
     }
@@ -396,7 +537,7 @@ private FontFile closest(const(FontInfo)[] fonts, string family, FontWeight weig
 
 /// Whether `a` is closer than `b` to `weight` and `italic`: the slant first, then the weight, ties going heavier
 /// above regular and lighter otherwise.
-private bool closer(ref const FontInfo a, ref const FontInfo b, int weight, bool italic)
+private bool closer(F)(ref const F a, ref const F b, int weight, bool italic)
 {
     import std.math : abs;
 
@@ -413,7 +554,7 @@ private bool closer(ref const FontInfo a, ref const FontInfo b, int weight, bool
     return weight > FontWeight.regular ? a.weight > b.weight : a.weight < b.weight;
 }
 
-// Reading `fonts/` gives each file's family, weight and slant.
+// Reading `fonts/` gives each file's family, weight, slant and style name.
 unittest
 {
     import std.algorithm.searching : canFind;
@@ -423,8 +564,8 @@ unittest
     const string semiBold = buildPath("fonts", "Inter-SemiBold.otf");
     FontInfo[] fonts = scanFonts(["fonts", "fonts/missing"]);
     assert(fonts.length == 4);
-    assert(fonts.canFind(FontInfo(regular, 0, "Inter", 400, false)));
-    assert(fonts.canFind(FontInfo(semiBold, 0, "Inter", 600, false)), "typographic family");
+    assert(fonts.canFind(FontInfo(regular, 0, "Inter", 400, false, "Regular")));
+    assert(fonts.canFind(FontInfo(semiBold, 0, "Inter", 600, false, "SemiBold")), "typographic family");
     assert(fonts.canFind!(f => f.family == "JetBrains Mono" && f.weight == 400));
     assert(fonts.canFind!(f => f.family == "Noto Color Emoji"));
 }
@@ -463,5 +604,44 @@ unittest
     foreach (FontFile f; systemFallbackFonts())
     {
         assert(exists(f.path));
+    }
+}
+
+// Families group faces by name without case, sorted by name, upright first and lightest first, and drop a copy
+// of a style found before.
+unittest
+{
+    import std.path : buildPath;
+
+    FontInfo[] fonts = [FontInfo("b.otf", 0, "Beta", 700, false, "Bold"), FontInfo("a.otf", 0, "alpha", 400),
+        FontInfo("bi.otf", 0, "beta", 400, true, "Italic"), FontInfo("b2.otf", 0, "Beta", 400, false, "Regular"),
+        FontInfo("copy.otf", 0, "Beta", 700, false, "Bold")];
+    FontFamily[] list = families(fonts);
+    assert(list.length == 2 && list[0].name == "alpha" && list[1].name == "Beta");
+    assert(list[0].faces == [FontFace(FontFile("a.otf"), null, 400, false)]);
+    FontFace[] beta = list[1].faces;
+    assert(beta.length == 3 && beta[0].style == "Regular" && beta[1].style == "Bold" && beta[2].style == "Italic");
+    assert(beta[1].file.path == "b.otf", "the first copy stays");
+    assert(list[1].closest(FontWeight.semiBold).style == "Bold");
+    assert(list[1].closest(FontWeight.bold, true).style == "Italic");
+    assert(FontFamily("None").closest() == FontFace.init);
+
+    FontFamily[] shipped = fontFamiliesIn(["fonts"]);
+    assert(shipped.length == 3 && shipped[0].name == "Inter" && shipped[1].name == "JetBrains Mono");
+    assert(shipped[0].faces.length == 2 && shipped[0].faces[0].file.path == buildPath("fonts", "Inter-Regular.otf"));
+}
+
+// Installed families have faces whose files exist.
+unittest
+{
+    import std.file : exists;
+
+    foreach (ref const FontFamily f; fontFamilies())
+    {
+        assert(f.name.length > 0 && f.faces.length > 0);
+        foreach (ref const FontFace face; f.faces)
+        {
+            assert(exists(face.file.path));
+        }
     }
 }

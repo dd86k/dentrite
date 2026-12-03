@@ -6,6 +6,7 @@ module gallery.pages;
 
 import dentrite.command;
 import dentrite.containers;
+import dentrite.fontfind : fontFamiliesIn;
 import dentrite.dock;
 import dentrite.host : Host, LibraryStyles;
 import dentrite.image : Image;
@@ -22,6 +23,7 @@ import dentrite.widgets.button;
 import dentrite.widgets.checkbox;
 import dentrite.widgets.combobox;
 import dentrite.widgets.dialog;
+import dentrite.widgets.fontdialog;
 import dentrite.widgets.icons;
 import dentrite.widgets.image;
 import dentrite.widgets.label;
@@ -107,7 +109,8 @@ Page[] pages(Gallery g)
         Page("Images", "Pictures in each fit, tinted, at 2x, as icons and opened from files.", () => imagesPage(g)),
         Page("Tabs", "Tab views over pages, and tab bars with closable tabs.", () => tabsPage()),
         Page("Menus", "Menu bar, popup menus from a button, context menus.", () => menusPage(g)),
-        Page("Dialogs", "Modal dialogs over a scrim, and the system's file dialogs.", () => dialogsPage(g)),
+        Page("Dialogs", "Modal dialogs over a scrim, a font picker, and the system's file dialogs.",
+            () => dialogsPage(g)),
         Page("Tray icon", "An icon in the system tray with a menu that brings the window back.",
             () => trayPage(g)),
         Page("Tooltips", "Text shown after resting the pointer on a node.", () => tooltipsPage()),
@@ -1553,7 +1556,8 @@ enum sampleLog = "12:00:01 target started, pid 4242\n12:00:01 breakpoint 1 at ma
     ~ "12:00:02 hit breakpoint 1, thread 1\n12:00:05 step over\n12:00:05 stopped at main.d:43\n"
     ~ "12:00:09 continue\n12:00:10 target exited with code 0";
 
-/// Confirmation, a form with a disabled main button, a message, and the system's file dialogs.
+/// Confirmation, a form with a disabled main button, a message, font dialogs with a sample in the picked font, and
+/// the system's file dialogs.
 Node dialogsPage(Gallery g)
 {
     Signal!string result = signal("No dialog closed yet");
@@ -1586,6 +1590,20 @@ Node dialogsPage(Gallery g)
     Dialog settings = dialog("Settings", buttons: ["Cancel", "Save"], primary: 1, width: 360,
         onClose: (int b) { result.set(b == 1 ? "Saved the settings" : "Settings unchanged"); })(
         column(gap: 6, cross: CrossAlign.start)(options));
+    Signal!string font = signal("No font picked yet");
+    Label sample = label("Sphinx of black quartz, judge my vow", wrap: true);
+    FontChoice last;
+
+    /// Shows font `c` in the sample.
+    void use(FontChoice c)
+    {
+        last = c;
+        sample.setFont(c.face.file, c.size);
+        font.set(format("%s %s, %g px", c.family, c.face.style, c.size));
+    }
+
+    FontDialog installed = fontDialog(onPick: &use);
+    FontDialog shipped = fontDialog("Shipped fonts", onPick: &use, families: () => fontFamiliesIn(["../../fonts"]));
 
     /// Handler showing what a file dialog returned.
     void shown(string[] paths)
@@ -1612,6 +1630,14 @@ Node dialogsPage(Gallery g)
             label("Settings is taller than a small window, so its content scrolls.", "muted"),
             label(&result.get, "muted"),
         )),
+        section("Font dialog", column(gap: 8, cross: CrossAlign.start)(
+            line(
+                button("Installed fonts", onClick: () { installed.open(g.host, last); }),
+                button("Shipped fonts", onClick: () { shipped.open(g.host, last); }),
+            ),
+            label(&font.get, "muted"),
+            narrow(520, sample),
+        )),
         section("File dialogs from the system", column(gap: 8, cross: CrossAlign.start)(
             line(
                 button("Open file", onClick: () { pick(FileDialogKind.open); }),
@@ -1623,6 +1649,8 @@ Node dialogsPage(Gallery g)
         )),
         section("Behavior", label("Presses outside a dialog do nothing, and Tab stays inside it. Escape cancels, "
             ~ "Enter presses the main button unless it is disabled, and focus goes back where it was on close. "
+            ~ "In a font dialog, typing filters the families, and a family change keeps the closest weight and "
+            ~ "slant, or the style picked by name. Each starts from the last font picked. "
             ~ "File dialogs answer later on the UI thread.", "muted", wrap: true)),
     );
 }

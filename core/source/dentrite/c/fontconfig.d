@@ -10,6 +10,8 @@ struct FcPattern;
 struct FcConfig;
 /// Opaque character set.
 struct FcCharSet;
+/// Opaque list of pattern objects to read.
+struct FcObjectSet;
 
 /// List of fonts.
 struct FcFontSet
@@ -33,7 +35,9 @@ enum FC_WEIGHT = "weight";             /// weight on the fontconfig scale, integ
 enum FC_SLANT = "slant";               /// `FC_SLANT_*`, integer
 enum FC_SCALABLE = "scalable";         /// outline font, bool
 enum FC_COLOR = "color";               /// has color glyphs, bool
+enum FC_STYLE = "style";               /// style name, such as `Bold Italic`, string
 enum FC_FONTFORMAT = "fontformat";     /// `TrueType`, `CFF`, `Type 1` and others, string
+enum FC_VARIABLE = "variable";         /// whole variable font, its named instances listed apart, bool
 
 /// Function pointer type `F` with C linkage.
 private alias C(F) = SetFunctionAttributes!(F, "C", functionAttributes!F);
@@ -67,13 +71,21 @@ __gshared
         FcFontSort;
     C!(void function(FcFontSet*) nothrow @nogc) FcFontSetDestroy; /// frees a font set and its patterns
     C!(int function(int) nothrow @nogc) FcWeightFromOpenType; /// fontconfig weight of an OpenType weight
+    C!(int function(int) nothrow @nogc) FcWeightToOpenType; /// OpenType weight of a fontconfig weight
+    C!(FcObjectSet* function() nothrow @nogc) FcObjectSetCreate; /// empty object list
+    /// Adds object `object`, such as `FC_FAMILY`.
+    C!(FcBool function(FcObjectSet*, const(char)* object) nothrow @nogc) FcObjectSetAdd;
+    C!(void function(FcObjectSet*) nothrow @nogc) FcObjectSetDestroy; /// frees an object list
+    /// Installed fonts matching the pattern with the objects of the list, freed by the caller.
+    C!(FcFontSet* function(FcConfig*, FcPattern*, FcObjectSet*) nothrow @nogc) FcFontList;
 }
 
 /// Names of the functions to load.
 private enum string[] names = ["FcInit", "FcPatternCreate", "FcPatternDestroy", "FcPatternAddString",
     "FcPatternAddInteger", "FcPatternAddBool", "FcPatternGetString", "FcPatternGetInteger", "FcPatternGetBool",
     "FcConfigSubstitute", "FcDefaultSubstitute", "FcFontMatch", "FcFontSort", "FcFontSetDestroy",
-    "FcWeightFromOpenType"];
+    "FcWeightFromOpenType", "FcWeightToOpenType", "FcObjectSetCreate", "FcObjectSetAdd", "FcObjectSetDestroy",
+    "FcFontList"];
 
 /// Loads the library and its configuration once. False if it, a function or the configuration is missing, and
 /// always on Windows and macOS.

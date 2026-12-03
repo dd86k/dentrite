@@ -75,6 +75,15 @@ Known gaps, by area.
   string.
 - `Host.setFont` swaps slot fonts only, fallback fonts are fixed once the
   window opens.
+- Slots from `addFont` stay until the app closes. A font added by path is
+  opened again for each size, and each open size keeps the file mapped,
+  so on Windows it cannot be deleted while the app runs. A FreeType that
+  reads files with stdio holds a file handle per size instead, and past the
+  C library's limit, sizes opened later draw as `ui`.
+- Font dialog: outline TrueType and OpenType fonts only, variable fonts as
+  their named instances. A name its own font cannot draw shows in the UI
+  font, the preview shows missing glyphs as boxes. Families are read once
+  per dialog, fonts installed later need a new one.
 - With `Host.onText` set and focus outside text fields, an input method's
   composition shows nowhere, only its commit reaches the handler.
 - `ui.withStyle` edits do not reach island labels, which resolve their style

@@ -237,6 +237,7 @@ final class App
         }
         TextSystem t = new TextSystem(fonts, fallbacks);
         t.setContrast(texts[0].contrast);
+        t.shareFonts(texts[0]);
         t.setScale(s);
         texts ~= t;
         return t;
@@ -510,6 +511,13 @@ final class App
     void setFont(FontKind kind, string path)
     {
         setFont(kind, FontFile(path));
+    }
+
+    /// Slot of font `f` past the fixed ones, shared by every window, see `TextSystem.addFont`. Throws if it is
+    /// not a font.
+    FontKind addFont(FontFile f)
+    {
+        return texts[0].addFont(f);
     }
 
     /// System light or dark appearance, `unknown` when the platform does not say. Effects reading it rerun when
@@ -2030,6 +2038,12 @@ class Host : Services
     void setFont(FontKind kind, string path)
     {
         app.setFont(kind, path);
+    }
+
+    /// Slot of font `f` past the fixed ones in every window, see `TextSystem.addFont`.
+    FontKind addFont(FontFile f)
+    {
+        return app.addFont(f);
     }
 
     /// System light or dark appearance, see `App.colorScheme`.

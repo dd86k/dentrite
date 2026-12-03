@@ -165,6 +165,7 @@ version (X86_64) version (linux)
 enum int FT_LOAD_DEFAULT = 0;           /// hinted, default target
 enum int FT_LOAD_NO_HINTING = 2;        /// unhinted outlines
 enum int FT_LOAD_RENDER = 4;            /// render after loading
+enum int FT_LOAD_NO_BITMAP = 8;         /// outlines even where the font has bitmaps at that size
 enum int FT_LOAD_TARGET_LIGHT = 0x10000; /// vertical-only hinting
 enum int FT_LOAD_COLOR = 1 << 20;     /// color bitmaps and color layers as BGRA
 enum int FT_RENDER_MODE_NORMAL = 0;     /// 8-bit gray

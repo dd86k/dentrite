@@ -10,7 +10,9 @@
 /// with CMake, and Ninja when found.
 /// NOTE: FreeType gets the modules dentrite needs: TrueType and CFF outlines, the autohinter, the smooth
 /// rasterizer, and zlib and libpng compiled into the same library for WOFF and PNG color emoji (CBDT). Type 1,
-/// bitmap font formats, SDF and SVG are left out.
+/// bitmap font formats, SDF and SVG are left out. With cl, FreeType reads fonts through its Windows file layer,
+/// which maps each file and closes its handles. The stdio layer keeps one C runtime file open per face, 512 at
+/// most by default.
 module winlibs;
 
 import std.algorithm.searching : all, any, canFind, endsWith, startsWith;
@@ -53,6 +55,9 @@ immutable string[] freetypeSources = [
     "src/autofit/autofit.c", "src/cff/cff.c", "src/gzip/ftgzip.c", "src/psaux/psaux.c", "src/pshinter/pshinter.c",
     "src/psnames/psnames.c", "src/sfnt/sfnt.c", "src/smooth/smooth.c", "src/truetype/truetype.c",
 ];
+
+/// FreeType's Windows file layer, built with cl in place of `src/base/ftsystem.c`.
+enum freetypeWindowsSystem = "builds/windows/ftsystem.c";
 
 /// zlib sources, the gz file functions left out.
 immutable string[] zlibSources = [
@@ -147,7 +152,7 @@ string sources(string label, string what, string srcDir, string url, string sep,
 }
 
 /// Unpacks the parts of `zip` under the `keep` directories of its top directory, or all of it when `keep` is
-/// null, into `dir`, unless done before. Returns the unpacked top directory.
+/// null, into `dir`, unless done before with the same `keep`. Returns the unpacked top directory.
 string unzip(string zip, string dir, string[] keep)
 {
     ZipArchive archive = new ZipArchive(read(zip));
@@ -163,7 +168,8 @@ string unzip(string zip, string dir, string[] keep)
     }
     string tree = buildPath(dir, top[0 .. $ - 1]);
     string done = tree ~ ".unpacked";
-    if (exists(done))
+    string kept = keep is null ? "*" : keep.join("\n");
+    if (exists(done) && readText(done) == kept)
     {
         step("unpacked before: " ~ tree);
         return tree;
@@ -188,7 +194,7 @@ string unzip(string zip, string dir, string[] keep)
         write(path, archive.expand(m));
         ++count;
     }
-    write(done, "");
+    write(done, kept);
     step(format("%s files", count));
     return tree;
 }
@@ -226,7 +232,7 @@ void buildFreetype(Tools tools, string src, string zlibSrc, string pngSrc, strin
     string[] files;
     foreach (string f; freetypeSources)
     {
-        files ~= buildPath(src, f);
+        files ~= buildPath(src, tools.msvc && f == "src/base/ftsystem.c" ? freetypeWindowsSystem : f);
     }
     foreach (string f; zlibSources)
     {
@@ -606,7 +612,7 @@ int main(string[] args)
         {
             string ftSource = sources("FreeType", freetype.length > 0 ? freetype : freetypeDefault, srcDir,
                 "https://github.com/freetype/freetype/archive/refs/tags/VER-%s.zip", "-", "src/base/ftinit.c",
-                ["include/", "src/"]);
+                ["include/", "src/", freetypeWindowsSystem]);
             if (freetype.length > 0)
             {
                 string zlibSource = sources("zlib", zlibVersion, srcDir,

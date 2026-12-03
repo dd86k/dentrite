@@ -122,6 +122,13 @@ effect(() { rename.button(1).setEnabled(name.get.length > 0); });
 shows the system's file dialog. The handler runs later on the UI thread,
 with no paths when cancelled.
 
+`fontDialog(onPick: (FontChoice c) { ... })` in
+`dentrite.widgets.fontdialog` picks a family, a style and a size, built
+once like `dialog`. `d.open(host, current)` starts from a font. Names and
+the preview show in their own faces. `c.face.file` goes to `setFont` on
+the host or on a label (`l.setFont(c.face.file, c.size)`). Fonts past the
+three slots take slots of their own, see `host.addFont`.
+
 ## Tooltips
 
 `tooltip:` on a builder, or `node.setTooltip(text)` later. `commandTip(cmd)`
