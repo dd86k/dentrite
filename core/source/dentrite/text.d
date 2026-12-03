@@ -232,8 +232,9 @@ struct Line
     float width = 0; /// advance of the line without trailing spaces
 }
 
-/// Lines of `run` no wider than `maxWidth` physical pixels, broken after spaces.
-/// A word longer than the width gets a line of its own and overflows.
+/// Lines of `run` no wider than `maxWidth` physical pixels. A line breaks after its last space, else after its
+/// last `/`, `\`, `_` or `-`, else between two characters. A character with its accents stays whole, so a single
+/// one wider than the width overflows.
 Line[] wrap(const ShapedRun run, float maxWidth)
 {
     Line[] lines;
@@ -249,28 +250,75 @@ Line[] wrap(const ShapedRun run, float maxWidth)
         return i < n ? run.pens[i] : run.width;
     }
 
+    /// Character of glyph `i`, the first of its cluster.
+    char charOf(size_t i)
+    {
+        uint c = run.clusters[i];
+        return c < run.text.length ? run.text[c] : '\0';
+    }
+
     /// True if glyph `i` is a space.
     bool space(size_t i)
     {
-        uint c = run.clusters[i];
-        return c < run.text.length && (run.text[c] == ' ' || run.text[c] == '\t');
+        char c = charOf(i);
+        return c == ' ' || c == '\t';
+    }
+
+    /// True if a line may break after glyph `i` when it has no space.
+    bool separator(size_t i)
+    {
+        char c = charOf(i);
+        return c == '/' || c == '\\' || c == '_' || c == '-';
+    }
+
+    /// True if glyph `i` starts a new cluster, so a line may start there.
+    bool boundary(size_t i)
+    {
+        return run.clusters[i] != run.clusters[i - 1];
     }
 
     size_t first;
-    size_t lastBreak = size_t.max;
+    /// Ends the current line before glyph `end` and starts the next at `next`.
+    void cut(size_t end, size_t next)
+    {
+        lines ~= Line(first, end, startOf(first), startOf(end) - startOf(first));
+        first = next;
+    }
+
+    size_t lastSpace = size_t.max;
+    size_t lastSep = size_t.max;
     foreach (size_t i; 0 .. n)
     {
         if (space(i))
         {
-            lastBreak = i;
+            lastSpace = i;
         }
-        float right = startOf(i + 1) - startOf(first);
-        if (right > maxWidth && i > first && lastBreak != size_t.max && lastBreak >= first)
+        while (i > first && startOf(i + 1) - startOf(first) > maxWidth)
         {
-            size_t end = lastBreak;
-            lines ~= Line(first, end, startOf(first), startOf(end) - startOf(first));
-            first = end + 1;
-            lastBreak = size_t.max;
+            if (lastSpace != size_t.max && lastSpace >= first)
+            {
+                cut(lastSpace, lastSpace + 1);
+                continue;
+            }
+            if (lastSep != size_t.max && lastSep >= first && boundary(lastSep + 1))
+            {
+                cut(lastSep + 1, lastSep + 1);
+                continue;
+            }
+            size_t at = i;
+            while (at > first && boundary(at) == false)
+            {
+                --at;
+            }
+            if (at == first)
+            {
+                break;
+            }
+            cut(at, at);
+        }
+        if (separator(i))
+        {
+            lastSep = i;
         }
     }
     size_t end = n;
@@ -1170,7 +1218,7 @@ unittest
     assert(r.indexAt(1000) == 4);
 }
 
-// Wrapping breaks after spaces, drops trailing spaces from widths, and lets long words overflow.
+// Wrapping breaks after spaces and drops trailing spaces from widths.
 unittest
 {
     TextSystem t = testText();
@@ -1185,8 +1233,50 @@ unittest
     assert(lines[0].first == 0 && lines[0].last == 7 && lines[0].width == adv * 7, "one two");
     assert(lines[1].first == 8 && lines[1].width == adv * 5, "three");
     assert(wrap(r, 1000).length == 1);
-    Line[] tight = wrap(r, adv * 2);
-    assert(tight.length == 3 && tight[2].width == adv * 5, "overflowing words stay whole");
+    assert(wrap(r, adv * 5).length == 3, "every word fits its own line");
+}
+
+// A word wider than the line breaks after a separator, else between characters, never between a letter and
+// its accent, and a character wider than the line gets a line of its own.
+unittest
+{
+    TextSystem t = testText();
+    scope (exit)
+    {
+        t.dispose();
+    }
+
+    /// Text of each line of `r` wrapped at `chars` mono advances.
+    string[] cut(ShapedRun r, float adv, float chars)
+    {
+        string[] parts;
+        foreach (Line l; wrap(r, adv * chars))
+        {
+            size_t a = r.clusters[l.first];
+            size_t b = l.last < r.clusters.length ? r.clusters[l.last] : r.text.length;
+            parts ~= r.text[a .. b];
+        }
+        return parts;
+    }
+
+    ShapedRun one = t.shape(FontKind.mono, 13, "a");
+    float adv = one.width;
+    ShapedRun r = t.shape(FontKind.mono, 13, "see abcdefghij");
+    assert(cut(r, adv, 4) == ["see", "abcd", "efgh", "ij"], "the long word is cut after a space break");
+    Line[] ls = wrap(r, adv * 4);
+    assert(ls[1].last == ls[2].first && ls[2].width == adv * 4, "a cut drops nothing");
+    assert(cut(t.shape(FontKind.mono, 13, "/usr/local/share"), adv, 8) == ["/usr/", "local/", "share"]);
+    assert(cut(t.shape(FontKind.mono, 13, "C:\\a\\b-c_d"), adv, 4) == ["C:\\", "a\\b-", "c_d"]);
+    assert(cut(t.shape(FontKind.mono, 13, "a/b c/d"), adv, 5) == ["a/b", "c/d"], "spaces first");
+    assert(cut(t.shape(FontKind.mono, 13, "abc"), adv, 0.5f) == ["a", "b", "c"]);
+
+    ShapedRun accent = new ShapedRun();
+    accent.text = "aab\u0301";
+    accent.glyphs = [1, 1, 2, 3];
+    accent.pens = [0, 10, 20, 30];
+    accent.clusters = [0, 1, 2, 2];
+    accent.width = 40;
+    assert(cut(accent, 10, 3.5f) == ["aa", "b\u0301"], "the accent overflows, its letter moves with it");
 }
 
 // The atlas packs glyphs, rasterizes each key once and grows without moving glyphs.

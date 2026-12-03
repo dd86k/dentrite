@@ -82,6 +82,9 @@ struct TextPos
     }
 }
 
+/// Position no caret reaches.
+private enum TextPos noPos = TextPos(size_t.max, 0);
+
 /// Row of the view: glyphs of one line that fit the width.
 private struct Row
 {
@@ -167,7 +170,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     Signal!string value;  /// bound text
     string placeholder;   /// placeholder text shown while empty
     string variant;       /// TextAreaStyle variant
-    bool wrap;            /// break long lines at spaces, else scroll sideways
+    bool wrap;            /// break long lines to fit, else scroll sideways
     bool readOnly;        /// selectable and copyable, not editable
     int tabSpaces;        /// spaces Tab inserts, 0 to leave Tab for moving focus
     bool lineNumbers;     /// gutter with line numbers
@@ -188,6 +191,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private float scrollX = 0;      /// sideways scroll
     private float scrollY = 0;      /// vertical scroll
     private float goalX;            /// x that up and down aim for, NaN after other moves
+    private TextPos upAt = noPos;   /// caret at a mid-word wrap that shows on the row it ends
     private bool reveal;            /// scroll the caret into view at the next paint
     private MonoTime blinkStart;    /// caret shown from here
     private bool dragging;          /// selecting with the pointer
@@ -314,6 +318,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     {
         anchor = clampPos(from);
         caret = clampPos(to);
+        upAt = noPos;
         goalX = float.nan;
         reveal = true;
         touch();
@@ -649,11 +654,13 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return c.constrain(Size(w, h));
     }
 
-    /// Row holding `p`. A position at a wrap belongs to the row it ends.
+    /// Row holding `p`. A position at a space wrap belongs to the row it ends. One at a mid-word wrap belongs to
+    /// the row it starts, unless it is `upAt`, as after End or a click past the end of the row.
     private size_t rowOf(TextPos p)
     {
         size_t r = firstRow[p.line];
-        while (r + 1 < rows.length && rows[r + 1].line == p.line && p.col > rows[r].end)
+        while (r + 1 < rows.length && rows[r + 1].line == p.line
+            && (p.col > rows[r].end || (p.col == rows[r + 1].start && p != upAt)))
         {
             ++r;
         }
@@ -666,8 +673,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return (runs[p.line].caretX(p.col) - rows[r].x0) / tree.text.ppp;
     }
 
-    /// Position on row `r` nearest to logical x `x` from the row start.
-    private TextPos posAt(size_t r, float x)
+    /// Position on row `r` nearest to logical x `x` from the row start. `past` is set when `x` is past the
+    /// last glyph.
+    private TextPos posAt(size_t r, float x, out bool past)
     {
         Row row = rows[r];
         ShapedRun run = runs[row.line];
@@ -681,6 +689,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 return TextPos(row.line, clamp(cast(size_t) run.clusters[i], row.start, row.end));
             }
         }
+        past = true;
         return TextPos(row.line, row.end);
     }
 
@@ -691,14 +700,14 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return tree.text.lineHeight(s.font, s.size);
     }
 
-    /// Position under window point `p`.
-    private TextPos posUnder(Point p)
+    /// Position under window point `p`, `past` the end of its row or not.
+    private TextPos posUnder(Point p, out bool past)
     {
         TextAreaStyle s = style();
         Rect tr = textRect(bounds.pos, s);
         float lh = lineHeight();
         ptrdiff_t r = cast(ptrdiff_t) floor((p.y - tr.y + round(scrollY)) / lh);
-        return posAt(clamp(r, 0, cast(ptrdiff_t) rows.length - 1), p.x - tr.x + round(scrollX));
+        return posAt(clamp(r, 0, cast(ptrdiff_t) rows.length - 1), p.x - tr.x + round(scrollX), past);
     }
 
     /// Largest vertical scroll for a text area `viewH` tall. With a sideways bar the last row can scroll above
@@ -919,7 +928,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             tree.services.setFocus(this);
         }
-        TextPos at = posUnder(p);
+        bool past;
+        TextPos at = posUnder(p, past);
         size_t[2] w = wordAt(lines[at.line], at.col);
         select(TextPos(at.line, w[0]), TextPos(at.line, w[1]));
         dragging = false;
@@ -934,10 +944,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             return;
         }
-        TextPos at = posUnder(p);
+        bool past;
+        TextPos at = posUnder(p, past);
         if (caretEnd)
         {
             caret = at;
+            upAt = past ? at : noPos;
         }
         else
         {
@@ -1149,7 +1161,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 markNeedsPaint();
                 return true;
             }
-            caret = posUnder(e.pos);
+            bool past;
+            caret = posUnder(e.pos, past);
+            upAt = past ? caret : noPos;
             if ((e.mods & Mod.shift) == 0)
             {
                 anchor = caret;
@@ -1204,7 +1218,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             }
             if (dragging)
             {
-                caret = posUnder(e.pos);
+                bool past;
+                caret = posUnder(e.pos, past);
+                upAt = past ? caret : noPos;
                 reveal = true;
                 touch();
             }
@@ -1366,8 +1382,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return TextPos(p.line, wordEnd(lines[p.line], p.col));
     }
 
-    /// Position `n` rows above or below `p`, nearest to the goal x.
-    private TextPos rowsAway(TextPos p, ptrdiff_t n)
+    /// Position `n` rows above or below `p`, nearest to the goal x, `past` the end of its row or not.
+    private TextPos rowsAway(TextPos p, ptrdiff_t n, out bool past)
     {
         size_t r = rowOf(p);
         if (isNaN(goalX))
@@ -1383,7 +1399,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             return TextPos(lines.length - 1, lines[$ - 1].length);
         }
-        return posAt(to, goalX);
+        return posAt(to, goalX, past);
     }
 
     /// Rows in a page, less one kept for context.
@@ -1393,10 +1409,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return max(1, cast(ptrdiff_t) floor((size.h - s.padY * 2) / lineHeight()) - 1);
     }
 
-    /// Moves the caret to `to`, extending the selection when `extend`. Keeps the goal x when `vertical`.
-    private void move(TextPos to, bool extend, bool vertical = false)
+    /// Moves the caret to `to`, extending the selection when `extend`. Keeps the goal x when `vertical`. `up`
+    /// shows it on the row it ends at a mid-word wrap.
+    private void move(TextPos to, bool extend, bool vertical = false, bool up = false)
     {
         caret = to;
+        upAt = up ? to : noPos;
         if (extend == false)
         {
             anchor = caret;
@@ -1420,6 +1438,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         bool ctrl = (e.mods & Mod.ctrl) != 0;
         TextPos lo = min(caret, anchor);
         TextPos hi = max(caret, anchor);
+        bool past;
         switch (e.key)
         {
         case Key.left:
@@ -1431,23 +1450,23 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 shift);
             break;
         case Key.up:
-            move(rowsAway(caret, -1), shift, true);
+            move(rowsAway(caret, -1, past), shift, true, past);
             break;
         case Key.down:
-            move(rowsAway(caret, 1), shift, true);
+            move(rowsAway(caret, 1, past), shift, true, past);
             break;
         case Key.pageUp:
         case Key.pageDown:
             ptrdiff_t n = e.key == Key.pageUp ? -pageRows() : pageRows();
             scrollY += n * lineHeight();
-            move(rowsAway(caret, n), shift, true);
+            move(rowsAway(caret, n, past), shift, true, past);
             break;
         case Key.home:
             move(ctrl ? TextPos(0, 0) : TextPos(caret.line, rows[rowOf(caret)].start), shift);
             break;
         case Key.end:
             move(ctrl ? TextPos(lines.length - 1, lines[$ - 1].length)
-                : TextPos(caret.line, rows[rowOf(caret)].end), shift);
+                : TextPos(caret.line, rows[rowOf(caret)].end), shift, up: true);
             break;
         case Key.backspace:
             if (readOnly)
@@ -1800,6 +1819,59 @@ unittest
     assert(a.scrollY == 5);
     h.injectWheel(p0, 5, 30);
     assert(a.scrollY == 10, "a diagonal scroll keeps its vertical part");
+}
+
+// A word wider than the area is cut into rows that share the position at each cut. The caret there shows at the
+// start of the next row, at the end of the row above after End, Up or Down past the row end, or a click past it.
+unittest
+{
+    import dentrite.containers : CrossAlign, column, sized;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    string word = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
+    TextArea a = textArea(signal(word ~ "\nab"), wrap: true, variant: "code");
+    h.setRoot(column(cross: CrossAlign.start)(sized(w: 120, h: 160)(a)));
+    h.frame();
+    assert(a.rows.length > 3 && a.rows[0].line == 0);
+    Row r0 = a.rows[0];
+    Row r1 = a.rows[1];
+    size_t cut = r0.end;
+    assert(r0.start == 0 && r1.start == cut && cut > 0, "nothing between the rows");
+    assert(a.rowOf(TextPos(0, cut)) == 1, "the start of the next row");
+
+    h.setFocus(a);
+    h.injectKey(Key.end);
+    assert(a.caret == TextPos(0, cut) && a.rowOf(a.caret) == 0, "End stays on its row");
+    h.injectKey(Key.end);
+    assert(a.caret == TextPos(0, cut), "again End stays");
+    h.injectKey(Key.right);
+    h.injectKey(Key.left);
+    assert(a.caret == TextPos(0, cut) && a.rowOf(a.caret) == 1, "arrows reach the next row's start");
+    h.injectKey(Key.home);
+    assert(a.caret == TextPos(0, cut) && a.rowOf(a.caret) == 1, "Home stays on its row");
+    h.injectKey(Key.end);
+    h.injectKey(Key.up);
+    assert(a.caret == TextPos(0, cut) && a.rowOf(a.caret) == 0, "up to the row end, past its last glyph");
+
+    TextAreaStyle s;
+    float lh = h.tree.text.lineHeight(FontKind.mono, 12);
+    Rect tr = a.textRect(a.bounds.pos, s);
+    h.inject(PointerKind.down, Point(tr.x + 1, tr.y + lh * 1.5f));
+    h.inject(PointerKind.up, Point(tr.x + 1, tr.y + lh * 1.5f));
+    assert(a.caret == TextPos(0, cut) && a.rowOf(a.caret) == 1, "a click at the row start");
+    Point past = Point(tr.x + a.xOf(TextPos(0, cut), 0) + 3, tr.y + lh / 2);
+    h.inject(PointerKind.down, past);
+    h.inject(PointerKind.up, past);
+    assert(a.caret == TextPos(0, cut) && a.rowOf(a.caret) == 0, "a click past the row end");
+    a.select(TextPos(0, 1), TextPos(0, cut));
+    assert(a.rowOf(a.caret) == 1, "a caret set elsewhere goes to the next row");
 }
 
 // Without wrapping a long line gets a sideways bar: Shift and the wheel, a horizontal wheel, the thumb and the

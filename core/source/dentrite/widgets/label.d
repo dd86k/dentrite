@@ -110,7 +110,7 @@ void paintLines(ref PaintContext ctx, ShapedRun run, const Line[] lines, Point o
     }
 }
 
-/// Text leaf. Wraps at spaces when `wrap` is set and the width is bounded.
+/// Text leaf. Wraps when `wrap` is set and the width is bounded, see `dentrite.text.wrap`.
 final class Label : Node
 {
     string text;        /// text shown
