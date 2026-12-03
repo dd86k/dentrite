@@ -117,9 +117,9 @@ final class FontDialog
             sized(h: 96)(panel(variant: "pane")(scroll()(pad(all: 8)(preview)))),
         );
         dialog = .dialog(title, buttons: ["Cancel", "OK"], primary: 1, width: 560, onClose: (int b) {
-            if (b == 1 && onPick !is null)
+            if (b == 1 && this.onPick !is null)
             {
-                onPick(choice());
+                this.onPick(choice());
             }
         })(content);
         effect(() { dialog.button(1).setEnabled(current().faces.length > 0); });
@@ -507,4 +507,26 @@ unittest
     h.injectKey(Key.down, 0);
     h.injectKey(Key.enter, 0);
     assert(d.isOpen == false && picks.length == 2, "from the style list");
+}
+
+// OK runs an `onPick` set after the dialog is built.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(800, 600);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.setRoot(column()());
+    h.frame();
+    FontChoice[] picks;
+    FontDialog d = fontDialog(families: () => fontFamiliesIn(["fonts"]));
+    d.onPick = (FontChoice c) { picks ~= c; };
+    d.open(h);
+    h.frame();
+    d.dialog.close(1);
+    assert(picks.length == 1 && picks[0].family.length > 0);
 }
