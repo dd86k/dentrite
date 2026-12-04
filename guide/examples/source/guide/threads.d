@@ -1,7 +1,7 @@
 /// Chapter 9: work on other threads, handed to the UI through mailboxes.
 module guide.threads;
 
-import core.thread : Thread;
+import core.thread.osthread : Thread;
 import core.time : msecs;
 import dentrite.containers;
 import dentrite.host : Host;

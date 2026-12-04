@@ -2541,7 +2541,7 @@ unittest
 // and a hook asking for a frame does not make the loop spin.
 unittest
 {
-    import core.thread : Thread;
+    import core.thread.osthread : Thread;
     import core.time : msecs;
     import dentrite.backend.software : SoftwareRenderer;
     import dentrite.headless : HeadlessPlatform;
@@ -2801,7 +2801,7 @@ unittest
 // release flings on through the next frames, and a press during the fling only stops it.
 unittest
 {
-    import core.thread : Thread;
+    import core.thread.osthread : Thread;
     import core.time : msecs;
     import dentrite.backend.software : SoftwareRenderer;
     import dentrite.containers : ScrollView, column, scroll;

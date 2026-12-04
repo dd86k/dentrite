@@ -238,7 +238,7 @@ private shared bool timeUp;
 void timedRun(Window w, double seconds)
 {
     import core.atomic : atomicLoad, atomicStore;
-    import core.thread : Thread;
+    import core.thread.osthread : Thread;
     import core.time : usecs;
 
     Thread timer = new Thread(() {
@@ -271,7 +271,7 @@ double ms(Duration d)
 /// Renders `frames` frames with `script` input spread over them, then writes `shot`.
 void runScripted(Window w, string script, int frames, string shot)
 {
-    import core.thread : Thread;
+    import core.thread.osthread : Thread;
     import core.time : msecs;
     import dentrite.script : runScript;
 

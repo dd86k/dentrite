@@ -18,7 +18,7 @@ enum string scriptSteps = "click:X,Y[,Ctrl+Shift] dclick:X,Y rclick:X,Y down:X,Y
 /// other threads move on.
 void settle(Host h, int n)
 {
-    import core.thread : Thread;
+    import core.thread.osthread : Thread;
 
     foreach (int i; 0 .. n)
     {

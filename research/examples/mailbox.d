@@ -91,7 +91,7 @@ final class Queue(T)
 unittest
 {
     import core.atomic : atomicLoad, atomicOp;
-    import core.thread : Thread;
+    import core.thread.osthread : Thread;
     import signals;
 
     shared int wakes;

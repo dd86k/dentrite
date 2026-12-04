@@ -7,7 +7,7 @@
 module debugger.backend;
 
 import core.atomic : atomicLoad, atomicOp, atomicStore;
-import core.thread : Thread;
+import core.thread.osthread : Thread;
 import core.time : MonoTime, msecs, usecs;
 import debugger.model;
 import dentrite.mailbox;
