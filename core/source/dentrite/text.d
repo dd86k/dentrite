@@ -382,8 +382,15 @@ final class GlyphAtlas
     void clear()
     {
         ++generation;
-        pixels = new ubyte[width * height * 4];
-        rowFrame = new ulong[height];
+        if (pixels.length == width * height * 4)
+        {
+            pixels[] = 0;
+        }
+        else
+        {
+            pixels = new ubyte[width * height * 4];
+            rowFrame = new ulong[height];
+        }
         rowFrame[] = frames;
         slots = null;
         pixels[0 .. 4 * 4] = 0xff;
@@ -1329,6 +1336,11 @@ unittest
     assert(top == again && bottom == again + 10, "a renderer that skipped a frame still sees its rows");
     small.changedRows(drewAt + 1, top, bottom);
     assert(top == bottom);
+    const(ubyte)* buffer = small.pixels.ptr;
+    small.clear();
+    assert(small.pixels.ptr == buffer, "clear reuses the buffer");
+    assert(small.pixels[(keep.y * small.width + keep.x) * 4] == 0 && small.pixels[0] == 255);
+    assert(small.find(GlyphKey(0, 1, 0)) is null);
     int pen;
     assert(subpixel(10.3, pen) == 1 && pen == 10);
     assert(subpixel(10.9, pen) == 0 && pen == 11);
