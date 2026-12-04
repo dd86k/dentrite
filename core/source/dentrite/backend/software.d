@@ -38,7 +38,7 @@ final class SoftwareRenderer : Renderer
             pixels = new uint[cast(size_t) width * height];
         }
         pixels[] = clear.r | clear.g << 8 | clear.b << 16 | clear.a << 24;
-        Texture glyphs = Texture(cast(const(uint)[]) atlas.pixels, atlas.width, atlas.height);
+        Texture glyphs = Texture(null, atlas.width, atlas.height, atlas.pixels);
         PixelRect screen = PixelRect(0, 0, width, height);
         foreach (ref const Batch b; mesh.batches)
         {
@@ -293,16 +293,18 @@ private struct Shading
 /// Atlas or image texels with clamped lookups.
 private struct Texture
 {
-    const(uint)[] texels; /// 0xAABBGGRR rows
-    int w;                /// width
-    int h;                /// height
+    const(uint)[] texels;    /// 0xAABBGGRR rows, unless `coverage` is set
+    int w;                   /// width
+    int h;                   /// height
+    const(ubyte)[] coverage; /// atlas coverage rows instead of `texels`, a byte `c` reads as `(c, c, c, c)`
 
     /// Texel at `x, y`, clamped to the edges.
     uint at(int x, int y) const
     {
         x = x < 0 ? 0 : (x >= w ? w - 1 : x);
         y = y < 0 ? 0 : (y >= h ? h - 1 : y);
-        return texels[cast(size_t) y * w + x];
+        size_t i = cast(size_t) y * w + x;
+        return coverage.length > 0 ? coverage[i] * 0x01010101u : texels[i];
     }
 
     /// Bilinear sample at texel coordinates `u, v` into `o` as r, g, b, a in 0 to 255.
@@ -346,11 +348,20 @@ private void span(bool varyColor, bool varyUV, bool nearest)(uint[] row, ref con
         tex.sample(p[4], p[5], t);
     }
     const(uint)[] texRow;
+    const(ubyte)[] coverRow;
     static if (nearest)
     {
         int ty = y + offV;
         ty = ty < 0 ? 0 : (ty >= tex.h ? tex.h - 1 : ty);
-        texRow = tex.texels[cast(size_t) ty * tex.w .. cast(size_t)(ty + 1) * tex.w];
+        size_t from = cast(size_t) ty * tex.w;
+        if (tex.coverage.length > 0)
+        {
+            coverRow = tex.coverage[from .. from + tex.w];
+        }
+        else
+        {
+            texRow = tex.texels[from .. from + tex.w];
+        }
     }
     float[4] src;
     foreach (int k; 0 .. 4)
@@ -370,7 +381,8 @@ private void span(bool varyColor, bool varyUV, bool nearest)(uint[] row, ref con
         static if (nearest)
         {
             int tx = x + cast(int) i + offU;
-            uint texel = texRow[tx < 0 ? 0 : (tx >= tex.w ? tex.w - 1 : tx)];
+            tx = tx < 0 ? 0 : (tx >= tex.w ? tex.w - 1 : tx);
+            uint texel = coverRow.length > 0 ? coverRow[tx] * 0x01010101u : texRow[tx];
             foreach (int k; 0 .. 4)
             {
                 t[k] = (texel >> (k * 8)) & 0xff;
@@ -413,8 +425,8 @@ private uint to8(float v)
 unittest
 {
     GlyphAtlas atlas = new GlyphAtlas(64, 64);
-    atlas.pixels[(10 * 64 + 10) * 4 .. (10 * 64 + 10) * 4 + 4] = 0x40;
-    atlas.pixels[(10 * 64 + 11) * 4 .. (10 * 64 + 11) * 4 + 4] = 0xff;
+    atlas.pixels[10 * 64 + 10] = 0x40;
+    atlas.pixels[10 * 64 + 11] = 0xff;
     FrameMesh m = new FrameMesh;
     m.width = 8;
     m.height = 8;

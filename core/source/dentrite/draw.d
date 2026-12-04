@@ -4,8 +4,9 @@
 /// fade to transparent, so plain alpha blending gives smooth edges without MSAA.
 /// Rect edges are snapped to whole physical pixels, so axis-aligned edges stay
 /// crisp. Every shape samples the glyph atlas through its white block, so a batch
-/// only ends at a clip change, a custom draw or an image, which samples its own
-/// texture. Backends (GL now, software and Vulkan later) only see `FrameMesh`.
+/// only ends at a clip change, a custom draw, an image or a color glyph, which
+/// sample their own texture. Backends (GL now, software and Vulkan later) only
+/// see `FrameMesh`.
 ///
 /// Frames are composed from layers, one per paint boundary. A layer keeps its
 /// commands and their mesh, and is recorded and tessellated again only when it is
@@ -307,6 +308,8 @@ struct Tessellator
     private Point[] inner;     /// inner path of a ring
     private Fade[] fades;      /// fade stack
     private Image texture;     /// image the open batch samples, null for the atlas
+    private uint fadeIndex;    /// first index of the current command not faded yet
+    private uint fadeVertex;   /// first vertex of the current command not faded yet
 
     /// Tessellates `list` into `mesh` for a `width` by `height` framebuffer.
     void run(const ref DrawList list, FrameMesh mesh, int width, int height)
@@ -349,8 +352,8 @@ struct Tessellator
         openBatch();
         foreach (ref const DrawCmd c; list.cmds)
         {
-            uint i0 = cast(uint) ni;
-            uint v0 = cast(uint) nv;
+            fadeIndex = cast(uint) ni;
+            fadeVertex = cast(uint) nv;
             final switch (c.op)
             {
             case Op.pushFade:
@@ -420,10 +423,7 @@ struct Tessellator
                 openBatch();
                 break;
             }
-            if (fades.length > 0 && ni > i0)
-            {
-                applyFades(i0, v0);
-            }
+            fadePending();
         }
         closeBatch();
         size_t kept;
@@ -490,9 +490,21 @@ struct Tessellator
     {
         if (texture !is img)
         {
+            fadePending();
             texture = cast(Image) img;
             openBatch();
         }
+    }
+
+    /// Fades the triangles of the current command written since the last call, before they leave the open batch.
+    private void fadePending()
+    {
+        if (fades.length > 0 && ni > fadeIndex)
+        {
+            applyFades(fadeIndex, fadeVertex);
+        }
+        fadeIndex = cast(uint) ni;
+        fadeVertex = cast(uint) nv;
     }
 
     /// Splits the triangles from index `i0` at every fade edge, then scales the alpha of vertices from `v0`.
@@ -887,6 +899,7 @@ struct Tessellator
             float x1 = x0 + s.w;
             float y1 = y0 + s.h;
             uint tint = s.color ? white : color;
+            sample(s.color ? text.atlas.colors : null);
             uint b = vertex(x0, y0, s.x, s.y, tint);
             vertex(x1, y0, s.x + s.w, s.y, tint);
             vertex(x1, y1, s.x + s.w, s.y + s.h, tint);
@@ -1420,4 +1433,36 @@ unittest
     t.run(l, m, 200, 200);
     assert(m.vertices.length == 8);
     assert(m.vertices[0].rgba == 0x80000080 && m.vertices[4].rgba == 0x80808080);
+}
+
+// Color glyphs draw from the color image in batches of their own, and fade splits stay in the batch of the
+// glyph they cut.
+unittest
+{
+    TextSystem ts = testEmojiText();
+    scope (exit)
+    {
+        ts.dispose();
+    }
+    DrawList l;
+    l.pushFade(Rect(12, 0, 60, 40), 12, 12);
+    l.text(ts.shape(FontKind.ui, 14, "a😀a"), Point(10, 20), Color(255, 0, 0, 255));
+    l.popFade();
+    FrameMesh m = new FrameMesh;
+    Tessellator t;
+    t.text = ts;
+    t.run(l, m, 200, 200);
+    assert(m.batches.length == 3 && ts.atlas.colors !is null);
+    assert(m.batches[0].image is null && m.batches[1].image is ts.atlas.colors && m.batches[2].image is null);
+    assert(m.batches[0].count > 6 && m.batches[1].count > 6, "split by the fade");
+    foreach (ref const Batch b; m.batches)
+    {
+        foreach (uint i; m.indices[b.start .. b.start + b.count])
+        {
+            uint c = m.vertices[i].rgba;
+            uint red = c & 0xff;
+            uint green = (c >> 8) & 0xff;
+            assert(b.image is null ? green == 0 : green == red, "each triangle in the batch of its glyph");
+        }
+    }
 }

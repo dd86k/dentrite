@@ -152,6 +152,12 @@ final class GL33Renderer : Renderer
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        // coverage `c` reads as premultiplied white `(c, c, c, c)`
+        foreach (GLenum channel; [GL_TEXTURE_SWIZZLE_R, GL_TEXTURE_SWIZZLE_G, GL_TEXTURE_SWIZZLE_B,
+            GL_TEXTURE_SWIZZLE_A])
+        {
+            glTexParameteri(GL_TEXTURE_2D, channel, GL_RED);
+        }
     }
 
     /// Runs `bind` if set.
@@ -191,7 +197,7 @@ final class GL33Renderer : Renderer
     private void upload(GlyphAtlas atlas)
     {
         glBindTexture(GL_TEXTURE_2D, atlasTex);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         int top;
         int bottom;
@@ -200,7 +206,7 @@ final class GL33Renderer : Renderer
         syncedTo = atlas.frames + 1;
         if (texW != atlas.width || texH != atlas.height || atlas !is synced)
         {
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, atlas.width, atlas.height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atlas.width, atlas.height, 0, GL_RED, GL_UNSIGNED_BYTE,
                 atlas.pixels.ptr);
             texW = atlas.width;
             texH = atlas.height;
@@ -209,8 +215,8 @@ final class GL33Renderer : Renderer
         }
         if (bottom > top)
         {
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, top, atlas.width, bottom - top, GL_RGBA, GL_UNSIGNED_BYTE,
-                atlas.pixels.ptr + top * atlas.width * 4);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, top, atlas.width, bottom - top, GL_RED, GL_UNSIGNED_BYTE,
+                atlas.pixels.ptr + top * atlas.width);
         }
     }
 

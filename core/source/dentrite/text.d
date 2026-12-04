@@ -1,4 +1,4 @@
-/// Text rendering: font files, shaping with HarfBuzz, rasterizing with FreeType into one glyph atlas.
+/// Text rendering: font files, shaping with HarfBuzz, rasterizing with FreeType into a glyph atlas.
 ///
 /// Characters the slot's font lacks come from the first fallback file that has them, as runs shaped apart.
 /// Emoji prefer a fallback with color glyphs, which draw in their own colors at whole pixels.
@@ -13,10 +13,13 @@ module dentrite.text;
 import core.stdc.config : c_long;
 import dentrite.c.freetype;
 import dentrite.c.harfbuzz;
+import dentrite.image : Image;
 import std.algorithm.comparison : max, min;
+import std.datetime.systime : SysTime;
 import std.exception : enforce;
 import std.format : format;
 import std.math : ceil, floor, pow, round;
+import std.mmfile : MmFile;
 import std.string : toStringz;
 import std.typecons : Yes;
 import std.uni : isMark;
@@ -38,12 +41,10 @@ struct FontFile
     immutable(ubyte)[] data; /// font file bytes, kept for the life of the text system
     int face;                /// face in a `.ttc` collection, a variable font's named instance in the high 16 bits
 
-    /// Font file bytes: `data`, else read from `path`. Throws if the file cannot be read.
+    /// Font file bytes: `data`, else `path` mapped read-only, see `mapFont`. Throws if the file cannot be read.
     immutable(ubyte)[] bytes() const
     {
-        import std.file : read;
-
-        return data.length > 0 ? data : cast(immutable(ubyte)[]) read(path);
+        return data.length > 0 ? data : mapFont(path);
     }
 
     /// Opens it as `ft`. False when FreeType cannot.
@@ -54,6 +55,46 @@ struct FontFile
             return FT_New_Memory_Face(lib, data.ptr, cast(c_long) data.length, face, &ft) == 0;
         }
         return FT_New_Face(lib, path.toStringz, face, &ft) == 0;
+    }
+}
+
+/// Font file mapped into memory, and the modification time it was mapped at.
+private struct MappedFont
+{
+    MmFile file;      /// the mapping
+    SysTime modified; /// file time when mapped
+}
+
+/// Newest mapping of each font file, by absolute path.
+private __gshared MappedFont[string] mappedFonts;
+
+/// Every font file mapping made. Kept for the life of the process, since text systems hand the bytes to each other.
+private __gshared MmFile[] keptFonts;
+
+/// Bytes of font file `path`, mapped read-only once per path and modification time, so they stay in the page
+/// cache and count as shared. Empty for an empty file. Throws if the file cannot be opened.
+private immutable(ubyte)[] mapFont(string path)
+{
+    import std.file : getSize, timeLastModified;
+    import std.path : absolutePath, buildNormalizedPath;
+
+    path = buildNormalizedPath(absolutePath(path));
+    SysTime modified = timeLastModified(path);
+    synchronized
+    {
+        MappedFont* m = path in mappedFonts;
+        if (m is null || m.modified != modified)
+        {
+            if (getSize(path) == 0)
+            {
+                return null;
+            }
+            MmFile file = new MmFile(path);
+            keptFonts ~= file;
+            mappedFonts[path] = MappedFont(file, modified);
+            m = path in mappedFonts;
+        }
+        return cast(immutable(ubyte)[]) m.file[];
     }
 }
 
@@ -347,28 +388,64 @@ struct GlyphSlot
     short h;    /// bitmap height in texels
     short left; /// distance from the pen x to the left edge of the bitmap
     short top;  /// distance from the baseline up to the top edge of the bitmap
-    bool color; /// texels hold the glyph's own colors, drawn with a white vertex color
+    bool color; /// texels in `GlyphAtlas.colors` hold the glyph's own colors, drawn with a white vertex color
 }
 
-/// RGBA8 premultiplied atlas: a white block for untextured shapes, then glyphs packed in shelves.
-/// Grows by doubling its height, so texel coordinates stay valid until `clear`.
+/// Free space of shelf packing: bitmaps left to right in rows, a new row below when one is full.
+private struct Shelves
+{
+    int x; /// next free x on the current shelf
+    int y; /// top of the current shelf
+    int h; /// height of the current shelf
+
+    /// Moves to a new shelf when `w` texels and a gap no longer fit in `width`.
+    void wrap(int w, int width)
+    {
+        if (x + w + 1 > width)
+        {
+            y += h;
+            x = 0;
+            h = 0;
+        }
+    }
+
+    /// Bottom of a `bh` texels tall bitmap on the current shelf, gap included.
+    int bottom(int bh) const
+    {
+        return y + bh + 1;
+    }
+
+    /// Takes a `w` by `bh` spot on the current shelf, returning its top left in `px`, `py`.
+    void take(int w, int bh, out int px, out int py)
+    {
+        px = x;
+        py = y;
+        x += w + 1;
+        h = max(h, bh + 1);
+    }
+}
+
+/// Glyph coverage, one byte per texel: a white block for untextured shapes, then glyphs packed in shelves.
+/// Renderers read a texel `c` as premultiplied white `(c, c, c, c)`. Color glyphs go to `colors`, an RGBA image
+/// made at the first one. Both grow by doubling their height, so texel coordinates stay valid until `clear`.
 final class GlyphAtlas
 {
     int width;            /// width in texels
     int height;           /// height in texels
-    ubyte[] pixels;       /// premultiplied RGBA8 rows, top first
-    int dirtyTop = int.max; /// first row changed this frame, see `endFrame`
+    ubyte[] pixels;       /// coverage rows, top first
+    Image colors;         /// premultiplied RGBA texels of color glyphs, `width` across, or null before the first
+    int dirtyTop = int.max; /// first row of `pixels` changed this frame, see `endFrame`
     int dirtyBottom;      /// one past the last row changed this frame
     bool full;            /// true when out of space, cleared before the next frame
     uint generation;      /// bumped by `clear`, meshes made before hold stale texel coordinates
     ulong frames;         /// frames ended so far, see `changedRows`
-    enum int maxHeight = 4096; /// tallest the atlas grows, in texels
+    enum int maxHeight = 4096; /// tallest either part grows, in texels
+    enum int colorHeight = 64; /// height of `colors` when made, in texels
 
     private GlyphSlot[GlyphKey] slots; /// placed glyphs
-    private int shelfX;   /// next free x on the current shelf
-    private int shelfY;   /// top of the current shelf
-    private int shelfH;   /// height of the current shelf
-    private ulong[] rowFrame; /// per texel row, the value of `frames` when it last changed
+    private Shelves shelves;      /// free space in `pixels`
+    private Shelves colorShelves; /// free space in `colors`
+    private ulong[] rowFrame; /// per row of `pixels`, the value of `frames` when it last changed
 
     /// Creates an empty atlas `width` texels wide.
     this(int width = 1024, int height = 1024)
@@ -382,25 +459,24 @@ final class GlyphAtlas
     void clear()
     {
         ++generation;
-        if (pixels.length == width * height * 4)
+        if (pixels.length == width * height)
         {
             pixels[] = 0;
         }
         else
         {
-            pixels = new ubyte[width * height * 4];
+            pixels = new ubyte[width * height];
             rowFrame = new ulong[height];
         }
         rowFrame[] = frames;
         slots = null;
-        pixels[0 .. 4 * 4] = 0xff;
+        colors = null;
         foreach (int y; 0 .. 4)
         {
-            pixels[y * width * 4 .. y * width * 4 + 16] = 0xff;
+            pixels[y * width .. y * width + 4] = 0xff;
         }
-        shelfX = 5;
-        shelfY = 0;
-        shelfH = 5;
+        shelves = Shelves(5, 0, 5);
+        colorShelves = Shelves.init;
         full = false;
         dirtyTop = 0;
         dirtyBottom = height;
@@ -423,83 +499,102 @@ final class GlyphAtlas
         const ref ubyte[256] curve)
     {
         GlyphSlot* s = reserve(key, w, h, left, top, false);
-        if (s is null || w == 0 || h == 0)
+        if (s is null || s.w == 0)
         {
             return s;
         }
         foreach (int row; 0 .. h)
         {
             const(ubyte)* line = src + row * pitch;
-            size_t at = (cast(size_t)(s.y + row) * width + s.x) * 4;
-            ubyte[] dst = pixels[at .. at + w * 4];
+            size_t at = cast(size_t)(s.y + row) * width + s.x;
             foreach (int col; 0 .. w)
             {
-                ubyte c = curve[line[col]];
-                dst[col * 4 .. col * 4 + 4] = c;
+                pixels[at + col] = curve[line[col]];
             }
         }
         return s;
     }
 
-    /// Places a `w` by `h` premultiplied RGBA bitmap with packed rows. Null when out of space.
+    /// Places a `w` by `h` premultiplied RGBA bitmap with packed rows in `colors`. Null when out of space.
     GlyphSlot* placeColor(GlyphKey key, int w, int h, const(ubyte)[] rgba, int left, int top)
     {
         GlyphSlot* s = reserve(key, w, h, left, top, true);
-        if (s is null || w == 0 || h == 0)
+        if (s is null || s.w == 0)
         {
             return s;
         }
         foreach (int row; 0 .. h)
         {
             size_t at = (cast(size_t)(s.y + row) * width + s.x) * 4;
-            pixels[at .. at + w * 4] = rgba[row * w * 4 .. (row + 1) * w * 4];
+            colors.pixels[at .. at + w * 4] = rgba[row * w * 4 .. (row + 1) * w * 4];
         }
+        colors.changed();
         return s;
     }
 
-    /// Slot for a `w` by `h` bitmap on the shelves, marked dirty. Null when out of space.
+    /// Slot for a `w` by `h` bitmap on the shelves of `pixels` or `colors`, marked dirty. Blank when wider than
+    /// the atlas, null when out of space.
     private GlyphSlot* reserve(GlyphKey key, int w, int h, int left, int top, bool color)
     {
-        if (w == 0 || h == 0)
+        if (w == 0 || h == 0 || w + 1 > width)
         {
             slots[key] = GlyphSlot(0, 0, 0, 0, cast(short) left, cast(short) top, color);
             return key in slots;
         }
-        if (shelfX + w + 1 > width)
+        Shelves* sh = color ? &colorShelves : &shelves;
+        sh.wrap(w, width);
+        int limit = color ? (colors is null ? 0 : colors.height) : height;
+        while (sh.bottom(h) > limit)
         {
-            shelfY += shelfH;
-            shelfX = 0;
-            shelfH = 0;
-        }
-        while (shelfY + h + 1 > height)
-        {
-            if (height * 2 > maxHeight)
+            if (limit >= maxHeight)
             {
                 full = true;
                 return null;
             }
-            grow();
+            if (color)
+            {
+                growColors();
+                limit = colors.height;
+            }
+            else
+            {
+                grow();
+                limit = height;
+            }
         }
-        int x = shelfX;
-        int y = shelfY;
-        shelfX += w + 1;
-        shelfH = max(shelfH, h + 1);
-        dirtyTop = min(dirtyTop, y);
-        dirtyBottom = max(dirtyBottom, y + h);
-        rowFrame[y .. y + h] = frames;
+        int x;
+        int y;
+        sh.take(w, h, x, y);
+        if (color == false)
+        {
+            dirtyTop = min(dirtyTop, y);
+            dirtyBottom = max(dirtyBottom, y + h);
+            rowFrame[y .. y + h] = frames;
+        }
         slots[key] = GlyphSlot(cast(short) x, cast(short) y, cast(short) w, cast(short) h,
             cast(short) left, cast(short) top, color);
         return key in slots;
     }
 
-    /// Doubles the height, keeping texel coordinates.
+    /// Doubles the height of `pixels`, keeping texel coordinates.
     private void grow()
     {
         height *= 2;
-        pixels.length = width * height * 4;
+        pixels.length = width * height;
         size_t old = rowFrame.length;
         rowFrame.length = height;
         rowFrame[old .. $] = frames;
+    }
+
+    /// Makes `colors`, or replaces it with a copy twice as tall. Meshes drawing the old one stay valid.
+    private void growColors()
+    {
+        Image bigger = new Image(width, colors is null ? colorHeight : colors.height * 2);
+        if (colors !is null)
+        {
+            bigger.pixels[0 .. colors.pixels.length] = colors.pixels;
+        }
+        colors = bigger;
     }
 
     /// Rows changed this frame as `[top, bottom)`, empty when clean. Every renderer drawing this frame reads them.
@@ -1182,6 +1277,22 @@ version (unittest)
     }
 }
 
+// Font files by path are mapped once and read the same as from disk, and an empty file gives no bytes.
+unittest
+{
+    import std.file : read, remove, write;
+
+    immutable(ubyte)[] a = FontFile("fonts/Inter-Regular.otf").bytes();
+    assert(a == read("fonts/Inter-Regular.otf"));
+    assert(FontFile("./fonts/Inter-Regular.otf").bytes().ptr is a.ptr, "one mapping per file");
+    write("empty-font.bin", "");
+    scope (exit)
+    {
+        remove("empty-font.bin");
+    }
+    assert(FontFile("empty-font.bin").bytes().length == 0);
+}
+
 // Shaping: mono advances are equal, proportional ones are not, and scale multiplies widths.
 unittest
 {
@@ -1319,7 +1430,7 @@ unittest
     }
     assert(small.height > 64 && small.full == false);
     assert(*small.find(GlyphKey(0, 1, 0)) == keep);
-    assert(small.pixels[(keep.y * small.width + keep.x) * 4] == 255);
+    assert(small.pixels[keep.y * small.width + keep.x] == 255);
     int top;
     int bottom;
     small.endFrame();
@@ -1339,8 +1450,27 @@ unittest
     const(ubyte)* buffer = small.pixels.ptr;
     small.clear();
     assert(small.pixels.ptr == buffer, "clear reuses the buffer");
-    assert(small.pixels[(keep.y * small.width + keep.x) * 4] == 0 && small.pixels[0] == 255);
+    assert(small.pixels[keep.y * small.width + keep.x] == 0 && small.pixels[0] == 255);
     assert(small.find(GlyphKey(0, 1, 0)) is null);
+    assert(small.colors is null, "no color image before a color glyph");
+    small.endFrame();
+    ubyte[400] red;
+    for (size_t i = 0; i < red.length; i += 4)
+    {
+        red[i] = 255;
+        red[i + 3] = 255;
+    }
+    GlyphSlot redSlot = *small.placeColor(GlyphKey(1, 1, 0), 10, 10, red, 0, 0);
+    assert(redSlot.color && small.colors.height == GlyphAtlas.colorHeight);
+    small.dirtyRows(top, bottom);
+    assert(top == bottom, "color glyphs leave the coverage rows alone");
+    foreach (uint g; 2 .. 40)
+    {
+        small.placeColor(GlyphKey(1, g, 0), 10, 10, red, 0, 0);
+    }
+    assert(small.colors.height > GlyphAtlas.colorHeight && small.full == false);
+    size_t at = (cast(size_t) redSlot.y * small.width + redSlot.x) * 4;
+    assert(small.colors.pixels[at .. at + 4] == [255, 0, 0, 255], "kept when grown");
     int pen;
     assert(subpixel(10.3, pen) == 1 && pen == 10);
     assert(subpixel(10.9, pen) == 0 && pen == 11);
@@ -1392,7 +1522,7 @@ unittest
     assert(s.color && s.w >= 16 && s.w <= 19 && s.h >= 15 && s.h <= 18 && s.top > 10, format("%s", *s));
     assert(t.glyph(e, r.glyphs[1], 0) is s, "one subpixel bin");
     size_t at = (cast(size_t)(s.y + s.h / 4) * t.atlas.width + s.x + s.w / 2) * 4;
-    const(ubyte)[] px = t.atlas.pixels[at .. at + 4];
+    const(ubyte)[] px = t.atlas.colors.pixels[at .. at + 4];
     assert(px[3] == 255 && px[0] > 200 && px[1] > 150 && px[2] < 100, format("yellow forehead %s", px));
     assert(t.shape(FontKind.ui, 14, "👍🏽").glyphs.length == 1, "skin tone");
     assert(t.shape(FontKind.ui, 14, "🇯🇵").glyphs.length == 1, "flag");

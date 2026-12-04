@@ -34,6 +34,7 @@ enum : GLenum
     GL_UNSIGNED_BYTE = 0x1401,
     GL_UNSIGNED_INT = 0x1405,
     GL_FLOAT = 0x1406,
+    GL_RED = 0x1903,
     GL_RGBA = 0x1908,
     GL_VERSION = 0x1F02,
     GL_RENDERER = 0x1F01,
@@ -45,6 +46,7 @@ enum : GLenum
     GL_TEXTURE_WRAP_T = 0x2803,
     GL_CLAMP_TO_EDGE = 0x812F,
     GL_RGBA8 = 0x8058,
+    GL_R8 = 0x8229,
     GL_TEXTURE0 = 0x84C0,
     GL_ARRAY_BUFFER = 0x8892,
     GL_ELEMENT_ARRAY_BUFFER = 0x8893,
@@ -57,6 +59,10 @@ enum : GLenum
     GL_LINK_STATUS = 0x8B82,
     GL_INFO_LOG_LENGTH = 0x8B84,
     GL_FRAMEBUFFER_SRGB = 0x8DB9,
+    GL_TEXTURE_SWIZZLE_R = 0x8E42,
+    GL_TEXTURE_SWIZZLE_G = 0x8E43,
+    GL_TEXTURE_SWIZZLE_B = 0x8E44,
+    GL_TEXTURE_SWIZZLE_A = 0x8E45,
 }
 
 extern (System) nothrow @nogc __gshared
