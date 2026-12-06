@@ -49,6 +49,9 @@ enum float tabBarHeight = 24;
 /// Part of the main area a pane docked to its edge takes.
 enum float outerShare = 0.25;
 
+/// Version `DockSpace.save` writes. `restore` rejects newer ones.
+enum long layoutVersion = 1;
+
 /// Node of the dock tree.
 final class DockNode
 {
@@ -104,6 +107,8 @@ final class DockSpace
 {
     DockNode root;        /// dock tree of the main area
     Floating[] floating;  /// detached windows, last on top
+    /// Shown pane of the focused stack, kept current by `DockView`. Null or a missing pane for the first stack.
+    string focus;
 
     /// Creates a space with `root` as the main tree.
     this(DockNode root)
@@ -151,6 +156,21 @@ final class DockSpace
             walk(f.root);
         }
         return ids;
+    }
+
+    /// First pane ID held twice, or null.
+    string repeated()
+    {
+        bool[string] seen;
+        foreach (string id; paneIds)
+        {
+            if (id in seen)
+            {
+                return id;
+            }
+            seen[id] = true;
+        }
+        return null;
     }
 
     /// Every tab stack, main tree first.
@@ -491,7 +511,7 @@ final class DockSpace
         p.children[countUntil(p.children, old)] = with_;
     }
 
-    /// Drops empty nodes, collapses single-child splits, flattens same-direction nesting.
+    /// Drops empty nodes, collapses single-child splits, flattens same-direction nesting, brings tab choices in range.
     void simplify()
     {
         root = tidy(root);
@@ -518,7 +538,12 @@ final class DockSpace
     {
         if (n.kind == Kind.tabs)
         {
-            return n.empty ? null : n;
+            if (n.empty)
+            {
+                return null;
+            }
+            n.active = min(n.active, n.panes.length - 1);
+            return n;
         }
         DockNode[] kids;
         float[] shares;
@@ -563,7 +588,8 @@ final class DockSpace
         return n;
     }
 
-    /// Layout as JSON, for the settings file.
+    /// Layout as JSON, for the settings file. Apps with a format of their own build the tree from `DockNode`
+    /// instead.
     JSONValue save()
     {
         JSONValue[] wins;
@@ -573,14 +599,29 @@ final class DockSpace
             w["root"] = toJson(f.root);
             wins ~= w;
         }
-        JSONValue j = JSONValue(["root": toJson(root)]);
+        JSONValue j = JSONValue(["version": layoutVersion]);
+        j["root"] = toJson(root);
         j["floating"] = JSONValue(wins);
+        if (focus !is null && find(focus) !is null)
+        {
+            j["focus"] = focus;
+        }
         return j;
     }
 
-    /// Space rebuilt from `save` output. Throws `JSONException` on a malformed layout.
+    /// Space rebuilt from `save` output. Throws `JSONException` on a malformed layout, a newer version or a pane
+    /// held twice.
     static DockSpace restore(const JSONValue j)
     {
+        import std.conv : to;
+
+        if (const(JSONValue)* v = "version" in j)
+        {
+            if (v.integer > layoutVersion)
+            {
+                throw new JSONException("dock layout version " ~ v.integer.to!string ~ " is newer than this build");
+            }
+        }
         DockSpace d = new DockSpace(fromJson(j["root"]));
         if (const(JSONValue)* wins = "floating" in j)
         {
@@ -589,6 +630,14 @@ final class DockSpace
                 Rect r = Rect(num(w["x"]), num(w["y"]), num(w["w"]), num(w["h"]));
                 d.floating ~= Floating(r, fromJson(w["root"]));
             }
+        }
+        if (const(JSONValue)* f = "focus" in j)
+        {
+            d.focus = f.str;
+        }
+        if (string id = d.repeated())
+        {
+            throw new JSONException("dock layout holds pane " ~ id ~ " twice");
         }
         d.simplify();
         return d;
@@ -600,7 +649,7 @@ final class DockSpace
         if (n.kind == Kind.tabs)
         {
             JSONValue t = JSONValue(["tabs": JSONValue(n.panes)]);
-            t["active"] = n.active;
+            t["active"] = cast(long) n.active;
             return t;
         }
         JSONValue[] kids;
@@ -911,6 +960,13 @@ private enum float edgeOut = 5;
 /// Reach of a floating window's border grab inside the window.
 private enum float edgeIn = 2;
 
+/// Content and tab title of a pane, given by the app to `DockView.restore`.
+struct PaneContent
+{
+    Node content; /// pane node, null to drop the pane
+    string title; /// tab title, the ID when null
+}
+
 /// Retained view of a dock space: tab bars, splitters, floating windows, and the active pane of each stack as
 /// children. Panes are nodes by ID. Inactive panes are detached, so their islands stop running.
 ///
@@ -981,6 +1037,7 @@ final class DockView : Node, WindowKeys, AccessPartTree
         current = new Signal!string(null);
         tabsRead = new Signal!uint(0);
         interactive = true;
+        focus = space.focus is null ? null : space.find(space.focus);
         sync();
     }
 
@@ -1101,13 +1158,42 @@ final class DockView : Node, WindowKeys, AccessPartTree
         }
     }
 
-    /// Shows `s` instead, dropping any drag.
+    /// Shows `s` instead, dropping any drag. Its `focus` pane picks the focused stack.
     void setSpace(DockSpace s)
     {
         space = s;
-        focus = null;
+        focus = s.focus is null ? null : s.find(s.focus);
         reset();
         sync();
+    }
+
+    /// Shows `saved` with each pane's content and title from `make`, dropping the panes it gives no content for
+    /// (emptied stacks and splits collapse). Keeps tab choices and `focus`, or focuses the first stack left.
+    /// Throws `Exception` when `saved` holds a pane twice, leaving the view as it was.
+    void restore(DockSpace saved, PaneContent delegate(string id) make)
+    {
+        if (string id = saved.repeated())
+        {
+            throw new Exception("dock layout holds pane " ~ id ~ " twice");
+        }
+        Node[string] content;
+        string[string] names;
+        foreach (string id; saved.paneIds)
+        {
+            PaneContent c = make(id);
+            if (c.content is null)
+            {
+                saved.remove(id);
+                continue;
+            }
+            content[id] = c.content;
+            names[id] = c.title;
+        }
+        saved.simplify();
+        panes = content;
+        titles = names;
+        setSpace(saved);
+        markNeedsLayout();
     }
 
     /// Selects tab `index` of `stack`.
@@ -1319,7 +1405,8 @@ final class DockView : Node, WindowKeys, AccessPartTree
         {
             markNeedsPaint();
         }
-        current.set(focus is null ? null : focus.panes[focus.active]);
+        space.focus = focus is null ? null : focus.panes[focus.active];
+        current.set(space.focus);
     }
 
     /// True if `stack` is in the main tree or a floating window.
@@ -3699,4 +3786,107 @@ unittest
     assert(f.v.fileHover(Point(700, 450)) is f.v.space.find("watch"), "floating window over memory");
     f.v.fileLeave();
     assert(f.v.fileStack is null);
+}
+
+// Saving keeps the version and focus, restoring rejects a newer version and a pane held twice.
+unittest
+{
+    DockSpace d = sample();
+    d.focus = "memory";
+    JSONValue j = d.save();
+    assert(j["version"].integer == layoutVersion);
+    assert(DockSpace.restore(j).focus == "memory");
+    d.focus = "gone";
+    assert("focus" !in d.save(), "a missing pane is not saved");
+
+    j["version"] = layoutVersion + 1;
+    bool threw;
+    try
+    {
+        DockSpace.restore(j);
+    }
+    catch (JSONException e)
+    {
+        threw = true;
+    }
+    assert(threw, "newer version");
+
+    threw = false;
+    try
+    {
+        DockSpace.restore(parseJSON(`{"root": {"split": "h", "shares": [1, 1],
+            "children": [{"tabs": ["a", "b"]}, {"tabs": ["a"]}]}}`));
+    }
+    catch (JSONException e)
+    {
+        threw = true;
+    }
+    assert(threw, "pane held twice");
+}
+
+// `restore` takes a tree built without JSON and drops the panes `make` has no content for: emptied stacks and
+// splits collapse, shares and tab choices keep, focus goes to the first stack left. Dropping all leaves it empty.
+unittest
+{
+    DockFixture f = DockFixture.make();
+    scope (exit)
+    {
+        f.dispose();
+    }
+    DockSpace saved()
+    {
+        DockSpace d = new DockSpace(DockNode.split(false,
+            DockNode.stack("source"),
+            DockNode.split(true, DockNode.stack("breakpoints", "watch", "extra"), DockNode.stack("memory"))));
+        d.root.shares = [1, 3];
+        d.root.children[1].shares = [2, 1];
+        d.root.children[1].children[0].active = 2;
+        d.focus = "extra";
+        return d;
+    }
+
+    PaneContent delegate(string) without(string[] gone)
+    {
+        return (string id) {
+            return countUntil(gone, id) >= 0 ? PaneContent.init : PaneContent(new Fixed(Size.init), "T " ~ id);
+        };
+    }
+
+    f.v.restore(saved(), without(null));
+    f.t.flush();
+    DockNode bw = f.v.space.find("extra");
+    assert(f.v.current.get == "extra" && f.v.focusedStack is bw && bw.active == 2);
+    assert(f.v.panes.length == 5 && f.v.titles["extra"] == "T extra" && ("source" in f.nodes) !is null);
+
+    f.v.restore(saved(), without(["breakpoints"]));
+    f.t.flush();
+    bw = f.v.space.find("extra");
+    assert(bw.panes == ["watch", "extra"] && bw.active == 1, "still shows extra");
+    assert(f.v.current.get == "extra" && ("breakpoints" in f.v.panes) is null);
+
+    f.v.restore(saved(), without(["source", "extra"]));
+    f.t.flush();
+    assert(f.v.space.root.vertical && f.v.space.root.shares == [2, 1], "the right column is the root");
+    assert(f.v.space.find("watch").active == 1, "the last tab went, the one before shows");
+    assert(f.v.current.get == "watch" && f.v.space.focus == "watch", "first stack left");
+
+    f.v.restore(saved(), without(["source", "breakpoints", "watch", "extra", "memory"]));
+    f.t.flush();
+    assert(f.v.space.paneIds.length == 0 && f.v.current.get is null && f.v.children.length == 0);
+    f.v.addPane("scratch", new Fixed(Size.init), "Scratch");
+    f.t.flush();
+    assert(f.v.space.root.panes == ["scratch"] && f.v.current.get == "scratch");
+
+    DockSpace twice = saved();
+    twice.find("memory").panes ~= "source";
+    bool threw;
+    try
+    {
+        f.v.restore(twice, without(null));
+    }
+    catch (Exception e)
+    {
+        threw = true;
+    }
+    assert(threw && f.v.space.paneIds == ["scratch"], "rejected, view kept");
 }

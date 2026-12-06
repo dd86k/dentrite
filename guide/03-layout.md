@@ -284,7 +284,11 @@ gallery's Dock page and `examples/debugger/source/app.d`. A `DockView`:
   bound to commands by the app,
 - lights the stack a dragged file would go to with `fileHover` and
   `fileLeave`, called from the window's `onFileHover` and `onFileLeave`,
-  and finds it again for `onFileDrop` with `stackAt`.
+  and finds it again for `onFileDrop` with `stackAt`,
+- shows a saved layout with `restore`, which takes content and titles from
+  the app and drops panes it has none for. `DockSpace.save` and
+  `DockSpace.restore` handle JSON, for a format of your own build the tree
+  from `DockNode.stack` and `split`. Pane IDs are opaque and must be unique.
 
 For a layout none of these give, write a node (chapter 10): its
 `performLayout` gets the constraints and positions the children.

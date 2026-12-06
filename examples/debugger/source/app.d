@@ -40,36 +40,31 @@ DockSpace defaultLayout()
     return space;
 }
 
-/// Layout saved in `path`, or the default when it is missing, malformed or holds other panes.
+/// Layout saved in `path`, or null when it is missing or malformed.
 DockSpace loadLayout(string path)
 {
-    import std.algorithm.sorting : sort;
     import std.file : exists, readText;
     import std.json : parseJSON;
 
     if (exists(path) == false)
     {
-        return defaultLayout();
+        return null;
     }
     try
     {
-        DockSpace saved = DockSpace.restore(parseJSON(readText(path)));
-        if (sort(saved.paneIds).release == sort(defaultLayout().paneIds).release)
-        {
-            return saved;
-        }
-        stderr.writeln(path, ": other panes than this build has, using the default layout");
+        return DockSpace.restore(parseJSON(readText(path)));
     }
     catch (Exception e)
     {
         stderr.writeln(path, ": ", e.msg, ", using the default layout");
     }
-    return defaultLayout();
+    return null;
 }
 
-/// Debugger window contents in `w`, with the dock view laid out by `space` in `dock`.
+/// Debugger window contents in `w`, with the dock view in `dock` laid out by `saved`, the default when null.
+/// Panes `saved` lacks join the focused stack, panes this build lacks are dropped.
 Node debuggerUi(Window w, Session s, Backend be, Cube cube, Signal!string statusLeft, Signal!string statusRight,
-    DockSpace space, out DockView dock)
+    DockSpace saved, out DockView dock)
 {
     DebugCommands c = debugCommands(s, be);
     Node[string] panes = [
@@ -82,7 +77,26 @@ Node debuggerUi(Window w, Session s, Backend be, Cube cube, Signal!string status
     ];
     string[string] titles = ["breakpoints": "Breakpoints", "registers": "Registers", "disassembly": "Disassembly",
         "memory": "Memory", "viewport": "Viewport", "console": "Console"];
-    DockView view = new DockView(space, panes, titles);
+    DockView view = new DockView(defaultLayout(), panes.dup, titles.dup);
+    if (saved !is null)
+    {
+        view.restore(saved, (string id) {
+            Node* p = id in panes;
+            return p is null ? PaneContent.init : PaneContent(*p, titles[id]);
+        });
+        string focused = view.current.peek;
+        foreach (string id, Node p; panes)
+        {
+            if (view.space.find(id) is null)
+            {
+                view.addPane(id, p, titles[id]);
+            }
+        }
+        if (focused !is null)
+        {
+            view.select(focused);
+        }
+    }
     dock = view;
     return column()(
         menus(c, () { w.running = false; }, &w.reloadTheme, () { view.setSpace(defaultLayout()); }),
@@ -153,7 +167,7 @@ int main(string[] args)
     DockView dock;
     scope Scope root = effectScope(() {
         w.setRoot(debuggerUi(w, s, be, cube, statusLeft, statusRight,
-            layout.length > 0 ? loadLayout(layout) : defaultLayout(), dock));
+            layout.length > 0 ? loadLayout(layout) : null, dock));
         effect(() {
             Breakpoint[] all = s.breakpoints.get;
             foreach (Breakpoint b; all)
