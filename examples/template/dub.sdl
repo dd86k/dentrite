@@ -15,11 +15,11 @@ lflags "/ENTRY:mainCRTStartup" platform="windows-dmd"
 // Fonts embedded with import(), see source/app.d. A copy points this at its own folder.
 stringImportPaths "../../fonts"
 
-// dub build: SDL3, FreeType and HarfBuzz from the system, from winlibs/ on Windows.
+// dub build: SDL3, FreeType and HarfBuzz from the system, from deps/ on Windows.
 configuration "application" {
 }
 
-// dub build -c static: SDL3 linked in, from `rdmd tools/winlibs.d --sdl3` in dentrite's folder.
+// dub build -c static: SDL3, FreeType and HarfBuzz linked in, see README.md.
 configuration "static" {
     platforms "linux" "windows"
     subConfiguration "dentrite:sdl3" "static"

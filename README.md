@@ -83,18 +83,22 @@ dependency "dentrite:core" path="path/to/dentriteui"   # custom platform or head
 Bindings are hand-written `extern(C)` in `*/source/dentrite/c/`, no ImportC (finicky
 on Windows).
 
-### Static SDL
+### Static libraries
 
-On Linux and Windows, SDL3 can be linked in from `winlibs/` (needs CMake, uses
-Ninja when found):
+On Linux and Windows, SDL3, FreeType and HarfBuzz can be linked in from
+`deps/` (SDL needs CMake, uses Ninja when found):
 
 ```sh
-rdmd tools/winlibs.d --sdl3                # 3.4.20, or --sdl3=VERSION, or --sdl3=path/to/SDL
+rdmd tools/deps.d --sdl3 --freetype --harfbuzz  # each takes =VERSION or =path/to/source
 dub build --override-config=dentrite:sdl3/static
-dub test -c unittest-static                # test every subpackage against it
+dub test -c unittest-static                        # test every subpackage against it
 ```
 
-An application can pick it in its own `dub.sdl`, see `examples/template/`.
+An application can pick it in its own `dub.sdl`, see `examples/template/`. With
+`--out DIR`, the libraries go elsewhere, such as out of a dub package cache,
+and the application adds `-LDIR` (Linux) or `/LIBPATH:DIR` (Windows) to its
+`lflags`. On Windows, it then copies `SDL3.dll` itself for the dynamic
+configuration.
 
 The tool warns when SDL lists a system library the `static` configuration in
 `dub.sdl` lacks. On Windows it also builds `SDL3.lib` and `SDL3.dll` for the
@@ -102,12 +106,12 @@ dynamic configuration.
 
 ### Windows
 
-- dub links `SDL3.lib`, `freetype.lib`, `harfbuzz.lib`, also from `winlibs/`.
-- `rdmd tools/winlibs.d --freetype --harfbuzz` builds static FreeType and
-  HarfBuzz into `winlibs/` (needs Visual Studio C++ tools). FreeType gets zlib
+- dub links `SDL3.lib`, `freetype.lib`, `harfbuzz.lib`, also from `deps/`.
+- `rdmd tools/deps.d --freetype --harfbuzz` builds static FreeType and
+  HarfBuzz into `deps/` (needs Visual Studio C++ tools). FreeType gets zlib
   and libpng compiled in, for color emoji.
-- `rdmd tools/winlibs.d --sdl3` builds `SDL3.lib` and `SDL3.dll`, or take them
-  from SDL's VC release. DLLs in `winlibs/`, such as `SDL3.dll` and the
+- `rdmd tools/deps.d --sdl3` builds `SDL3.lib` and `SDL3.dll`, or take them
+  from SDL's VC release. DLLs in `deps/`, such as `SDL3.dll` and the
   optional `SDL3_image.dll`, are copied next to the program.
 
 ## Modules

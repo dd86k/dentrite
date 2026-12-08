@@ -1,19 +1,18 @@
 #!/usr/bin/env rdmd
-/// Builds static FreeType, HarfBuzz and SDL3 libraries from source into `winlibs/`, where dub looks for them on
-/// Windows, and for SDL3 also on Linux with the `dentrite:sdl3/static` configuration. Run
-/// `rdmd tools/winlibs.d --freetype --harfbuzz --sdl3` from any shell, or `ldc2 -run tools/winlibs.d` with the same
+/// Builds static FreeType, HarfBuzz and SDL3 libraries from source into `deps/`, where dub looks for them on
+/// Windows, and on Linux with the `dentrite:sdl3/static` configuration. `--out` puts them elsewhere. Run
+/// `rdmd tools/deps.d --freetype --harfbuzz --sdl3` from any shell, or `ldc2 -run tools/deps.d` with the same
 /// options. `--help` lists them.
 ///
 /// On Windows it compiles with cl, taken from PATH or else from the newest Visual Studio found by vswhere. The
 /// static C runtime (/MT) matches LDC's default, `--md` switches to /MD for `-link-defaultlib-shared`. Elsewhere
-/// it uses cc, c++ and ar, which for FreeType and HarfBuzz is only useful for checking the build. SDL3 builds
-/// with CMake, and Ninja when found.
+/// it uses cc, c++ and ar. SDL3 builds with CMake, and Ninja when found.
 /// NOTE: FreeType gets the modules dentrite needs: TrueType and CFF outlines, the autohinter, the smooth
 /// rasterizer, and zlib and libpng compiled into the same library for WOFF and PNG color emoji (CBDT). Type 1,
 /// bitmap font formats, SDF and SVG are left out. With cl, FreeType reads fonts through its Windows file layer,
 /// which maps each file and closes its handles. The stdio layer keeps one C runtime file open per face, 512 at
 /// most by default.
-module winlibs;
+module deps;
 
 import std.algorithm.searching : all, any, canFind, endsWith, startsWith;
 import std.ascii : isDigit;
@@ -40,7 +39,7 @@ enum harfbuzzDefault = "15.2.0";
 /// SDL3 version downloaded by a bare `--sdl3`.
 enum sdl3Default = "3.4.20";
 /// User agent for downloads.
-enum userAgent = "dentrite-winlibs";
+enum userAgent = "dentrite-deps";
 
 /// FreeType module classes kept from the source tree's module list.
 immutable string[] freetypeModules = [
@@ -226,7 +225,7 @@ void buildFreetype(Tools tools, string src, string zlibSrc, string pngSrc, strin
     // Found before the source tree's own list, so ftinit.c registers only these modules
     string modules = buildPath(inc, "freetype/config/ftmodule.h");
     mkdirRecurse(dirName(modules));
-    write(modules, "/* Modules dentrite needs, written by tools/winlibs.d */\n" ~ kept.join("\n") ~ "\n");
+    write(modules, "/* Modules dentrite needs, written by tools/deps.d */\n" ~ kept.join("\n") ~ "\n");
     step(format("%s modules: %-(%s, %)", kept.length, freetypeModules));
     copy(buildPath(pngSrc, "scripts/pnglibconf.h.prebuilt"), buildPath(inc, "pnglibconf.h"));
     string[] files;
@@ -250,8 +249,10 @@ void buildFreetype(Tools tools, string src, string zlibSrc, string pngSrc, strin
 /// `outDir`.
 void buildHarfbuzz(Tools tools, string src, string ftSrc, string outDir)
 {
+    // Without it, std::mutex in place of pthread needs libstdc++
+    string[] defines = harfbuzzFreetypeDefines.dup ~ (tools.msvc ? null : ["HAVE_PTHREAD"]);
     build(tools, "HarfBuzz", "harfbuzz", [buildPath(src, "src/harfbuzz.cc")], [buildPath(ftSrc, "include")],
-        harfbuzzFreetypeDefines.dup, true, outDir);
+        defines, true, outDir);
 }
 
 /// Compiles `files` as C or C++ with `includes` and `defines`, then archives them as library `name` in `outDir`.
@@ -558,7 +559,7 @@ int main(string[] args)
     string harfbuzz;
     string sdl3;
     string root = dirName(dirName(absolutePath(__FILE_FULL_PATH__)));
-    string outDir = buildPath(root, "winlibs");
+    string outDir = buildPath(root, "deps");
     bool md;
     // getopt would take the next argument as the value of a bare flag
     foreach (ref string a; args[1 .. $])
@@ -588,7 +589,7 @@ int main(string[] args)
                 ~ "directory. Takes FreeType's headers from the FreeType sources.", &harfbuzz,
             "sdl3", "Build SDL3 with CMake: a version to download (" ~ sdl3Default ~ " when bare) or a source "
                 ~ "directory.", &sdl3,
-            "out", "Output directory, winlibs/ at the repository root by default.", &outDir,
+            "out", "Output directory, deps/ at the repository root by default.", &outDir,
             "md", "Link the C runtime as a DLL (/MD), for LDC's -link-defaultlib-shared.", &md);
     }
     catch (Exception e)
@@ -599,7 +600,7 @@ int main(string[] args)
     if (opts.helpWanted || args.length > 1 || (freetype.length == 0 && harfbuzz.length == 0 && sdl3.length == 0))
     {
         defaultGetoptPrinter("Builds static FreeType, HarfBuzz and SDL3 for dentrite.\n"
-            ~ "Usage: rdmd tools/winlibs.d [--freetype[=VERSION|DIR]] [--harfbuzz[=VERSION|DIR]] "
+            ~ "Usage: rdmd tools/deps.d [--freetype[=VERSION|DIR]] [--harfbuzz[=VERSION|DIR]] "
             ~ "[--sdl3[=VERSION|DIR]]", opts.options);
         return opts.helpWanted ? 0 : 1;
     }
@@ -639,7 +640,7 @@ int main(string[] args)
     }
     catch (Exception e)
     {
-        stderr.writeln("winlibs: ", e.msg);
+        stderr.writeln("deps: ", e.msg);
         return 1;
     }
     stage("Done, libraries in " ~ outDir);

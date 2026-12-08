@@ -20,8 +20,8 @@ jobs:
       - name: Packages
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl xz-utils gpg git gcc libc6-dev \
-            libsdl3-dev libfreetype-dev libharfbuzz-dev
+          apt-get install -y --no-install-recommends ca-certificates curl xz-utils gpg git gcc g++ libc6-dev \
+            libsdl3-dev libfreetype-dev libharfbuzz-dev cmake ninja-build
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
         with:
@@ -34,8 +34,22 @@ jobs:
       - name: Debugger
         run: dub test
         working-directory: examples/debugger
+      # NOTE: deps.d pins the library versions, so its hash keys the cache
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: deps
+        with:
+          path: deps/*.a
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/deps.d') }}
+      - name: FreeType, HarfBuzz and SDL3
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: $DC -run tools/deps.d --freetype --harfbuzz --sdl3
+      - name: Library, static libraries
+        run: dub test -c unittest-static
       - name: Template
         run: dub build
+        working-directory: examples/template
+      - name: Template, static libraries
+        run: dub build -c static
         working-directory: examples/template
       - name: Guide examples
         run: dub test
@@ -58,21 +72,21 @@ jobs:
       - uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
         with:
           compiler: ${{ matrix.compiler }}
-      # NOTE: winlibs.d pins the library versions, so its hash keys the cache
+      # NOTE: deps.d pins the library versions, so its hash keys the cache
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: winlibs
+        id: deps
         with:
           path: |
-            winlibs/*.lib
-            winlibs/*.dll
-          key: winlibs-${{ runner.os }}-${{ hashFiles('tools/winlibs.d') }}
+            deps/*.lib
+            deps/*.dll
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/deps.d') }}
       - name: FreeType, HarfBuzz and SDL3
-        if: steps.winlibs.outputs.cache-hit != 'true'
+        if: steps.deps.outputs.cache-hit != 'true'
         run: |
-          & $env:DC -run tools/winlibs.d --freetype --harfbuzz --sdl3
+          & $env:DC -run tools/deps.d --freetype --harfbuzz --sdl3
       - name: Library
         run: dub test
-      - name: Library, static SDL3
+      - name: Library, static libraries
         run: dub test -c unittest-static
       - name: Gallery
         run: dub test
@@ -83,7 +97,7 @@ jobs:
       - name: Template
         run: dub build
         working-directory: examples/template
-      - name: Template, static SDL3
+      - name: Template, static libraries
         run: dub build -c static
         working-directory: examples/template
       - name: Guide examples

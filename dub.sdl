@@ -14,8 +14,8 @@ configuration "unittest" {
     sourcePaths "core/source" "gl33/source" "sdl3/source"
     importPaths "core/source" "gl33/source" "sdl3/source"
     libs "freetype" "harfbuzz" "SDL3"
-    lflags "/LIBPATH:$PACKAGE_DIR/winlibs" platform="windows"
-    copyFiles "winlibs/*.dll" platform="windows"
+    lflags "/LIBPATH:$PACKAGE_DIR/deps" platform="windows"
+    copyFiles "deps/*.dll" platform="windows"
 }
 
 // `dub test -c unittest-static`, with SDL3 linked in like `dentrite:sdl3/static`.
@@ -25,9 +25,9 @@ configuration "unittest-static" {
     targetPath "bin"
     sourcePaths "core/source" "gl33/source" "sdl3/source"
     importPaths "core/source" "gl33/source" "sdl3/source"
-    libs "freetype" "harfbuzz"
-    lflags "/LIBPATH:$PACKAGE_DIR/winlibs" platform="windows"
-    lflags "$PACKAGE_DIR/winlibs/libSDL3.a" platform="linux"
+    lflags "/LIBPATH:$PACKAGE_DIR/deps" platform="windows"
+    lflags "-L$PACKAGE_DIR/deps" "-l:libharfbuzz.a" "-l:libfreetype.a" "-l:libSDL3.a" platform="linux"
+    libs "freetype" "harfbuzz" platform="windows"
     libs "m" "pthread" platform="linux"
     libs "SDL3-static" "kernel32" "user32" "gdi32" "winmm" "imm32" "ole32" "oleaut32" "version" "uuid" \
         "advapi32" "setupapi" "shell32" "dinput8" platform="windows"
@@ -41,8 +41,19 @@ subPackage {
     targetPath "bin"
     sourcePaths "core/source"
     importPaths "core/source"
-    libs "freetype" "harfbuzz"
-    lflags "/LIBPATH:$PACKAGE_DIR/winlibs" platform="windows"
+    lflags "/LIBPATH:$PACKAGE_DIR/deps" platform="windows"
+
+    configuration "dynamic" {
+        libs "freetype" "harfbuzz"
+    }
+
+    // FreeType and HarfBuzz linked in on Linux too, built by `rdmd tools/deps.d --freetype --harfbuzz`.
+    // Found by name, so `--out` elsewhere works with an `-L` in the application.
+    configuration "static" {
+        platforms "linux" "windows"
+        lflags "-L$PACKAGE_DIR/deps" "-l:libharfbuzz.a" "-l:libfreetype.a" platform="linux"
+        libs "freetype" "harfbuzz" platform="windows"
+    }
 }
 
 subPackage {
@@ -64,21 +75,23 @@ subPackage {
     targetPath "bin"
     sourcePaths "sdl3/source"
     importPaths "sdl3/source"
-    lflags "/LIBPATH:$PACKAGE_DIR/winlibs" platform="windows"
+    lflags "/LIBPATH:$PACKAGE_DIR/deps" platform="windows"
     dependency "dentrite:core" version="*"
     dependency "dentrite:gl33" version="*"
 
-    // On Windows, the DLLs in winlibs/ go next to the program.
+    // On Windows, the DLLs in deps/ go next to the program.
     configuration "dynamic" {
         libs "SDL3"
-        copyFiles "winlibs/*.dll" platform="windows"
+        copyFiles "deps/*.dll" platform="windows"
     }
 
-    // SDL3 linked in from winlibs/, built by `rdmd tools/winlibs.d --sdl3`, which also checks the system
-    // libraries below against SDL's own list. Pick it with `dub build --override-config=dentrite:sdl3/static`.
+    // SDL3, FreeType and HarfBuzz linked in from deps/, built by `rdmd tools/deps.d --sdl3 --freetype
+    // --harfbuzz`, which also checks the system libraries below against SDL's own list. Pick it with
+    // `dub build --override-config=dentrite:sdl3/static`, or `subConfiguration` in a direct dependent.
     configuration "static" {
         platforms "linux" "windows"
-        lflags "$PACKAGE_DIR/winlibs/libSDL3.a" platform="linux"
+        subConfiguration "dentrite:core" "static"
+        lflags "-L$PACKAGE_DIR/deps" "-l:libSDL3.a" platform="linux"
         libs "m" "pthread" platform="linux"
         libs "SDL3-static" "kernel32" "user32" "gdi32" "winmm" "imm32" "ole32" "oleaut32" "version" "uuid" \
             "advapi32" "setupapi" "shell32" "dinput8" platform="windows"

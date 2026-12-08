@@ -1,7 +1,8 @@
 # template
 
 Skeleton of a dentrite application to copy: one window, fonts embedded in the
-binary, no console window on Windows, and a configuration with SDL3 linked in.
+binary, no console window on Windows, and a configuration with SDL3, FreeType
+and HarfBuzz linked in.
 
 ## Build and run
 
@@ -9,13 +10,22 @@ From this directory:
 
 ```sh
 dub build              # SDL3, FreeType and HarfBuzz from the system
-dub build -c static    # SDL3 linked in, Linux and Windows
+dub build -c static    # all three linked in, Linux and Windows
 ./bin/dentrite-template
 ```
 
-`-c static` takes SDL3 from `winlibs/` in dentrite's folder, built there by
-`rdmd tools/winlibs.d --sdl3`. Windows also needs `--freetype --harfbuzz` for
-either configuration, see the repository README.
+`-c static` takes the libraries from `deps/` in dentrite's folder, built
+there by `rdmd tools/deps.d --sdl3 --freetype --harfbuzz`. Windows needs
+`--freetype --harfbuzz` for either configuration.
+
+With dentrite from git, its folder is in dub's package cache, one per commit.
+To keep the libraries in one place, build them with `--out DIR` and add the
+path to the `static` configuration:
+
+```sdl
+lflags "-L$HOME/.local/lib/dentrite" platform="linux"
+lflags "/LIBPATH:$PACKAGE_DIR/libs" platform="windows"
+```
 
 ## Copying it
 
