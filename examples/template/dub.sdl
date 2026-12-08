@@ -1,0 +1,26 @@
+name "dentrite-template"
+description "Skeleton of a dentrite application"
+targetType "executable"
+targetPath "bin"
+
+// Outside this repository, take dentrite from git instead:
+// dependency "dentrite:sdl3" repository="git+https://github.com/dd86k/dentrite.git" version="<commit>"
+dependency "dentrite:sdl3" path="../.."
+
+// Windows: no console window. D main is wmain under LDC, main under DMD.
+lflags "/SUBSYSTEM:WINDOWS" platform="windows"
+lflags "/ENTRY:wmainCRTStartup" platform="windows-ldc"
+lflags "/ENTRY:mainCRTStartup" platform="windows-dmd"
+
+// Fonts embedded with import(), see source/app.d. A copy points this at its own folder.
+stringImportPaths "../../fonts"
+
+// dub build: SDL3, FreeType and HarfBuzz from the system, from winlibs/ on Windows.
+configuration "application" {
+}
+
+// dub build -c static: SDL3 linked in, from `rdmd tools/winlibs.d --sdl3` in dentrite's folder.
+configuration "static" {
+    platforms "linux" "windows"
+    subConfiguration "dentrite:sdl3" "static"
+}

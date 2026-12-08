@@ -54,6 +54,7 @@ Design: path C of `research/report.html`, section 11.
 | `sdl3/` | `dentrite:sdl3`: SDL3 platform and `Window`. |
 | `examples/debugger/` | Debugger-shaped demo. Its README has timings. |
 | `examples/gallery/` | One page per widget, with screenshots. |
+| `examples/template/` | Skeleton application to copy: embedded fonts, static configuration. |
 | `guide/` | Usage guide, a chapter per topic, see `guide/README.md`. |
 | `fonts/` | Inter, JetBrains Mono and a few Noto Color Emoji, for tests and examples. |
 | `research/` | Architecture study, see `research/README.md`. |
@@ -92,6 +93,8 @@ rdmd tools/winlibs.d --sdl3                # 3.4.20, or --sdl3=VERSION, or --sdl
 dub build --override-config=dentrite:sdl3/static
 dub test -c unittest-static                # test every subpackage against it
 ```
+
+An application can pick it in its own `dub.sdl`, see `examples/template/`.
 
 The tool warns when SDL lists a system library the `static` configuration in
 `dub.sdl` lacks. On Windows it also builds `SDL3.lib` and `SDL3.dll` for the

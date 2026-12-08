@@ -34,6 +34,9 @@ jobs:
       - name: Debugger
         run: dub test
         working-directory: examples/debugger
+      - name: Template
+        run: dub build
+        working-directory: examples/template
       - name: Guide examples
         run: dub test
         working-directory: guide/examples
@@ -77,6 +80,12 @@ jobs:
       - name: Debugger
         run: dub test
         working-directory: examples/debugger
+      - name: Template
+        run: dub build
+        working-directory: examples/template
+      - name: Template, static SDL3
+        run: dub build -c static
+        working-directory: examples/template
       - name: Guide examples
         run: dub test
         working-directory: guide/examples

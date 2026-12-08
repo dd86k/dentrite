@@ -12,6 +12,8 @@ dependency "dentrite" path="path/to/dentriteui"
 `dentrite` pulls in everything: the core, the GL 3.3 renderer and the SDL3
 window. `dentrite:core` alone has no SDL or GL, for headless use or a
 platform of your own.
+`examples/template/` in the repository is a skeleton application to copy,
+with embedded fonts and SDL3 linked in by `dub build -c static`.
 
 ## The first window
 
