@@ -101,8 +101,10 @@ and the application adds `-LDIR` (Linux) or `/LIBPATH:DIR` (Windows) to its
 configuration.
 
 The tool warns when SDL lists a system library the `static` configuration in
-`dub.sdl` lacks. On Windows it also builds `SDL3.lib` and `SDL3.dll` for the
-dynamic configuration.
+`dub.sdl` lacks. On Linux, it warns when SDL was built without X11, Wayland,
+D-Bus, IBus or audio, which SDL's CMake drops when their headers are missing,
+and prints the command installing them on Debian or Fedora. On Windows, it also
+builds `SDL3.lib` and `SDL3.dll` for the dynamic configuration.
 
 ### Windows
 

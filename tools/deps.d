@@ -6,7 +6,8 @@
 ///
 /// On Windows it compiles with cl, taken from PATH or else from the newest Visual Studio found by vswhere. The
 /// static C runtime (/MT) matches LDC's default, `--md` switches to /MD for `-link-defaultlib-shared`. Elsewhere
-/// it uses cc, c++ and ar. SDL3 builds with CMake, and Ninja when found.
+/// it uses cc, c++ and ar. SDL3 builds with CMake, and Ninja when found. On Linux, it warns about SDL features
+/// CMake left out for missing headers.
 /// NOTE: FreeType gets the modules dentrite needs: TrueType and CFF outlines, the autohinter, the smooth
 /// rasterizer, and zlib and libpng compiled into the same library for WOFF and PNG color emoji (CBDT). Type 1,
 /// bitmap font formats, SDF and SVG are left out. With cl, FreeType reads fonts through its Windows file layer,
@@ -27,6 +28,7 @@ import std.string : indexOf, lineSplitter, strip;
 import std.typecons : Tuple;
 import std.uni : toLower, toUpper;
 import std.zip : ArchiveMember, ZipArchive;
+version (linux) import core.sys.posix.unistd : getuid;
 
 /// FreeType version downloaded by a bare `--freetype`.
 enum freetypeDefault = "2.13.3";
@@ -368,6 +370,117 @@ void buildSdl(Tools tools, string src, string outDir, string dubFile)
         copy(buildPath(prefix, f), buildPath(outDir, pathSplitter(f).back));
     }
     checkDubLibs(readText(buildPath(prefix, "lib", "pkgconfig", "sdl3.pc")), dubFile);
+    version (linux)
+    {
+        checkSdlFeatures(readText(buildPath(dir, "include-config-release", "build_config", "SDL_build_config.h")));
+    }
+}
+
+version (linux)
+{
+    /// SDL feature CMake leaves out without its headers, where it doesn't stop with an error.
+    struct SdlFeature
+    {
+        string name; /// What the feature gives.
+        string[] defines; /// SDL_build_config.h defines, any one shows it built.
+        string[] apt; /// Debian and Ubuntu packages with its headers.
+        string[] dnf; /// Fedora and EL packages with its headers.
+    }
+
+    /// Features checked after the SDL build.
+    immutable SdlFeature[] sdlFeatures = [
+        // With libX11 found, SDL fails on a missing extension, so they come with it
+        SdlFeature("X11", ["SDL_VIDEO_DRIVER_X11"],
+            ["libx11-dev", "libxext-dev", "libxcursor-dev", "libxi-dev", "libxfixes-dev", "libxrandr-dev", "libxss-dev",
+                "libxtst-dev"],
+            ["libX11-devel", "libXext-devel", "libXcursor-devel", "libXi-devel", "libXfixes-devel", "libXrandr-devel",
+                "libXScrnSaver-devel", "libXtst-devel"]),
+        SdlFeature("Wayland", ["SDL_VIDEO_DRIVER_WAYLAND"], ["libwayland-dev", "libxkbcommon-dev", "libegl-dev"],
+            ["wayland-devel", "libxkbcommon-devel", "mesa-libEGL-devel"]),
+        SdlFeature("Wayland window decorations (libdecor)", ["HAVE_LIBDECOR_H"], ["libdecor-0-dev"],
+            ["libdecor-devel"]),
+        SdlFeature("D-Bus (portal file dialogs, Fcitx, screensaver inhibit)", ["HAVE_DBUS_DBUS_H"],
+            ["libdbus-1-dev"], ["dbus-devel"]),
+        SdlFeature("IBus input method", ["HAVE_IBUS_IBUS_H"], ["libibus-1.0-dev"], ["ibus-devel"]),
+        SdlFeature("audio", ["SDL_AUDIO_DRIVER_PIPEWIRE", "SDL_AUDIO_DRIVER_PULSEAUDIO", "SDL_AUDIO_DRIVER_ALSA"],
+            ["libpipewire-0.3-dev", "libpulse-dev", "libasound2-dev"],
+            ["pipewire-devel", "pulseaudio-libs-devel", "alsa-lib-devel"]),
+    ];
+
+    /// Warns about features CMake left out of SDL, read from `config`, the generated SDL_build_config.h, and
+    /// prints the command installing their headers.
+    void checkSdlFeatures(string config)
+    {
+        stage("SDL: features");
+        string[] defined;
+        foreach (string line; config.lineSplitter)
+        {
+            string[] words = line.split;
+            if (words.length >= 2 && words[0] == "#define")
+            {
+                defined ~= words[1];
+            }
+        }
+        string[] apt;
+        string[] dnf;
+        foreach (ref immutable SdlFeature f; sdlFeatures)
+        {
+            if (f.defines.any!(d => defined.canFind(d)))
+            {
+                continue;
+            }
+            writefln("warning: SDL built without %s, its headers are missing", f.name);
+            apt ~= f.apt;
+            dnf ~= f.dnf;
+        }
+        if (apt.length == 0)
+        {
+            step("X11, Wayland, D-Bus, input methods and audio all built");
+            return;
+        }
+        string[] ids = distroIds();
+        string sudo = getuid() == 0 ? "" : "sudo ";
+        if (ids.canFind("debian") || ids.canFind("ubuntu"))
+        {
+            writefln("Install them with: %sapt install %-(%s %)", sudo, apt);
+        }
+        else if (ids.canFind("fedora") || ids.canFind("rhel"))
+        {
+            if (ids.canFind("rhel") && ids[0] != "fedora")
+            {
+                writefln("Some come from CRB: %sdnf config-manager --set-enabled crb", sudo);
+            }
+            writefln("Install them with: %sdnf install %-(%s %)", sudo, dnf);
+        }
+        else
+        {
+            writefln("Debian names them: %-(%s %)", apt);
+        }
+        writeln("Then build SDL again.");
+    }
+
+    /// ID then ID_LIKE entries of /etc/os-release, or none without it.
+    string[] distroIds()
+    {
+        if (exists("/etc/os-release") == false)
+        {
+            return null;
+        }
+        string id;
+        string like;
+        foreach (string line; readText("/etc/os-release").lineSplitter)
+        {
+            if (line.startsWith("ID="))
+            {
+                id = line[3 .. $].strip(`"'`);
+            }
+            else if (line.startsWith("ID_LIKE="))
+            {
+                like = line[8 .. $].strip(`"'`);
+            }
+        }
+        return (id ~ " " ~ like).split;
+    }
 }
 
 /// Warns about libraries `pc`, the text of sdl3.pc, links that `dubFile` doesn't name, so a new SDL dependency

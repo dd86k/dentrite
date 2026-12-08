@@ -21,7 +21,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl xz-utils gpg git gcc g++ libc6-dev \
-            libsdl3-dev libfreetype-dev libharfbuzz-dev cmake ninja-build
+            libsdl3-dev libfreetype-dev libharfbuzz-dev cmake ninja-build libxtst-dev
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: dlang-community/setup-dlang@5d239e99bc553874d9362e7e6aeeac9454b6789f # v2
         with:
