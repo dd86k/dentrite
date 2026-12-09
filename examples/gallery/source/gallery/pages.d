@@ -229,7 +229,7 @@ Node checkboxesPage()
 Node linksPage()
 {
     enum string repo = "https://github.com/dd86k/dentrite";
-    enum string guide = "https://dd86k.github.io/dendrite/";
+    enum string guide = "https://dd86k.github.io/dentrite/";
     Signal!int count = signal(0);
     Signal!bool enabled = signal(false);
     return column(gap: 22)(

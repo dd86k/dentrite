@@ -42,8 +42,8 @@ Design: path C of `research/report.html`, section 11.
 
 ## Documentation
 
-- [Usage guide](https://dd86k.github.io/dendrite/), a chapter per topic.
-- [API reference](https://dd86k.github.io/dendrite/api/), every module.
+- [Usage guide](https://dd86k.github.io/dentrite/), a chapter per topic.
+- [API reference](https://dd86k.github.io/dentrite/api/), every module.
 
 ## Layout
 
