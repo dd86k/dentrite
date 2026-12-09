@@ -126,9 +126,11 @@ Known gaps, by area.
 - Tables need a bounded height.
 - Virtual list: a width or theme change measures rows again, from the one at
   the top of the view.
-- Text areas: plain text, no colors, tabs become spaces. Every edit writes the
-  whole text to the signal. Relayout shapes every line, fine for thousands of
-  lines, not huge files.
+- Text areas: plain text, no colors, tabs become spaces. Bound to a string
+  signal, every edit joins the whole text into it, a `TextDocument` does not.
+  An edit shapes only the lines it touched, but rows are cut again for every
+  line, fine for thousands of lines, not huge files. The caret and selection
+  are plain fields, effects cannot follow them yet.
 - Sliders: horizontal only, no tick marks.
 - Split panes: two panes each, nest them for more. Touch grabs the divider in the same 8 px band as the mouse.
 - Tab bars: no tab dragging, within a bar or between bars. Shortened titles

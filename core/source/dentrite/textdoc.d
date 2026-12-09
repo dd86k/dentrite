@@ -1,0 +1,502 @@
+/// Text by lines with undo and edit events, shown and edited by any number of text areas.
+///
+/// Undo keeps each step as the text removed and inserted at a place, so history costs what was typed. Steps made
+/// in a text area also keep its selection from before the edit, which undoing puts back in the area undoing.
+/// NOTE: edits drop `\r` and turn tabs into spaces, see `clean`.
+module dentrite.textdoc;
+
+import dentrite.signals : Signal, signal;
+import std.algorithm.comparison : max, min;
+import std.array : join, replaceInPlace, split;
+import std.string : indexOf, lastIndexOf;
+
+/// Place in the text: line and byte offset in it.
+struct TextPos
+{
+    size_t line; /// line index
+    size_t col;  /// byte offset in the line
+
+    /// Compares by line, then by byte offset.
+    int opCmp(const TextPos o) const
+    {
+        if (line != o.line)
+        {
+            return line < o.line ? -1 : 1;
+        }
+        return col < o.col ? -1 : col > o.col ? 1 : 0;
+    }
+}
+
+/// Text from `start` to `end`, in order.
+struct TextRange
+{
+    TextPos start; /// first position
+    TextPos end;   /// position after the last character
+
+    /// Range between `a` and `b`, in either order.
+    this(TextPos a, TextPos b)
+    {
+        start = min(a, b);
+        end = max(a, b);
+    }
+}
+
+/// One change, as listeners of `TextDocument.subscribe` get it.
+struct TextEdit
+{
+    TextRange removed; /// replaced range, in positions from before the edit
+    string inserted;   /// text put at `removed.start`, lines joined with `\n`
+    TextPos end;       /// end of the inserted text, in positions from after the edit
+
+    /// `p` after this edit: kept before it, at `end` inside it, shifted after it.
+    TextPos map(TextPos p) const
+    {
+        if (p <= removed.start)
+        {
+            return p;
+        }
+        if (p < removed.end)
+        {
+            return end;
+        }
+        if (p.line == removed.end.line)
+        {
+            return TextPos(end.line, end.col + p.col - removed.end.col);
+        }
+        return TextPos(p.line - removed.end.line + end.line, p.col);
+    }
+}
+
+/// Kinds of edits, so typing and deleting in a row undo as one step.
+package(dentrite) enum EditKind
+{
+    other,    /// anything else, never merged
+    typing,   /// inserting typed characters
+    deleting, /// backspace or delete
+}
+
+/// Undo step: `inserted` sits at `at` where `removed` was.
+private struct Step
+{
+    TextPos at;       /// start of both texts
+    string removed;   /// text before the edit
+    string inserted;  /// text after the edit
+    TextPos anchor;   /// selection end before the edit, of the text area that made it
+    TextPos caret;    /// caret before the edit
+    bool selected;    /// made in a text area, so `anchor` and `caret` are set
+    EditKind kind;    /// kind, for merging
+}
+
+/// Most undo steps kept.
+private enum undoDepth = 500;
+
+/// `s` without `\r` and with tabs as spaces to the next multiple of 4 columns.
+package(dentrite) string clean(string s)
+{
+    if (s.indexOf('\r') < 0 && s.indexOf('\t') < 0)
+    {
+        return s;
+    }
+    char[] o;
+    size_t col;
+    foreach (char c; s)
+    {
+        if (c == '\r')
+        {
+            continue;
+        }
+        if (c == '\t')
+        {
+            size_t n = 4 - col % 4;
+            foreach (size_t k; 0 .. n)
+            {
+                o ~= ' ';
+            }
+            col += n;
+            continue;
+        }
+        o ~= c;
+        col = c == '\n' ? 0 : col + 1;
+    }
+    return o.idup;
+}
+
+/// Lines of `s`, at least one.
+private string[] linesOf(string s)
+{
+    string[] ls = clean(s).split("\n");
+    return ls.length == 0 ? [""] : ls;
+}
+
+/// Position after `s` put at `at`.
+private TextPos endOf(TextPos at, string s)
+{
+    ptrdiff_t last = s.lastIndexOf('\n');
+    if (last < 0)
+    {
+        return TextPos(at.line, at.col + s.length);
+    }
+    size_t breaks;
+    foreach (char c; s)
+    {
+        breaks += c == '\n';
+    }
+    return TextPos(at.line + breaks, s.length - last - 1);
+}
+
+/// True if the first line break of `s` is `\r\n`.
+private bool breaksCRLF(string s)
+{
+    ptrdiff_t i = s.indexOf('\n');
+    return i > 0 && s[i - 1] == '\r';
+}
+
+/// Text shared by text areas: lines, undo, and listeners told of every edit. Build one with `new
+/// TextDocument(text)` and pass it to `textArea`.
+final class TextDocument
+{
+    private string[] ls = [""];  /// lines without breaks
+    private bool crlfBreaks;     /// joins with `\r\n`
+    private string joined;       /// text as last joined, null when stale
+    private Step[] undos;        /// steps to undo, latest last
+    private Step[] redos;        /// undone steps, latest last
+    private bool sealed = true;  /// the next edit starts a new undo step
+    private Signal!ulong rev;    /// edit count
+    private void delegate(ref const TextEdit)[] listeners; /// told of every edit
+
+    /// Document holding `text`, with CRLF breaks if its first break is one.
+    this(string text = null)
+    {
+        rev = signal(0UL);
+        ls = linesOf(text);
+        crlfBreaks = breaksCRLF(text);
+    }
+
+    /// Number of lines, at least one.
+    size_t lineCount()
+    {
+        return ls.length;
+    }
+
+    /// Line `i` without its break.
+    string line(size_t i)
+    {
+        return ls[i];
+    }
+
+    /// Whole text, joined on demand and kept until the next edit.
+    string text()
+    {
+        if (joined is null)
+        {
+            joined = ls.join(crlfBreaks ? "\r\n" : "\n");
+        }
+        return joined;
+    }
+
+    /// True if `text` joins lines with `\r\n`.
+    bool crlf()
+    {
+        return crlfBreaks;
+    }
+
+    /// Joins lines with `\r\n` in `text` when `on`, else `\n`.
+    void crlf(bool on)
+    {
+        crlfBreaks = on;
+        joined = null;
+    }
+
+    /// Edits so far, tracked by the running effect. Compare to a saved one for a modified flag.
+    ulong revision()
+    {
+        return rev.get;
+    }
+
+    /// Position after the last character.
+    TextPos end()
+    {
+        return TextPos(ls.length - 1, ls[$ - 1].length);
+    }
+
+    /// `p` moved inside the text.
+    TextPos clamp(TextPos p)
+    {
+        size_t l = min(p.line, ls.length - 1);
+        return TextPos(l, min(p.col, ls[l].length));
+    }
+
+    /// Text in `r`, lines joined with `\n`.
+    string slice(TextRange r)
+    {
+        TextPos a = clamp(r.start);
+        TextPos b = clamp(r.end);
+        if (a.line == b.line)
+        {
+            return ls[a.line][a.col .. b.col];
+        }
+        string[] parts = [ls[a.line][a.col .. $]];
+        parts ~= ls[a.line + 1 .. b.line];
+        parts ~= ls[b.line][0 .. b.col];
+        return parts.join("\n");
+    }
+
+    /// Replaces `r` with `s` as one undo step, and returns the end of the inserted text.
+    TextPos replace(TextRange r, string s)
+    {
+        return edit(r, s, EditKind.other, TextPos.init, TextPos.init, false);
+    }
+
+    /// Adds `s` at the end as one undo step, for logs.
+    void append(string s)
+    {
+        replace(TextRange(end, end), s);
+    }
+
+    /// Replaces the whole text and clears the history, for opening a file. CRLF breaks as in the constructor.
+    void load(string text)
+    {
+        TextRange all = TextRange(TextPos(0, 0), end);
+        ls = linesOf(text);
+        crlfBreaks = breaksCRLF(text);
+        joined = null;
+        undos = null;
+        redos = null;
+        sealed = true;
+        tell(TextEdit(all, ls.join("\n"), end));
+    }
+
+    /// True if there is something to undo.
+    bool canUndo()
+    {
+        return undos.length > 0;
+    }
+
+    /// True if there is something to redo.
+    bool canRedo()
+    {
+        return redos.length > 0;
+    }
+
+    /// Goes back one step, false if there was none.
+    bool undo()
+    {
+        TextPos a;
+        TextPos c;
+        return undoStep(a, c);
+    }
+
+    /// Redoes the last undone step, false if there was none.
+    bool redo()
+    {
+        TextPos a;
+        TextPos c;
+        return redoStep(a, c);
+    }
+
+    /// Calls `fn` after every edit, before `revision` changes.
+    void subscribe(void delegate(ref const TextEdit) fn)
+    {
+        listeners ~= fn;
+    }
+
+    /// Stops calling `fn`.
+    void unsubscribe(void delegate(ref const TextEdit) fn)
+    {
+        void delegate(ref const TextEdit)[] kept;
+        foreach (void delegate(ref const TextEdit) l; listeners)
+        {
+            if (l !is fn)
+            {
+                kept ~= l;
+            }
+        }
+        listeners = kept;
+    }
+
+    /// Lines, valid until the next edit.
+    package(dentrite) const(string)[] lines()
+    {
+        return ls;
+    }
+
+    /// Replaces `r` with `s` as an undo step of `kind`, merged into the last one while typing or deleting goes on
+    /// where it ended. `anchor` and `caret` are the editing area's selection if `selected`. Returns the end of
+    /// the inserted text.
+    package(dentrite) TextPos edit(TextRange r, string s, EditKind kind, TextPos anchor, TextPos caret,
+        bool selected)
+    {
+        r = TextRange(clamp(r.start), clamp(r.end));
+        s = clean(s);
+        string removed = slice(r);
+        TextEdit e = change(r, s);
+        record(Step(r.start, removed, s, anchor, caret, selected, kind));
+        tell(e);
+        return e.end;
+    }
+
+    /// Ends the undo step being merged into, after the caret moved.
+    package(dentrite) void seal()
+    {
+        sealed = true;
+    }
+
+    /// Undoes one step and gives the selection to show, false if there was none.
+    package(dentrite) bool undoStep(out TextPos anchor, out TextPos caret)
+    {
+        if (undos.length == 0)
+        {
+            return false;
+        }
+        Step st = undos[$ - 1];
+        undos = undos[0 .. $ - 1];
+        redos ~= st;
+        sealed = true;
+        TextEdit e = change(TextRange(st.at, endOf(st.at, st.inserted)), st.removed);
+        anchor = st.selected ? st.anchor : st.at;
+        caret = st.selected ? st.caret : e.end;
+        tell(e);
+        return true;
+    }
+
+    /// Redoes one step and gives the caret after it, false if there was none.
+    package(dentrite) bool redoStep(out TextPos anchor, out TextPos caret)
+    {
+        if (redos.length == 0)
+        {
+            return false;
+        }
+        Step st = redos[$ - 1];
+        redos = redos[0 .. $ - 1];
+        undos ~= st;
+        sealed = true;
+        TextEdit e = change(TextRange(st.at, endOf(st.at, st.removed)), st.inserted);
+        anchor = caret = e.end;
+        tell(e);
+        return true;
+    }
+
+    /// Puts clean `s` in place of `r` without history or listeners.
+    private TextEdit change(TextRange r, string s)
+    {
+        string post = ls[r.end.line][r.end.col .. $];
+        string[] mid = (ls[r.start.line][0 .. r.start.col] ~ s ~ post).split("\n");
+        if (mid.length == 0)
+        {
+            mid = [""];
+        }
+        replaceInPlace(ls, r.start.line, r.end.line + 1, mid);
+        joined = null;
+        size_t l = r.start.line + mid.length - 1;
+        return TextEdit(r, s, TextPos(l, ls[l].length - post.length));
+    }
+
+    /// Adds `st` to the history, or merges it into the last step when it goes on typing or deleting there.
+    private void record(Step st)
+    {
+        redos = null;
+        bool open = sealed == false && st.kind != EditKind.other && undos.length > 0
+            && undos[$ - 1].kind == st.kind;
+        sealed = st.kind == EditKind.other;
+        if (open)
+        {
+            Step* last = &undos[$ - 1];
+            if (st.kind == EditKind.typing && st.removed.length == 0 && st.at == endOf(last.at, last.inserted))
+            {
+                last.inserted ~= st.inserted;
+                return;
+            }
+            if (st.kind == EditKind.deleting && st.inserted.length == 0 && last.inserted.length == 0)
+            {
+                if (endOf(st.at, st.removed) == last.at)
+                {
+                    last.at = st.at;
+                    last.removed = st.removed ~ last.removed;
+                    return;
+                }
+                if (st.at == last.at)
+                {
+                    last.removed ~= st.removed;
+                    return;
+                }
+            }
+        }
+        undos ~= st;
+        if (undos.length > undoDepth)
+        {
+            undos = undos[$ - undoDepth .. $];
+        }
+    }
+
+    /// Tells the listeners of `e`, then bumps the revision.
+    private void tell(TextEdit e)
+    {
+        void delegate(ref const TextEdit)[] fns = listeners;
+        foreach (void delegate(ref const TextEdit) fn; fns)
+        {
+            fn(e);
+        }
+        rev.set(rev.peek + 1);
+    }
+}
+
+
+/// Programmatic edits undo, and listeners get ranges.
+unittest
+{
+    TextDocument d = new TextDocument("one\ntwo");
+    TextEdit seen;
+    d.subscribe((ref const TextEdit e) { seen = e; });
+    d.replace(TextRange(TextPos(1, 0), TextPos(1, 3)), "2\nthree");
+    assert(d.text == "one\n2\nthree" && d.revision == 1);
+    assert(seen.removed.start == TextPos(1, 0) && seen.end == TextPos(2, 5));
+    d.undo();
+    assert(d.text == "one\ntwo" && d.canRedo);
+}
+
+// Lines, cleaning, CRLF kept, order of ranges.
+unittest
+{
+    assert(linesOf("a\r\n\tb\n") == ["a", "    b", ""]);
+    assert(linesOf("") == [""]);
+    assert(clean("ab\tc") == "ab  c");
+    assert(TextPos(1, 0) > TextPos(0, 9) && TextPos(2, 3) < TextPos(2, 4));
+    assert(TextRange(TextPos(2, 0), TextPos(1, 4)).start == TextPos(1, 4));
+    TextDocument d = new TextDocument("a\r\nb");
+    assert(d.crlf && d.text == "a\r\nb" && d.lineCount == 2);
+    d.append("\nc");
+    assert(d.text == "a\r\nb\r\nc" && d.slice(TextRange(TextPos(0, 0), d.end)) == "a\nb\nc");
+    d.load("x\ny");
+    assert(d.crlf == false && d.canUndo == false && d.text == "x\ny");
+}
+
+// Positions after an edit move with the text after it.
+unittest
+{
+    TextEdit e = TextEdit(TextRange(TextPos(1, 2), TextPos(2, 1)), "xy", TextPos(1, 4));
+    assert(e.map(TextPos(1, 2)) == TextPos(1, 2), "kept at the start");
+    assert(e.map(TextPos(1, 5)) == TextPos(1, 4), "inside goes to the end");
+    assert(e.map(TextPos(2, 3)) == TextPos(1, 6), "same line as the end shifts sideways");
+    assert(e.map(TextPos(4, 3)) == TextPos(3, 3), "later lines shift up");
+}
+
+// Typing and deleting merge only where the last step ended and until sealed.
+unittest
+{
+    TextDocument d = new TextDocument("");
+    TextPos p = d.edit(TextRange(TextPos(0, 0), TextPos(0, 0)), "ab", EditKind.typing, TextPos(0, 0),
+        TextPos(0, 0), true);
+    p = d.edit(TextRange(p, p), "c", EditKind.typing, p, p, true);
+    d.seal();
+    d.edit(TextRange(p, p), "d", EditKind.typing, p, p, true);
+    d.edit(TextRange(TextPos(0, 3), TextPos(0, 4)), "", EditKind.deleting, TextPos(0, 4), TextPos(0, 4), true);
+    d.edit(TextRange(TextPos(0, 2), TextPos(0, 3)), "", EditKind.deleting, TextPos(0, 3), TextPos(0, 3), true);
+    assert(d.text == "ab");
+    TextPos a;
+    TextPos c;
+    assert(d.undoStep(a, c) && d.text == "abcd" && c == TextPos(0, 4), "backspaces as one step");
+    d.undo();
+    assert(d.text == "abc", "sealed apart");
+    d.undo();
+    assert(d.text == "" && d.canUndo == false, "typing as one step");
+}

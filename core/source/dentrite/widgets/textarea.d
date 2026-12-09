@@ -1,20 +1,20 @@
-/// Multi-line text editor bound to a string signal: word wrap or sideways scrolling, selection, clipboard,
-/// undo, and an optional line number gutter.
+/// Multi-line text editor over a `TextDocument` or a string signal: word wrap or sideways scrolling, selection,
+/// clipboard, undo, and an optional line number gutter.
 ///
-/// The text is kept as lines. Each line is shaped once and cut into rows, one per line without wrapping, so
-/// carets, selection and painting work on rows. Only the rows in view are painted. Input method text is shaped
+/// Each line is shaped once and cut into rows, one per line without wrapping, so carets, selection and painting
+/// work on rows. Only the rows in view are painted. Input method text is shaped
 /// into the caret's line for display only, so positions after the caret on that line are off while composing.
-/// NOTE: tabs become spaces, and `\r` is dropped.
 module dentrite.widgets.textarea;
 
 import core.time : MonoTime, msecs;
 import dentrite.containers : Fling, ScrollStyle;
 import dentrite.node;
 import dentrite.signals : Signal, effect;
+public import dentrite.textdoc;
 import dentrite.text;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
 import std.algorithm.comparison : clamp, max, min;
-import std.array : join, split;
+import std.array : join, replaceInPlace;
 import std.ascii : isAlphaNum;
 import std.conv : to;
 import std.math : abs, ceil, floor, isInfinity, isNaN, round;
@@ -65,23 +65,6 @@ struct TextAreaStyle
     }
 }
 
-/// Place in the text: line and byte offset in it.
-struct TextPos
-{
-    size_t line; /// line index
-    size_t col;  /// byte offset in the line
-
-    /// Compares by line, then by byte offset.
-    int opCmp(const TextPos o) const
-    {
-        if (line != o.line)
-        {
-            return line < o.line ? -1 : 1;
-        }
-        return col < o.col ? -1 : col > o.col ? 1 : 0;
-    }
-}
-
 /// Position no caret reaches.
 private enum TextPos noPos = TextPos(size_t.max, 0);
 
@@ -105,69 +88,15 @@ private struct LinesKey
     size_t rows;     /// `TextArea.rowsMade` they belong to
 }
 
-/// Kinds of edits, so typing and deleting in a row undo as one step.
-private enum EditKind
-{
-    other,    /// anything else, never merged
-    typing,   /// inserting typed characters
-    deleting, /// backspace or delete
-}
-
-/// Text and selection before an edit.
-private struct Snapshot
-{
-    string[] lines; /// lines, never changed in place
-    TextPos caret;  /// caret position
-    TextPos anchor; /// selection end
-}
-
-/// Most undo steps kept.
-private enum undoDepth = 500;
-
 /// True if `e` is a key that types text, so shortcuts without Ctrl, Alt or Super do not fire while typing.
 private bool typesText(ref const KeyEvent e)
 {
     return e.key >= Key.space && e.key < 0x40000000 && (e.mods & (Mod.ctrl | Mod.alt | Mod.gui)) == 0;
 }
 
-/// `s` without `\r` and with tabs as spaces to the next multiple of 4 columns.
-private string clean(string s)
-{
-    char[] o;
-    size_t col;
-    foreach (char c; s)
-    {
-        if (c == '\r')
-        {
-            continue;
-        }
-        if (c == '\t')
-        {
-            size_t n = 4 - col % 4;
-            foreach (size_t k; 0 .. n)
-            {
-                o ~= ' ';
-            }
-            col += n;
-            continue;
-        }
-        o ~= c;
-        col = c == '\n' ? 0 : col + 1;
-    }
-    return o.idup;
-}
-
-/// Lines of `s`, at least one.
-private string[] linesOf(string s)
-{
-    string[] ls = clean(s).split("\n");
-    return ls.length == 0 ? [""] : ls;
-}
-
 /// Retained multi-line editor. Build it with `textArea`.
 final class TextArea : Node, Composer, DragScroller, HandleTarget
 {
-    Signal!string value;  /// bound text
     string placeholder;   /// placeholder text shown while empty
     string variant;       /// TextAreaStyle variant
     bool wrap;            /// break long lines to fit, else scroll sideways
@@ -178,8 +107,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     TextPos caret;        /// caret position
     TextPos anchor;       /// other end of the selection, equal to `caret` for none
 
-    private string[] lines = [""];  /// content, never changed in place
-    private string joined;          /// content as last written or read
+    private TextDocument doc;       /// edited text, maybe shared
     private ShapedRun[] runs;       /// shaped line, null until shaped
     private Row[] rows;             /// rows of every line
     private size_t[] firstRow;      /// first row of each line
@@ -200,10 +128,6 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private bool sideThumbHeld;     /// dragging the sideways scroll thumb
     private float grabX = 0;        /// pointer x minus sideways thumb left at grab
     private Fling fling;            /// content drag and fling
-    private Snapshot[] undos;       /// steps to undo, latest last
-    private Snapshot[] redos;       /// undone steps, latest last
-    private EditKind lastKind;      /// kind of the last edit
-    private TextPos lastAt;         /// caret after the last edit
     private string composing;       /// input method text shown at the caret, not in the lines yet
     private size_t composeFrom;     /// start of the part being converted, bytes into `composing`
     private size_t composeTo;       /// end of that part, and the caret
@@ -212,10 +136,10 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private LinesKey linesKey;      /// what `lineCache` was made from
     private SelectionHandles handles; /// touch selection handles, made on first use
 
-    /// Creates an editor over `value`. The binding effect belongs to the current owner.
-    this(Signal!string value, string placeholder, string variant)
+    /// Creates an editor over `doc`, which it follows while in a tree.
+    this(TextDocument doc, string placeholder, string variant)
     {
-        this.value = value;
+        this.doc = doc;
         this.placeholder = placeholder;
         this.variant = variant;
         interactive = true;
@@ -223,26 +147,47 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         textInput = true;
         longPress = true;
         cursor = CursorShape.text;
-        effect(() {
-            string v = value.get;
-            if (v != joined)
-            {
-                joined = v;
-                lines = linesOf(v);
-                caret = clampPos(caret);
-                anchor = clampPos(anchor);
-                undos = null;
-                redos = null;
-                lastKind = EditKind.other;
-                linesChanged();
-            }
-        });
+        runs = new ShapedRun[doc.lineCount];
     }
 
-    /// Content as lines.
-    const(string)[] text()
+    /// Edited text.
+    TextDocument document()
     {
-        return lines;
+        return doc;
+    }
+
+    /// Lines of the document.
+    private const(string)[] lines()
+    {
+        return doc.lines;
+    }
+
+    /// Follows the document, which may have changed while away.
+    override void onAttach()
+    {
+        doc.subscribe(&edited);
+        caret = clampPos(caret);
+        anchor = clampPos(anchor);
+        linesChanged();
+    }
+
+    /// Stops following the document and drops the handles.
+    override void onDetach()
+    {
+        doc.unsubscribe(&edited);
+        hideHandles();
+    }
+
+    /// Moves the selection and drops the shaped lines an edit of the document touched.
+    private void edited(ref const TextEdit e)
+    {
+        size_t n = e.end.line - e.removed.start.line + 1;
+        replaceInPlace(runs, e.removed.start.line, e.removed.end.line + 1, new ShapedRun[n]);
+        caret = e.map(caret);
+        anchor = e.map(anchor);
+        rowsStale = true;
+        markNeedsLayout();
+        markNeedsPaint();
     }
 
     /// Enables or disables. Disabling drops focus.
@@ -327,66 +272,48 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     /// True if there is something to undo.
     bool canUndo()
     {
-        return undos.length > 0;
+        return doc.canUndo;
     }
 
-    /// Goes back one step.
+    /// Goes back one step of the document, with the selection from before it.
     void undo()
     {
-        if (undos.length > 0 && readOnly == false)
+        TextPos a;
+        TextPos c;
+        if (readOnly == false && doc.undoStep(a, c))
         {
-            redos ~= Snapshot(lines, caret, anchor);
-            restore(undos[$ - 1]);
-            undos = undos[0 .. $ - 1];
+            select(a, c);
         }
     }
 
-    /// Redoes the last undone step.
+    /// Redoes the last undone step of the document.
     void redo()
     {
-        if (redos.length > 0 && readOnly == false)
+        TextPos a;
+        TextPos c;
+        if (readOnly == false && doc.redoStep(a, c))
         {
-            undos ~= Snapshot(lines, caret, anchor);
-            restore(redos[$ - 1]);
-            redos = redos[0 .. $ - 1];
+            select(a, c);
         }
-    }
-
-    /// Puts back `s` and writes the signal.
-    private void restore(Snapshot s)
-    {
-        lines = s.lines;
-        caret = s.caret;
-        anchor = s.anchor;
-        lastKind = EditKind.other;
-        written();
     }
 
     /// `p` moved inside the text.
     private TextPos clampPos(TextPos p)
     {
-        size_t l = min(p.line, lines.length - 1);
-        return TextPos(l, min(p.col, lines[l].length));
+        return doc.clamp(p);
     }
 
     /// Text from `a` to `b`, lines joined with `\n`.
     private string textBetween(TextPos a, TextPos b)
     {
-        if (a.line == b.line)
-        {
-            return lines[a.line][a.col .. b.col];
-        }
-        string[] parts = [lines[a.line][a.col .. $]];
-        parts ~= lines[a.line + 1 .. b.line];
-        parts ~= lines[b.line][0 .. b.col];
-        return parts.join("\n");
+        return doc.slice(TextRange(a, b));
     }
 
     /// Multi-line field with its text and hint. Name it with `accessName` or a label.
     override void describe(ref AccessInfo a)
     {
         a.role = Role.multilineTextInput;
-        a.value = joined;
+        a.value = doc.crlf ? lines.join("\n") : doc.text;
         a.caret = offsetOf(caret);
         a.anchor = offsetOf(anchor);
         a.placeholder = placeholder;
@@ -476,7 +403,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             return false;
         }
-        value.set(r.text);
+        replaceRange(TextPos(0, 0), doc.end, r.text, EditKind.other);
         return true;
     }
 
@@ -489,36 +416,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         markNeedsPaint();
     }
 
-    /// Writes the joined lines to the signal after an edit.
-    private void written()
-    {
-        linesChanged();
-        joined = lines.join("\n");
-        value.set(joined);
-        goalX = float.nan;
-        reveal = true;
-        touch();
-    }
-
-    /// Keeps the text before an edit of `kind` for undo, merged into the previous step while typing or deleting
-    /// goes on where the last edit left the caret.
-    private void remember(EditKind kind)
-    {
-        bool merge = kind != EditKind.other && kind == lastKind && caret == anchor && caret == lastAt
-            && undos.length > 0;
-        if (merge == false)
-        {
-            undos ~= Snapshot(lines, caret, anchor);
-            if (undos.length > undoDepth)
-            {
-                undos = undos[$ - undoDepth .. $];
-            }
-        }
-        redos = null;
-        lastKind = kind;
-    }
-
-    /// Replaces the text from `a` to `b` with `s`, puts the caret after it, and writes the signal.
+    /// Replaces the text from `a` to `b` with `s` in the document and puts the caret after it.
     private void replaceRange(TextPos a, TextPos b, string s, EditKind kind)
     {
         if (readOnly || enabled == false)
@@ -529,18 +427,11 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             return;
         }
-        remember(kind);
-        string post = lines[b.line][b.col .. $];
-        string[] mid = (lines[a.line][0 .. a.col] ~ s ~ post).split("\n");
-        if (mid.length == 0)
-        {
-            mid = [""];
-        }
-        lines = lines[0 .. a.line] ~ mid ~ lines[b.line + 1 .. $];
-        size_t l = a.line + mid.length - 1;
-        caret = anchor = TextPos(l, lines[l].length - post.length);
-        lastAt = caret;
-        written();
+        TextPos end = doc.edit(TextRange(a, b), s, kind, anchor, caret, true);
+        caret = anchor = end;
+        goalX = float.nan;
+        reveal = true;
+        touch();
     }
 
     /// Replaces the selection with `s`.
@@ -984,12 +875,6 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
     }
 
-    /// Drops the handles with the editor.
-    override void onDetach()
-    {
-        hideHandles();
-    }
-
     /// Selection highlight from `a` to `b` on row `k`, at `at` with the row's left edge. A row whose line break
     /// is selected gets a little extra width.
     private void paintSelection(ref PaintContext ctx, size_t k, TextPos a, TextPos b, Rect at, float lh,
@@ -1423,7 +1308,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             goalX = float.nan;
         }
-        lastKind = EditKind.other;
+        doc.seal();
         reveal = true;
     }
 
@@ -1652,14 +1537,15 @@ private size_t wordEnd(string l, size_t i)
     return i;
 }
 
-/// Retained multi-line editor: `textArea(notes, wrap: true)`, or `textArea(source, variant: "code",
-/// lineNumbers: true, tabSpaces: 4)` for code. Without a bounded height it grows with its text. `readOnly`
-/// keeps selection and copying. `enabled` greys it out and stops input when false.
-TextArea textArea(Signal!string value, string placeholder = null, bool wrap = false, bool readOnly = false,
+/// Retained multi-line editor over `doc`, which other text areas may share: one undo history, each area with its
+/// own selection. `textArea(doc, variant: "code", lineNumbers: true, tabSpaces: 4)` for code. Without a bounded
+/// height it grows with its text. `readOnly` keeps selection and copying. `enabled` greys it out and stops input
+/// when false.
+TextArea textArea(TextDocument doc, string placeholder = null, bool wrap = false, bool readOnly = false,
     int tabSpaces = 0, bool lineNumbers = false, string variant = null, bool delegate() enabled = null,
     string tooltip = null, string accessName = null)
 {
-    TextArea a = new TextArea(value, placeholder, variant);
+    TextArea a = new TextArea(doc, placeholder, variant);
     a.wrap = wrap;
     a.readOnly = readOnly;
     a.tabSpaces = tabSpaces;
@@ -1673,13 +1559,33 @@ TextArea textArea(Signal!string value, string placeholder = null, bool wrap = fa
     return a;
 }
 
-// Lines and positions: tabs become spaces, `\r` goes, and positions order by line then byte.
-unittest
+/// Retained multi-line editor over a document of its own, kept equal to `value`: `textArea(notes, wrap: true)`.
+/// Every edit joins the whole text into `value`, and writing `value` clears the history. The binding effect
+/// belongs to the current owner.
+TextArea textArea(Signal!string value, string placeholder = null, bool wrap = false, bool readOnly = false,
+    int tabSpaces = 0, bool lineNumbers = false, string variant = null, bool delegate() enabled = null,
+    string tooltip = null, string accessName = null)
 {
-    assert(linesOf("a\r\n\tb\n") == ["a", "    b", ""]);
-    assert(linesOf("") == [""]);
-    assert(clean("ab\tc") == "ab  c");
-    assert(TextPos(1, 0) > TextPos(0, 9) && TextPos(2, 3) < TextPos(2, 4));
+    TextDocument doc = new TextDocument(value.peek);
+    bool loading;
+    doc.subscribe((ref const TextEdit e) {
+        if (loading == false)
+        {
+            value.set(doc.text);
+        }
+    });
+    effect(() {
+        string v = value.get;
+        string t = doc.text;
+        if (v !is t && v != t)
+        {
+            loading = true;
+            doc.load(v);
+            loading = false;
+        }
+    });
+    return textArea(doc, placeholder, wrap, readOnly, tabSpaces, lineNumbers, variant, enabled, tooltip,
+        accessName);
 }
 
 // Typing across lines, auto indent, the goal column, word and line deletion, undo merging, the clipboard,
@@ -1749,7 +1655,7 @@ unittest
     assert(v.peek == "if (x)\n    go();\n  " && a.canUndo, "both steps redone");
 
     v.set("one\ntwo");
-    assert(a.text == ["one", "two"] && a.canUndo == false, "outside writes replace the text and the history");
+    assert(a.document.text == "one\ntwo" && a.canUndo == false, "outside writes replace the text and the history");
     h.frame();
     assert(a.size.h == s.minLines * lh + s.padY * 2);
     v.set("1\n2\n3\n4\n5");
@@ -1764,6 +1670,40 @@ unittest
     a.readOnly = false;
     a.setEnabled(false);
     assert(h.focused is null && a.onText("x") == false && v.peek == "1\n2\n3\n4\n5");
+}
+
+// Two areas on one document: an edit in one moves the other's caret, programmatic edits undo, and undo is shared.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextDocument d = new TextDocument("one\ntwo");
+    TextArea a = textArea(d);
+    TextArea b = textArea(d);
+    h.setRoot(column()(a, b));
+    h.frame();
+    b.select(TextPos(1, 3), TextPos(1, 1));
+    h.setFocus(a);
+    h.injectText("x\n");
+    assert(d.text == "x\none\ntwo" && b.anchor == TextPos(2, 3) && b.caret == TextPos(2, 1), "b follows its line");
+    h.frame();
+    assert(b.rows.length == 3 && b.selectedText == "wo");
+    d.replace(TextRange(TextPos(0, 0), TextPos(0, 1)), "y");
+    assert(d.text == "y\none\ntwo" && a.canUndo && d.revision == 2);
+    b.undo();
+    assert(d.text == "x\none\ntwo", "the replace undone");
+    b.undo();
+    assert(d.text == "one\ntwo" && a.caret == TextPos(0, 0), "a's typing undone from b");
+    assert(b.caret == TextPos(0, 0), "b shows the selection from before the edit");
+    b.redo();
+    assert(d.text == "x\none\ntwo" && b.caret == TextPos(1, 0));
 }
 
 // Wrapped rows: carets at a wrap, up and down by rows, clicks and drags, and scrolling to the caret.
