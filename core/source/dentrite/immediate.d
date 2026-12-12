@@ -161,6 +161,7 @@ final class Ui
     Point mouse = Point(-1e9, -1e9); /// pointer, window coordinates
     bool pressed;     /// primary button went down since the last pass
     bool released;    /// primary button went up since the last pass
+    bool leaving;     /// pointer left with a release pending, `mouse` moves off once a pass spent it
     bool down;        /// primary button held
     ubyte clicks;     /// click count of the last press
     ubyte mods;       /// `Mod` flags held at the last press
@@ -304,6 +305,11 @@ final class Ui
         pressFocused = false;
         unused ~= keys;
         pressed = false;
+        if (leaving)
+        {
+            mouse = Point(-1e9, -1e9);
+            leaving = false;
+        }
         released = false;
         wheelY = 0;
         keys = null;

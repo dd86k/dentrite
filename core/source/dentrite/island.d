@@ -170,6 +170,7 @@ final class Island : Node, Updatable, FocusScope, Composer, AccessContent, Acces
     override bool onPointer(ref const PointerEvent e)
     {
         ui.mouse = e.pos;
+        ui.leaving = false;
         final switch (e.kind)
         {
         case PointerKind.down:
@@ -193,7 +194,14 @@ final class Island : Node, Updatable, FocusScope, Composer, AccessContent, Acces
             ui.mouse = Point(-1e9, -1e9);
             break;
         case PointerKind.leave:
-            ui.mouse = Point(-1e9, -1e9);
+            if (ui.released)
+            {
+                ui.leaving = true;
+            }
+            else
+            {
+                ui.mouse = Point(-1e9, -1e9);
+            }
             break;
         case PointerKind.move:
         case PointerKind.enter:

@@ -1022,7 +1022,7 @@ class Host : Services
         if (pointerIn && captureNode is null && holding == false)
         {
             setHover(interactiveAt(mouse));
-            if (sliding == false)
+            if (sliding == false && source != PointerSource.touch)
             {
                 tooltips.pointer(reachableAt(mouse), mouse);
             }
@@ -1564,7 +1564,7 @@ class Host : Services
             return;
         }
         setHover(interactiveAt(mouse));
-        if (sliding == false)
+        if (sliding == false && source != PointerSource.touch)
         {
             tooltips.pointer(reachableAt(mouse), mouse);
         }
@@ -1808,7 +1808,7 @@ class Host : Services
             {
                 tree.root.pressOutside(tree.root.hitTest(e.pos, Point(0, 0)));
             }
-            pointerMoved();
+            settle(e);
             return;
         }
         Node c = captureNode;
@@ -1826,7 +1826,20 @@ class Host : Services
             moveHoverInside(hoverNode, null);
             hoverNode = null;
         }
-        pointerMoved();
+        settle(e);
+    }
+
+    /// Recomputes hover after release `e`, or drops it when a finger lifted, as nothing hovers a touch screen.
+    private void settle(ref const PointerEvent e)
+    {
+        if (e.source != PointerSource.touch)
+        {
+            pointerMoved();
+            return;
+        }
+        pointerIn = false;
+        setHover(null);
+        tooltips.pointer(null, mouse);
     }
 
     /// Wheel event to the deepest node under it, then its parents until one handles it. A diagonal touchpad
@@ -3134,4 +3147,58 @@ unittest
     assert(p.windows[0].presented == 1, "shown, it draws with the main window");
     h2.frame();
     assert(p.windows[0].presented == 2 && h2.text is h.text, "same scale, same text system");
+}
+
+// A lifted finger drops hover, so tapped buttons, retained or in an island, click and keep no hover or tooltip.
+// A mouse keeps both.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.containers : row;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.immediate : Ui;
+    import dentrite.island : Island, island;
+    import dentrite.widgets.button : Button, button;
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    Host h = new Host(new HeadlessPlatform(300, 100, 1), new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.setTheme(new Theme("[tooltip]\ndelay = 0\n", "test"));
+    int clicks;
+    int islandClicks;
+    Button b = button("Tap", () { ++clicks; }, tooltip: "Tip");
+    Island isl = island((Ui ui) {
+        if (button(ui, "Isle"))
+        {
+            ++islandClicks;
+        }
+    }, 100, 40);
+    h.setRoot(row()(b, isl));
+    h.frame();
+
+    void tap(Point p, PointerSource from)
+    {
+        h.inject(PointerKind.move, p, 1, 1, 0, from);
+        h.inject(PointerKind.down, p, 1, 1, 0, from);
+        h.inject(PointerKind.up, p, 1, 1, 0, from);
+        h.frame();
+        h.frame();
+    }
+
+    Point onButton = Point(b.bounds.x + 4, b.bounds.y + 4);
+    Point onIsland = Point(isl.bounds.x + 4, isl.bounds.y + 4);
+    tap(onButton, PointerSource.touch);
+    assert(clicks == 1 && b.hovered == false && h.tooltips.shown == false);
+    tap(onIsland, PointerSource.touch);
+    assert(islandClicks == 1 && isl.hovered == false && isl.ui.mouse.x < -1e8, "the island clicked, then lost it");
+    h.inject(PointerKind.move, onButton);
+    h.frame();
+    h.frame();
+    assert(h.tooltips.shown, "a mouse shows tooltips");
+    tap(onButton, PointerSource.mouse);
+    assert(clicks == 2 && b.hovered, "and keeps hover");
 }
