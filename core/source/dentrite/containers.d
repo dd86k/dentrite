@@ -1007,6 +1007,7 @@ struct ScrollStyle
     float dragStart = 8;  /// distance a press moves before a drag scrolls, see `DragScroller`
     float pressDelay = 120; /// milliseconds a press in a view scrolled by dragging waits before reaching the control
     float longPress = 500;  /// milliseconds a touch or pen press held still waits before opening a context menu
+    float touchReach = 8;   /// distance a touch press reaches to a control it missed, 0 for none
     float flingDecay = 325; /// milliseconds for a fling to slow to a third of its speed
     float flingMin = 50;  /// slowest fling, in logical pixels per second
 }

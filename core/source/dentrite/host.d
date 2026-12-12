@@ -46,10 +46,10 @@ import dentrite.widgets.textarea : TextAreaStyle;
 import dentrite.widgets.textbox : TextBoxStyle;
 import dentrite.widgets.tooltip : TooltipStyle, Tooltips;
 import dentrite.widgets.tree : TreeStyle;
-import std.algorithm.comparison : max, min;
+import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.mutation : remove;
 import std.algorithm.searching : all, any, canFind;
-import std.math : abs, ceil, round;
+import std.math : PI, abs, ceil, cos, round, sin;
 import std.meta : AliasSeq;
 import std.utf : stride;
 
@@ -582,6 +582,7 @@ class Host : Services
     private Node focusNode;         /// keyboard focus
     private bool revealFocus;       /// scroll the focused node into view after the next layout
     private Point mouse;            /// pointer, logical
+    private Point reach;            /// shift of the touch press under way, toward a control it missed
     private bool pointerIn;         /// pointer is over the window
     private MonoTime frameTime;     /// start of the current frame
     private bool hidden;            /// window hidden or minimized, `run` draws no frames
@@ -1337,6 +1338,7 @@ class Host : Services
             break;
         case EventKind.focusLost:
             tooltips.hush();
+            reach = Point(0, 0);
             holding = false;
             longArmed = false;
             mayTake = false;
@@ -1460,6 +1462,50 @@ class Host : Services
     {
         Node hit = tree.root.hitTest(p, Point(0, 0));
         return tree.root.blocks(hit) ? null : hit;
+    }
+
+    /// Point a touch press at `p` goes to: the nearest spot within `ScrollStyle.touchReach` of a control inside what
+    /// `p` hits, or `p` when there is none.
+    private Point reachFrom(Point p)
+    {
+        float r = tree.style!ScrollStyle().touchReach;
+        Node hit = interactiveAt(p);
+        Point best = p;
+        float near = float.infinity;
+        foreach (int ring; 1 .. 3)
+        {
+            foreach (int i; 0 .. 8)
+            {
+                Point s = Point(p.x + cos(i * PI / 4) * r * ring / 2, p.y + sin(i * PI / 4) * r * ring / 2);
+                Node n = r > 0 ? interactiveAt(s) : null;
+                if (n is null || n is hit || within(n, hit) == false)
+                {
+                    continue;
+                }
+                Rect b = n.bounds;
+                Point c = Point(clamp(p.x, b.x, max(b.x, b.x + b.w - 1)), clamp(p.y, b.y, max(b.y, b.y + b.h - 1)));
+                float d = abs(c.x - p.x) + abs(c.y - p.y);
+                if (d < near)
+                {
+                    near = d;
+                    best = interactiveAt(c) is n ? c : s;
+                }
+            }
+        }
+        return best;
+    }
+
+    /// True if `n` is `a` or inside it, always when `a` is null.
+    private static bool within(Node n, Node a)
+    {
+        for (; n !is null; n = n.parent)
+        {
+            if (n is a)
+            {
+                return true;
+            }
+        }
+        return a is null;
     }
 
     /// Deepest interactive node under `p` that a popup does not block, or null.
@@ -2144,6 +2190,11 @@ class Host : Services
     private void pointer(PointerKind kind, Point p, ubyte clicks, ubyte button, ubyte mods, PointerSource from,
         MonoTime time)
     {
+        if (kind == PointerKind.down)
+        {
+            reach = from == PointerSource.touch && button == 1 ? reachFrom(p) - p : Point(0, 0);
+        }
+        p = p + reach;
         mouse = p;
         source = from;
         pointerTime = time == MonoTime.init ? MonoTime.currTime : time;
@@ -2166,6 +2217,7 @@ class Host : Services
         case PointerKind.up:
             PointerEvent up = PointerEvent(PointerKind.up, p, button, clicks, mods, from, pointerTime);
             release(up);
+            reach = Point(0, 0);
             break;
         case PointerKind.cancel:
             break;
@@ -3201,4 +3253,51 @@ unittest
     assert(h.tooltips.shown, "a mouse shows tooltips");
     tap(onButton, PointerSource.mouse);
     assert(clicks == 2 && b.hovered, "and keeps hover");
+}
+
+// A touch press just past a button's edge reaches it, also inside a scroll view, and a whole press follows the
+// shift. Halfway between two buttons and with the mouse it does not.
+unittest
+{
+    import core.time : msecs;
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.containers : CrossAlign, column, row, scroll, sized;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.widgets.button : Button, button;
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    Host h = new Host(new HeadlessPlatform(300, 200, 1), new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    int[3] clicks;
+    Button a = button("A", () { ++clicks[0]; });
+    Button b = button("B", () { ++clicks[1]; });
+    Button c = button("C", () { ++clicks[2]; });
+    Node list = column(cross: CrossAlign.start)(c, new Fixed(Size(10, 400)));
+    h.setRoot(column(cross: CrossAlign.start)(row(gap: 20)(a, b), sized(w: 200, h: 100)(scroll()(list))));
+    h.frame();
+    MonoTime t = MonoTime.currTime - 1000.msecs;
+    int ms;
+
+    void tap(Point p, PointerSource from)
+    {
+        ms += 300;
+        h.inject(PointerKind.down, p, 1, 1, 0, from, t + ms.msecs);
+        h.inject(PointerKind.move, Point(p.x, p.y + 1), 1, 1, 0, from, t + (ms + 10).msecs);
+        h.inject(PointerKind.up, Point(p.x, p.y + 1), 1, 1, 0, from, t + (ms + 20).msecs);
+        h.frame();
+    }
+
+    float midY = a.bounds.y + a.bounds.h / 2;
+    tap(Point(a.bounds.x + a.bounds.w + 5, midY), PointerSource.touch);
+    assert(clicks == [1, 0, 0], "reached the nearer button, the move kept it held");
+    tap(Point(a.bounds.x + a.bounds.w + 10, midY), PointerSource.touch);
+    assert(clicks == [1, 0, 0], "both too far");
+    tap(Point(a.bounds.x + a.bounds.w + 5, midY), PointerSource.mouse);
+    assert(clicks == [1, 0, 0], "the mouse does not reach");
+    tap(Point(c.bounds.x + 4, c.bounds.y + c.bounds.h + 5), PointerSource.touch);
+    assert(clicks == [1, 0, 1], "inside the scroll view");
 }

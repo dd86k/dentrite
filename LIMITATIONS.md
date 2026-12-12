@@ -108,6 +108,8 @@ Known gaps, by area.
 
 - One pointer, from the mouse events SDL makes of touches and pens. No pinch
   zoom or other multi-touch gestures.
+- A touch press reaches a control it missed by `ScrollStyle.touchReach`, but
+  not the controls of an island, which hits as one node.
 - Touch selection handles are for retained text boxes and text areas, not
   island text boxes. They follow the text one frame late, and dragging one to
   the edge of a text area does not scroll it. There is no cut, copy or paste
@@ -132,7 +134,8 @@ Known gaps, by area.
   line, fine for thousands of lines, not huge files. The caret and selection
   are plain fields, effects cannot follow them yet.
 - Sliders: horizontal only, no tick marks.
-- Split panes: two panes each, nest them for more. Touch grabs the divider in the same 8 px band as the mouse.
+- Split panes: two panes each, nest them for more. Touch reaches the divider
+  from `ScrollStyle.touchReach` past its grab band.
 - Tab bars: no tab dragging, within a bar or between bars. Shortened titles
   are cut at a code point, which can split a character built from several.
 - Spin boxes: plain decimals only, no units, separators or hex.
