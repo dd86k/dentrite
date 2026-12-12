@@ -48,7 +48,7 @@ The slider and the spin box share `s.width`, so either one moves the other.
 | `link(text, url)`, `link(text, onActivate:)` | `link` | Links |
 | `checkbox(signal, caption)` | `checkbox` | Check boxes |
 | `radio(signal, option, caption)`, `radioGroup(signal)` | `radio` | Radio buttons |
-| `textBox(signal, password:)` | `textbox` | Text boxes |
+| `textBox(signal, password:, maxLength:)` | `textbox` | Text boxes |
 | `textArea(signal, wrap:)`, `textArea(document)` | `textarea` | Text areas |
 | `spinBox(signal, min, max, step)` | `spinbox` | Spin boxes |
 | `slider(signal, min, max, step)` | `slider` | Sliders |
@@ -91,6 +91,11 @@ Node runButton(Signal!bool running)
 Some options are fixed when built. A text box's `password:`, for instance,
 has no setter, while a text area has `setWrap`, `setReadOnly` and
 `setLineNumbers`.
+
+`maxLength:` caps the characters, counted as code points, that typing and
+pasting bring into a text box. Text set through the signal may be longer.
+A counter reads the signal, as any view does:
+`progressBar(() => bio.get.count / 280.0)`, with `std.utf.count`.
 
 A text area over a string signal joins its whole text into it on every
 edit. For files, pass a `TextDocument` instead. Text areas showing the same

@@ -14,7 +14,8 @@ import std.array : replicate;
 import std.ascii : isAlphaNum;
 import std.range.primitives : walkLength;
 import std.math : isInfinity, round;
-import std.utf : stride, strideBack;
+import std.uni : graphemeStride;
+import std.utf : count, stride, strideBack;
 
 /// Look of a text box.
 struct TextBoxStyle
@@ -60,6 +61,7 @@ struct LineEdit
     MonoTime blinkStart;  /// when the caret blink last restarted, shown from then
     bool dragging;        /// selecting with the pointer
     bool password;        /// shows a dot per character, keeps the text off the clipboard and hides compositions
+    size_t maxLength;     /// code points editing may bring the text up to, 0 for no limit
 
     /// Takes `v` from outside, keeping the caret and selection inside it.
     void setText(string v)
@@ -213,11 +215,20 @@ struct LineEdit
         }
     }
 
-    /// Replaces the selection with `s`.
+    /// Replace the selection with `s`, cut at a grapheme to fit `maxLength`. Nothing when none of `s` fits.
     void replace(string s)
     {
         size_t a = min(caret, anchor);
         size_t b = max(caret, anchor);
+        if (maxLength > 0 && s.length > 0)
+        {
+            size_t kept = count(text[0 .. a]) + count(text[b .. $]);
+            s = fitted(s, maxLength > kept ? maxLength - kept : 0);
+            if (s.length == 0)
+            {
+                return;
+            }
+        }
         text = text[0 .. a] ~ s ~ text[b .. $];
         caret = anchor = a + s.length;
     }
@@ -499,6 +510,12 @@ class TextBox : Node, Composer, HandleTarget
         return line.anchor;
     }
 
+    /// Code points typing and pasting may bring the text up to, 0 for no limit.
+    ref size_t maxLength() return
+    {
+        return line.maxLength;
+    }
+
     /// Enables or disables. Disabling drops focus.
     void setEnabled(bool on)
     {
@@ -546,8 +563,11 @@ class TextBox : Node, Composer, HandleTarget
         {
             return false;
         }
-        line.setText(r.text);
-        value.set(r.text);
+        line.composing = null;
+        line.anchor = 0;
+        line.caret = line.text.length;
+        line.replace(singleLine(r.text));
+        value.set(line.text);
         markNeedsPaint();
         return true;
     }
@@ -784,14 +804,35 @@ private string singleLine(string s)
     return o.idup;
 }
 
+/// Longest start of `s` holding at most `room` code points and ending on a grapheme boundary.
+private string fitted(string s, size_t room)
+{
+    size_t end;
+    while (end < s.length)
+    {
+        size_t g = graphemeStride(s, end);
+        size_t n = count(s[end .. end + g]);
+        if (n > room)
+        {
+            break;
+        }
+        room -= n;
+        end += g;
+    }
+    return s[0 .. end];
+}
+
 /// Retained text box: `textBox(query, placeholder: "Filter")`. `enabled` greys it out and stops input when false.
 /// `password` draws a dot per character, keeps the text off the clipboard and asks for input methods off. `kind`
-/// picks the on-screen keyboard of other fields, such as `TextKind.email`.
+/// picks the on-screen keyboard of other fields, such as `TextKind.email`. `maxLength` caps the code points typing
+/// and pasting bring in, 0 for no limit.
 TextBox textBox(Signal!string value, string placeholder = null, bool delegate() enabled = null,
-    string tooltip = null, string accessName = null, bool password = false, TextKind kind = TextKind.plain)
+    string tooltip = null, string accessName = null, bool password = false, TextKind kind = TextKind.plain,
+    size_t maxLength = 0)
 {
     TextBox b = new TextBox(value, placeholder);
     b.line.password = password;
+    b.line.maxLength = maxLength;
     b.textKind = password ? TextKind.password : kind;
     b.setTooltip(tooltip);
     b.accessName = accessName;
@@ -861,15 +902,17 @@ final class TextBoxBox : Node
 /// word and everything. With focus it takes typed text, editing keys, the clipboard and input method text, and
 /// leaves other keys, such as Enter, to the pass. True on the passes it changes `value`. `password` draws a dot per
 /// character, keeps the text off the clipboard and asks for input methods off, `kind` picks the on-screen
-/// keyboard of other fields.
+/// keyboard of other fields, `maxLength` caps the code points typing and pasting bring in.
 bool textBox(Ui ui, ref string value, string placeholder = null, bool enabled = true, string accessName = null,
-    bool password = false, TextKind kind = TextKind.plain, string file = __FILE__, size_t line = __LINE__)
+    bool password = false, TextKind kind = TextKind.plain, size_t maxLength = 0, string file = __FILE__,
+    size_t line = __LINE__)
 {
     Id i = ui.id(file, line);
     Press p = ui.clickable(i, enabled);
     TextBoxStyle s = ui.style!TextBoxStyle();
     LineEdit* ed = ui.memoryFor(i, LineEdit.init);
     ed.password = password;
+    ed.maxLength = maxLength;
     if (ed.text != value)
     {
         ed.setText(value);
@@ -999,6 +1042,40 @@ unittest
     assert(q.peek == "hé!", "cutting does nothing");
     b.compose("か", 0, 3);
     assert(b.line.composing.length == 0);
+}
+
+// `maxLength` counts code points, cuts typing and pasting at a grapheme, leaves the app's own text alone and
+// holds for screen readers too.
+unittest
+{
+    import dentrite.signals : signal;
+
+    Signal!string q = signal("");
+    TextBox b = textBox(q, maxLength: 4);
+    b.onText("añ");
+    b.onText("cdef");
+    assert(q.peek == "añcd" && b.caret == 5, "ñ is one code point of two bytes");
+    b.onText("x");
+    assert(q.peek == "añcd" && b.caret == 5, "full");
+    KeyEvent bs = KeyEvent(Key.backspace, 0);
+    b.onKey(bs);
+    b.onText("e\u0301");
+    assert(q.peek == "añc", "an accent and its letter go in together or not at all");
+    b.anchor = 0;
+    b.caret = 3;
+    b.onText("e\u0301z");
+    assert(q.peek == "e\u0301zc", "the selection frees its room");
+    q.set("longer than four");
+    assert(b.text == "longer than four");
+    b.onText("x");
+    assert(q.peek == "longer than four", "over the limit, typing adds nothing");
+    AccessRequest r = AccessRequest(0, AccessAction.setValue, "a\nbcdef");
+    assert(b.accessAction(r) && q.peek == "a bc");
+
+    LineEdit e;
+    e.maxLength = 3;
+    e.type("👍🏽👍🏽");
+    assert(e.text == "👍🏽", "an emoji with its skin tone is two code points");
 }
 
 // Focus on a field, retained or in an island, asks the platform for text input of its kind: hidden for a password,
@@ -1132,7 +1209,7 @@ unittest
         {
             ++entered;
         }
-        ui.textBox(other);
+        ui.textBox(other, maxLength: 2);
     });
     h.setRoot(column()(expanded(isl)));
     h.frame();
@@ -1186,6 +1263,9 @@ unittest
     h.injectText("x");
     h.frame();
     assert(other == "x" && name == "fortsfortê");
+    h.injectText("yz");
+    h.frame();
+    assert(other == "xy", "the second box takes two code points");
 }
 
 // Keys and text in one frame reach an island text box in the order they came, more of them than a frame's

@@ -298,7 +298,9 @@ Node textBoxesPage()
     Signal!string shared_ = signal("Edit me in either box");
     Signal!bool editable = signal(false);
     Signal!string secret = signal("");
+    Signal!string bio = signal("");
     TextBox nameBox = textBox(name, placeholder: "Your name");
+    TextBox bioBox = textBox(bio, placeholder: "Short bio", maxLength: 40);
     return column(gap: 22)(
         section("Placeholder and binding", column(gap: 8)(
             row(gap: 8)(label("Name", for_: nameBox), narrow(272, nameBox)),
@@ -308,7 +310,7 @@ Node textBoxesPage()
         section("Two boxes, one signal", column(gap: 8)(
             narrow(320, textBox(shared_)),
             narrow(320, textBox(shared_, tooltip: "Same signal as the box above")),
-            label(() => format("%d characters", shared_.get.length), "muted"),
+            label(() => format("%d characters", shared_.get.count), "muted"),
         )),
         section("Disabled", column(gap: 8, cross: CrossAlign.start)(
             checkbox(editable, "Editable"),
@@ -317,6 +319,11 @@ Node textBoxesPage()
         section("Password", column(gap: 8)(
             narrow(320, textBox(secret, placeholder: "Password", password: true)),
             label(() => format("%d characters, kept off the clipboard", secret.get.count), "muted"),
+        )),
+        section("Length limit", column(gap: 8)(
+            narrow(320, bioBox),
+            row(gap: 8)(sized(w: 232)(progressBar(() => bio.get.count / cast(double) bioBox.maxLength)),
+                label(() => format("%d of %d characters", bio.get.count, bioBox.maxLength), "muted")),
         )),
         section("Keys", label("Arrows, Home and End move, Shift selects, Ctrl moves by word, Ctrl+A selects all, "
             ~ "Ctrl+C, X and V use the clipboard, Ctrl+Backspace deletes a word. A dead key's accent or other "
