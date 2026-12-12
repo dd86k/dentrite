@@ -41,6 +41,25 @@ struct TextRange
     }
 }
 
+/// Selection of a text area: the caret and the other end, equal for none.
+struct TextSelection
+{
+    TextPos anchor; /// end that stays while extending
+    TextPos caret;  /// end that moves
+
+    /// Selected range, in order.
+    TextRange range() const
+    {
+        return TextRange(anchor, caret);
+    }
+
+    /// True if nothing is selected.
+    bool empty() const
+    {
+        return anchor == caret;
+    }
+}
+
 /// One change, as listeners of `TextDocument.subscribe` get it.
 struct TextEdit
 {

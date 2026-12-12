@@ -9,7 +9,7 @@ module dentrite.widgets.textarea;
 import core.time : MonoTime, msecs;
 import dentrite.containers : Fling, ScrollStyle;
 import dentrite.node;
-import dentrite.signals : Signal, effect;
+import dentrite.signals : Signal, effect, signal;
 public import dentrite.textdoc;
 import dentrite.text;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
@@ -104,10 +104,11 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     int tabSpaces;        /// spaces Tab inserts, 0 to leave Tab for moving focus
     bool lineNumbers;     /// gutter with line numbers
     bool enabled = true;  /// takes focus and input
-    TextPos caret;        /// caret position
-    TextPos anchor;       /// other end of the selection, equal to `caret` for none
 
     private TextDocument doc;       /// edited text, maybe shared
+    private TextPos caretAt;        /// caret position
+    private TextPos anchorAt;       /// other end of the selection, equal to `caretAt` for none
+    private Signal!TextSelection sel; /// `anchorAt` and `caretAt` for effects
     private ShapedRun[] runs;       /// shaped line, null until shaped
     private Row[] rows;             /// rows of every line
     private size_t[] firstRow;      /// first row of each line
@@ -149,12 +150,40 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         longPress = true;
         cursor = CursorShape.text;
         runs = new ShapedRun[doc.lineCount];
+        sel = signal(TextSelection.init);
     }
 
     /// Edited text.
     TextDocument document()
     {
         return doc;
+    }
+
+    /// Caret position.
+    TextPos caret()
+    {
+        return caretAt;
+    }
+
+    /// Other end of the selection, equal to `caret` for none.
+    TextPos anchor()
+    {
+        return anchorAt;
+    }
+
+    /// Anchor and caret, tracked by the running effect: `effect(() { ln.set(area.selection.caret.line + 1); })`.
+    /// Move them with `select`.
+    TextSelection selection()
+    {
+        return sel.get;
+    }
+
+    /// Puts the selection end at `a` and the caret at `c`, and tells effects.
+    private void place(TextPos a, TextPos c)
+    {
+        anchorAt = a;
+        caretAt = c;
+        sel.set(TextSelection(a, c));
     }
 
     /// Lines of the document.
@@ -167,8 +196,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     override void onAttach()
     {
         doc.subscribe(&edited);
-        caret = clampPos(caret);
-        anchor = clampPos(anchor);
+        place(clampPos(anchor), clampPos(caret));
         linesChanged();
     }
 
@@ -184,8 +212,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     {
         size_t n = e.end.line - e.removed.start.line + 1;
         replaceInPlace(runs, e.removed.start.line, e.removed.end.line + 1, new ShapedRun[n]);
-        caret = e.map(caret);
-        anchor = e.map(anchor);
+        place(e.map(anchor), e.map(caret));
         rowsStale = true;
         markNeedsLayout();
         markNeedsPaint();
@@ -262,8 +289,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     /// Selects from `from` to `to`, with the caret at `to`, and scrolls it into view.
     void select(TextPos from, TextPos to)
     {
-        anchor = clampPos(from);
-        caret = clampPos(to);
+        place(clampPos(from), clampPos(to));
         upAt = noPos;
         goalX = float.nan;
         reveal = true;
@@ -429,7 +455,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             return;
         }
         TextPos end = doc.edit(TextRange(a, b), s, kind, anchor, caret, true);
-        caret = anchor = end;
+        place(end, end);
         goalX = float.nan;
         reveal = true;
         touch();
@@ -840,12 +866,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         TextPos at = posUnder(p, past);
         if (caretEnd)
         {
-            caret = at;
+            place(anchor, at);
             upAt = past ? at : noPos;
         }
         else
         {
-            anchor = at;
+            place(at, caret);
         }
         goalX = float.nan;
         touch();
@@ -1048,24 +1074,21 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 return true;
             }
             bool past;
-            caret = posUnder(e.pos, past);
-            upAt = past ? caret : noPos;
-            if ((e.mods & Mod.shift) == 0)
-            {
-                anchor = caret;
-            }
+            TextPos at = posUnder(e.pos, past);
+            upAt = past ? at : noPos;
+            TextPos from = (e.mods & Mod.shift) == 0 ? at : anchor;
             if (e.clicks == 2)
             {
-                size_t[2] w = wordAt(lines[caret.line], caret.col);
-                anchor = TextPos(caret.line, w[0]);
-                caret = TextPos(caret.line, w[1]);
+                size_t[2] w = wordAt(lines[at.line], at.col);
+                from = TextPos(at.line, w[0]);
+                at = TextPos(at.line, w[1]);
             }
             else if (e.clicks >= 3)
             {
-                anchor = TextPos(caret.line, 0);
-                caret = caret.line + 1 < lines.length ? TextPos(caret.line + 1, 0)
-                    : TextPos(caret.line, lines[caret.line].length);
+                from = TextPos(at.line, 0);
+                at = at.line + 1 < lines.length ? TextPos(at.line + 1, 0) : TextPos(at.line, lines[at.line].length);
             }
+            place(from, at);
             dragging = e.clicks < 2;
             goalX = float.nan;
             reveal = true;
@@ -1105,8 +1128,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             if (dragging)
             {
                 bool past;
-                caret = posUnder(e.pos, past);
-                upAt = past ? caret : noPos;
+                TextPos at = posUnder(e.pos, past);
+                place(anchor, at);
+                upAt = past ? at : noPos;
                 reveal = true;
                 touch();
             }
@@ -1299,12 +1323,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     /// shows it on the row it ends at a mid-word wrap.
     private void move(TextPos to, bool extend, bool vertical = false, bool up = false)
     {
-        caret = to;
+        place(extend ? anchor : to, to);
         upAt = up ? to : noPos;
-        if (extend == false)
-        {
-            anchor = caret;
-        }
         if (vertical == false)
         {
             goalX = float.nan;
@@ -1396,8 +1416,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 return typesText(e);
             }
-            anchor = TextPos(0, 0);
-            caret = TextPos(lines.length - 1, lines[$ - 1].length);
+            place(TextPos(0, 0), doc.end);
             break;
         case Key.c:
         case Key.x:
@@ -1678,6 +1697,7 @@ unittest
 {
     import dentrite.containers : column;
     import dentrite.host : Host;
+    import dentrite.signals : effect;
     import dentrite.widgets.menu : menuHost;
 
     Host h = menuHost(400, 300);
@@ -1690,10 +1710,14 @@ unittest
     TextArea b = textArea(d);
     h.setRoot(column()(a, b));
     h.frame();
+    size_t line;
+    effect(() { line = b.selection.caret.line; });
     b.select(TextPos(1, 3), TextPos(1, 1));
+    assert(line == 1, "effects follow the selection");
     h.setFocus(a);
     h.injectText("x\n");
     assert(d.text == "x\none\ntwo" && b.anchor == TextPos(2, 3) && b.caret == TextPos(2, 1), "b follows its line");
+    assert(line == 2, "and edits from the other area");
     h.frame();
     assert(b.rows.length == 3 && b.selectedText == "wo");
     d.replace(TextRange(TextPos(0, 0), TextPos(0, 1)), "y");

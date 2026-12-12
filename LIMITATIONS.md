@@ -133,8 +133,7 @@ Known gaps, by area.
 - Text areas: plain text, no colors, tabs become spaces. Bound to a string
   signal, every edit joins the whole text into it, a `TextDocument` does not.
   An edit shapes only the lines it touched, but rows are cut again for every
-  line, fine for thousands of lines, not huge files. The caret and selection
-  are plain fields, effects cannot follow them yet.
+  line, fine for thousands of lines, not huge files.
 - Sliders: horizontal only, no tick marks.
 - Split panes: two panes each, nest them for more. Touch reaches the divider
   from `ScrollStyle.touchReach` past its grab band.

@@ -49,7 +49,7 @@ The slider and the spin box share `s.width`, so either one moves the other.
 | `checkbox(signal, caption)` | `checkbox` | Check boxes |
 | `radio(signal, option, caption)`, `radioGroup(signal)` | `radio` | Radio buttons |
 | `textBox(signal, password:)` | `textbox` | Text boxes |
-| `textArea(signal, wrap:)` | `textarea` | Text areas |
+| `textArea(signal, wrap:)`, `textArea(document)` | `textarea` | Text areas |
 | `spinBox(signal, min, max, step)` | `spinbox` | Spin boxes |
 | `slider(signal, min, max, step)` | `slider` | Sliders |
 | `comboBox(items, signal)`, `comboBox(enumSignal)` | `combobox` | Combo boxes |
@@ -88,8 +88,14 @@ Node runButton(Signal!bool running)
 }
 ```
 
-Some options are fixed when built. `textArea`'s `wrap`, `readOnly` and
-`lineNumbers`, for instance, have no setters.
+Some options are fixed when built. A text box's `password:`, for instance,
+has no setter, while a text area has `setWrap`, `setReadOnly` and
+`setLineNumbers`.
+
+A text area over a string signal joins its whole text into it on every
+edit. For files, pass a `TextDocument` instead. Text areas showing the same
+document share its undo history, `revision` counts edits for a modified
+flag, and each area's `selection` follows its caret in effects.
 
 ## Accessibility
 
