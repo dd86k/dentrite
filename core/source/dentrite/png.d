@@ -6,7 +6,7 @@ module dentrite.png;
 import dentrite.image : Image;
 import std.bitmanip : nativeToBigEndian;
 import std.digest.crc : crc32Of;
-import std.zlib : compress, uncompress, ZlibException;
+import std.zlib : compress;
 
 /// PNG file bytes for `w` by `h` RGBA8 `pixels`, top row first.
 ubyte[] encodePNG(const(ubyte)[] pixels, int w, int h)
@@ -155,15 +155,7 @@ Image decodePNG(const(ubyte)[] data)
     {
         expected += p.h * (1 + p.stride);
     }
-    ubyte[] raw;
-    try
-    {
-        raw = cast(ubyte[]) uncompress(idat, expected);
-    }
-    catch (ZlibException e)
-    {
-        throw new Exception("corrupt image data, " ~ e.msg);
-    }
+    ubyte[] raw = inflateCapped(idat, expected);
     if (raw.length < expected)
     {
         throw new Exception("image data ends early");
@@ -187,6 +179,52 @@ Image decodePNG(const(ubyte)[] data)
         }
     }
     return Image.fromStraight(rgba, hd.width, hd.height);
+}
+
+/// Inflate zlib stream `z`, stopping at `limit` bytes, the buffer growing only as output arrives.
+private ubyte[] inflateCapped(const(ubyte)[] z, size_t limit)
+{
+    import etc.c.zlib : inflate, inflateEnd, inflateInit, Z_BUF_ERROR, Z_NO_FLUSH, Z_OK, Z_STREAM_END, z_stream;
+    import std.algorithm.comparison : max, min;
+    import std.string : fromStringz;
+
+    if (z.length > uint.max)
+    {
+        throw new Exception("image too large");
+    }
+    z_stream s;
+    if (inflateInit(&s) != Z_OK)
+    {
+        throw new Exception("zlib failed to start");
+    }
+    scope (exit)
+    {
+        inflateEnd(&s);
+    }
+    s.next_in = z.ptr;
+    s.avail_in = cast(uint) z.length;
+    ubyte[] buf = new ubyte[min(limit, max(z.length * 4, 1 << 16))];
+    size_t got;
+    while (got < limit)
+    {
+        if (got == buf.length)
+        {
+            buf.length = min(limit, buf.length * 2);
+        }
+        s.next_out = buf.ptr + got;
+        s.avail_out = cast(uint) min(buf.length - got, uint.max);
+        int r = inflate(&s, Z_NO_FLUSH);
+        got = s.next_out - buf.ptr;
+        if (r == Z_STREAM_END || (r == Z_BUF_ERROR && s.avail_in == 0))
+        {
+            break;
+        }
+        if (r != Z_OK)
+        {
+            throw new Exception("corrupt image data, " ~ (s.msg !is null ? s.msg.fromStringz.idup : "zlib error"));
+        }
+    }
+    return buf[0 .. got];
 }
 
 /// The 8 bytes every PNG file starts with.
@@ -530,4 +568,17 @@ unittest
     assert(collectExceptionMsg(decodePNG(testPNG(1, 1, 4, 2, false, [0, 0]))).canFind("bit depth"));
     assert(collectExceptionMsg(decodePNG(testPNG(1, 1, 8, 0, false, [5, 0]))).canFind("row filter"));
     assert(collectExceptionMsg(decodePNG(testPNG(2, 1, 8, 0, false, [0, 0]))).canFind("ends early"));
+}
+
+// Inflating stops at the size the header asks for, however much the stream holds.
+unittest
+{
+    import core.memory : GC;
+
+    ubyte[] bomb = compress(new ubyte[1 << 24]);
+    assert(inflateCapped(bomb, 10).length == 10);
+    // A large limit alone allocates nothing big.
+    assert(GC.sizeOf(inflateCapped(compress(new ubyte[100]), 1 << 28).ptr) < 1 << 20);
+    Image img = decodePNG(testPNG(1, 1, 8, 0, false, new ubyte[1 << 24]));
+    assert(img.width == 1 && img.pixels == [0, 0, 0, 255]);
 }

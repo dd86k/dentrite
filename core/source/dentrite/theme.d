@@ -17,7 +17,8 @@ import std.ascii : isHexDigit;
 import std.conv : ConvException, to;
 import std.format : format;
 import std.string : indexOf, lineSplitter, strip;
-import std.traits : FieldNameTuple;
+import std.math.traits : isFinite;
+import std.traits : FieldNameTuple, isFloatingPoint;
 
 public import dentrite.geom : Color;
 
@@ -183,7 +184,7 @@ Color[string] paletteOf(const Section[] sections, string file)
     return palette;
 }
 
-/// `s` as a `T`, enum members joined by `|` for flags. Throws `ConvException` on a bad value.
+/// `s` as a `T`, enum members joined by `|` for flags, numbers finite. Throws `ConvException` on a bad value.|` for flags. Throws `ConvException` on a bad value.
 private T valueOf(T)(string s)
 {
     static if (is(T == enum))
@@ -198,7 +199,19 @@ private T valueOf(T)(string s)
             return v;
         }
     }
-    return to!T(s);
+    static if (isFloatingPoint!T)
+    {
+        T f = to!T(s);
+        if (isFinite(f) == false)
+        {
+            throw new ConvException("not a finite number");
+        }
+        return f;
+    }
+    else
+    {
+        return to!T(s);
+    }
 }
 
 /// Sets the fields of `s` named by the entries of `sec`. Throws on an unknown field or a bad value.
@@ -539,6 +552,8 @@ unittest
 
     assert(error("[probe]\nsiz = 14\n") == "t.theme(15): Probe has no field siz");
     assert(error("[probe]\nsize = big\n") == "t.theme(15): big is not a float");
+    assert(error("[probe]\nsize = nan\n") == "t.theme(15): nan is not a float");
+    assert(error("[probe]\nsize = -inf\n") == "t.theme(15): -inf is not a float");
     assert(error("[probe]\nink = grey.900\n") == "t.theme(15): no palette token grey.900");
     assert(error("[probe]\nink = #1d1d2\n") == "t.theme(15): bad color #1d1d2, expected #rrggbb or #rrggbbaa");
     assert(error("[prob]\n") == "t.theme(14): no style reads section [prob]");

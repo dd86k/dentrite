@@ -29,10 +29,11 @@ final class Mailbox(K, V)
     void post(K key, V value)
     {
         bool first;
-        lock.lock();
-        first = pending.length == 0;
-        pending[key] = value;
-        lock.unlock();
+        synchronized (lock)
+        {
+            first = pending.length == 0;
+            pending[key] = value;
+        }
         if (first)
         {
             wake();
@@ -42,11 +43,12 @@ final class Mailbox(K, V)
     /// Takes everything posted since the last drain. UI thread.
     V[K] drain()
     {
-        lock.lock();
-        V[K] taken = pending;
-        pending = null;
-        lock.unlock();
-        return taken;
+        synchronized (lock)
+        {
+            V[K] taken = pending;
+            pending = null;
+            return taken;
+        }
     }
 }
 
@@ -68,10 +70,11 @@ final class Queue(T)
     void post(T item)
     {
         bool first;
-        lock.lock();
-        first = items.length == 0;
-        items ~= item;
-        lock.unlock();
+        synchronized (lock)
+        {
+            first = items.length == 0;
+            items ~= item;
+        }
         if (first)
         {
             wake();
@@ -81,11 +84,12 @@ final class Queue(T)
     /// Takes all entries in order. UI thread.
     T[] drain()
     {
-        lock.lock();
-        T[] taken = items;
-        items = null;
-        lock.unlock();
-        return taken;
+        synchronized (lock)
+        {
+            T[] taken = items;
+            items = null;
+            return taken;
+        }
     }
 }
 
