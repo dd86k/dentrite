@@ -8,7 +8,7 @@ import dentrite.backend.software : SoftwareRenderer;
 import dentrite.draw : FrameMesh;
 import dentrite.geom : Rect;
 import dentrite.image : Image;
-import dentrite.node : CursorShape;
+import dentrite.node : CursorShape, TextKind;
 import dentrite.platform;
 import dentrite.text : GlyphAtlas;
 
@@ -23,7 +23,7 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
     string clip;         /// clipboard contents
     CursorShape cursor;  /// last cursor set
     bool textOn;         /// true while text input is on
-    bool textHidden;     /// true while text input is on for a password
+    TextKind textKind;   /// kind of text while text input is on
     Rect inputArea;      /// last caret for an input method
     int presented;       /// frames presented
     AccessDemand listening; /// what `demand` answers, `full` turns into `changes` once read
@@ -216,11 +216,11 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
         cursor = shape;
     }
 
-    /// Records whether text input is on, and for a password.
-    void textInput(bool on, bool hidden)
+    /// Records whether text input is on, and for what kind of text.
+    void textInput(bool on, TextKind kind)
     {
         textOn = on;
-        textHidden = on && hidden;
+        textKind = on ? kind : TextKind.plain;
     }
 
     /// System appearance set in `scheme`.
@@ -303,7 +303,7 @@ final class HeadlessWindow : TopWindow, WindowControl
     }
 
     /// Records whether text input is on.
-    void textInput(bool on, bool hidden)
+    void textInput(bool on, TextKind kind)
     {
         textOn = on;
     }

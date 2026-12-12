@@ -128,7 +128,7 @@ final class Island : Node, Updatable, FocusScope, Composer, AccessContent, Acces
             first = false;
             ui.frame(content, r);
         });
-        hiddenText = ui.hiddenText;
+        textKind = ui.textKind;
         invalidateLayer();
         if (ui.frameWanted)
         {

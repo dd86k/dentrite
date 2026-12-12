@@ -41,6 +41,7 @@ private final class SpinEdit : TextBox
     {
         super(text, null);
         this.spin = spin;
+        textKind = TextKind.number;
     }
 
     /// Step and commit keys, then editing keys.

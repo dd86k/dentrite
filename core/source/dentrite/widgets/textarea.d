@@ -145,6 +145,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         interactive = true;
         focusable = true;
         textInput = true;
+        textKind = TextKind.multiline;
         longPress = true;
         cursor = CursorShape.text;
         runs = new ShapedRun[doc.lineCount];

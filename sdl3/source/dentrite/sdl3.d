@@ -18,7 +18,7 @@ import dentrite.draw : FrameMesh;
 import dentrite.geom;
 import dentrite.image : Image;
 import dentrite.log;
-import dentrite.node : CursorShape, Mod, PointerKind, PointerSource;
+import dentrite.node : CursorShape, Mod, PointerKind, PointerSource, TextKind;
 import dentrite.platform;
 import dentrite.text : GlyphAtlas;
 import std.math : ceil, round;
@@ -471,7 +471,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
     private float forced = 0;        /// `WindowOptions.scale`, 0 for the display's own
     private AccessKitAdapter access; /// screen reader bridge with `WindowOptions.accessibility`, else null
     private bool textOn;             /// text input started
-    private bool textHidden;         /// text input started for a password
+    private TextKind textKind;       /// kind of text input started for
     private SdlPopup[] popups;       /// popup windows open, parents before their children
 
     /// Opens a window for `o` on `p`, with GL if `useGL` and SDL can, else in software. The main window loads GL
@@ -838,10 +838,10 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
     }
 
     /// Starts or stops SDL text events, on the popup windows too, as the topmost popup menu takes keyboard focus.
-    void textInput(bool on, bool hidden)
+    void textInput(bool on, TextKind kind)
     {
         textOn = on;
-        textHidden = on && hidden;
+        textKind = on ? kind : TextKind.plain;
         platform.deadShown = false;
         foreach (SDL_Window* w; [win] ~ popupWindows())
         {
@@ -856,16 +856,43 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         }
     }
 
-    /// Starts text events on `w`, as a hidden password while `textHidden` is set.
+    /// Starts text events on `w` for `textKind`, with the fitting on-screen keyboard. A text area forces Return
+    /// to start a line, other fields keep SDL's choice, see `SDL_HINT_RETURN_KEY_HIDES_IME`.
     private void startText(SDL_Window* w)
     {
-        if (textHidden == false)
+        SDL_TextInputType type;
+        final switch (textKind)
         {
-            SDL_StartTextInput(w);
-            return;
+        case TextKind.plain:
+        case TextKind.multiline:
+            type = SDL_TextInputType.text;
+            break;
+        case TextKind.password:
+            type = SDL_TextInputType.textPasswordHidden;
+            break;
+        case TextKind.number:
+            type = SDL_TextInputType.number;
+            break;
+        case TextKind.email:
+            type = SDL_TextInputType.textEmail;
+            break;
+        case TextKind.name:
+            type = SDL_TextInputType.textName;
+            break;
+        case TextKind.username:
+            type = SDL_TextInputType.textUsername;
+            break;
         }
         SDL_PropertiesID props = SDL_CreateProperties();
-        SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN);
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_TYPE_NUMBER, type);
+        if (textKind == TextKind.multiline)
+        {
+            SDL_SetBooleanProperty(props, SDL_PROP_TEXTINPUT_MULTILINE_BOOLEAN, true);
+        }
+        if (textKind >= TextKind.password && textKind != TextKind.name)
+        {
+            SDL_SetBooleanProperty(props, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+        }
         SDL_StartTextInputWithProperties(w, props);
         SDL_DestroyProperties(props);
     }
@@ -1698,9 +1725,9 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
     }
 
     /// Starts or stops text events in the main window, see `SdlWindow.textInput`.
-    void textInput(bool on, bool hidden)
+    void textInput(bool on, TextKind kind)
     {
-        main.textInput(on, hidden);
+        main.textInput(on, kind);
     }
 
     /// Tells the input method where the main window's caret is, see `SdlWindow.textInputArea`.

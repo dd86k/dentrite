@@ -113,3 +113,7 @@ row and column.
 On a touch screen, a long press or a double tap in a text box or text area
 selects a word and shows a handle under each end, which a drag moves. A
 context menu around the field opens along with it.
+
+Focus on a field asks for an on-screen keyboard that fits it: digits for a
+spin box, several lines for a text area, and `textBox(signal, kind:
+TextKind.email)` for an address. `TextKind` lists the others.

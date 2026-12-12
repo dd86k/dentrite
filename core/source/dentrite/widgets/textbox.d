@@ -785,13 +785,14 @@ private string singleLine(string s)
 }
 
 /// Retained text box: `textBox(query, placeholder: "Filter")`. `enabled` greys it out and stops input when false.
-/// `password` draws a dot per character, keeps the text off the clipboard and asks for input methods off.
+/// `password` draws a dot per character, keeps the text off the clipboard and asks for input methods off. `kind`
+/// picks the on-screen keyboard of other fields, such as `TextKind.email`.
 TextBox textBox(Signal!string value, string placeholder = null, bool delegate() enabled = null,
-    string tooltip = null, string accessName = null, bool password = false)
+    string tooltip = null, string accessName = null, bool password = false, TextKind kind = TextKind.plain)
 {
     TextBox b = new TextBox(value, placeholder);
     b.line.password = password;
-    b.hiddenText = password;
+    b.textKind = password ? TextKind.password : kind;
     b.setTooltip(tooltip);
     b.accessName = accessName;
     if (enabled !is null)
@@ -859,9 +860,10 @@ final class TextBoxBox : Node
 /// Island text box over `value`. A press places the caret, a drag selects, and double and triple clicks select a
 /// word and everything. With focus it takes typed text, editing keys, the clipboard and input method text, and
 /// leaves other keys, such as Enter, to the pass. True on the passes it changes `value`. `password` draws a dot per
-/// character, keeps the text off the clipboard and asks for input methods off.
+/// character, keeps the text off the clipboard and asks for input methods off, `kind` picks the on-screen
+/// keyboard of other fields.
 bool textBox(Ui ui, ref string value, string placeholder = null, bool enabled = true, string accessName = null,
-    bool password = false, string file = __FILE__, size_t line = __LINE__)
+    bool password = false, TextKind kind = TextKind.plain, string file = __FILE__, size_t line = __LINE__)
 {
     Id i = ui.id(file, line);
     Press p = ui.clickable(i, enabled);
@@ -894,7 +896,7 @@ bool textBox(Ui ui, ref string value, string placeholder = null, bool enabled = 
     ed.composing = null;
     if (has)
     {
-        ui.hiddenText = password;
+        ui.textKind = password ? TextKind.password : kind;
         if (ui.typed.length > 0)
         {
             ed.type(ui.typed);
@@ -999,8 +1001,8 @@ unittest
     assert(b.line.composing.length == 0);
 }
 
-// Focus on a password box, retained or in an island, asks the platform for hidden text input, and focus on a plain
-// box asks for plain text input again.
+// Focus on a field, retained or in an island, asks the platform for text input of its kind: hidden for a password,
+// a number for a spin box, several lines for a text area, plain again for a plain box.
 unittest
 {
     import dentrite.containers : column, expanded;
@@ -1009,8 +1011,10 @@ unittest
     import dentrite.island : Island, island;
     import dentrite.signals : signal;
     import dentrite.widgets.menu : menuHost;
+    import dentrite.widgets.spinbox : SpinBox, spinBox;
+    import dentrite.widgets.textarea : TextArea, textArea;
 
-    Host h = menuHost(300, 200);
+    Host h = menuHost(300, 300);
     scope (exit)
     {
         h.close();
@@ -1018,24 +1022,37 @@ unittest
     HeadlessPlatform p = cast(HeadlessPlatform) h.platform;
     TextBox plain = textBox(signal(""));
     TextBox secret = textBox(signal(""), password: true);
-    string name, pass;
+    TextBox mail = textBox(signal(""), kind: TextKind.email);
+    SpinBox spin = spinBox(signal(1), 0, 10);
+    TextArea area = textArea(signal(""));
+    string name, pass, user;
     Island isl = island((Ui ui) {
         ui.textBox(name);
         ui.textBox(pass, password: true);
+        ui.textBox(user, kind: TextKind.username);
     });
-    h.setRoot(column()(plain, secret, expanded(isl)));
+    h.setRoot(column()(plain, secret, mail, spin, area, expanded(isl)));
     h.frame();
     h.setFocus(secret);
-    assert(p.textOn && p.textHidden);
+    assert(p.textOn && p.textKind == TextKind.password);
     h.setFocus(plain);
-    assert(p.textOn && p.textHidden == false);
+    assert(p.textOn && p.textKind == TextKind.plain);
+    h.setFocus(mail);
+    assert(p.textKind == TextKind.email);
+    h.setFocus(spin.field);
+    assert(p.textKind == TextKind.number);
+    h.setFocus(area);
+    assert(p.textKind == TextKind.multiline);
     h.setFocus(isl);
     isl.enterFocus(false);
     h.frame();
-    assert(p.textOn && p.textHidden == false, "the island's first box is plain");
+    assert(p.textOn && p.textKind == TextKind.plain, "the island's first box is plain");
     h.injectKey(Key.tab);
     h.frame();
-    assert(p.textOn && p.textHidden, "its second is a password");
+    assert(p.textOn && p.textKind == TextKind.password, "its second is a password");
+    h.injectKey(Key.tab);
+    h.frame();
+    assert(p.textKind == TextKind.username, "its third a user name");
 }
 
 // Input method text shows in place of the selection without editing, keys wait until it is committed, the

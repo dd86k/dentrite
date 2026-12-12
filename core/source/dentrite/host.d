@@ -699,7 +699,7 @@ class Host : Services
     private bool missed;            /// the last frame lacked glyphs, so draw another
     private bool textInputOn;       /// platform text input enabled
     private bool fileOver;          /// something is dragged over the window, see `onFileHover`
-    private bool textHiddenOn;      /// platform text input is for a password
+    private TextKind textKindOn;    /// kind of text platform text input is for
     private string composing;       /// input method text not committed yet
     private Rect inputArea;         /// caret last given to the input method
     private bool keyboardFocus;     /// focus last moved by Tab
@@ -922,8 +922,8 @@ class Host : Services
             if (textInputOn)
             {
                 textInputOn = false;
-                textHiddenOn = false;
-                platformWindow.textInput(false, false);
+                textKindOn = TextKind.plain;
+                platformWindow.textInput(false, TextKind.plain);
             }
         }
         if (old !is null)
@@ -951,8 +951,8 @@ class Host : Services
     {
         bool field = focusNode !is null && focusNode.textInput;
         bool want = field || textHandler !is null;
-        bool hidden = field && focusNode.hiddenText;
-        if (want == textInputOn && hidden == textHiddenOn)
+        TextKind kind = field ? focusNode.textKind : TextKind.plain;
+        if (want == textInputOn && kind == textKindOn)
         {
             return;
         }
@@ -961,8 +961,8 @@ class Host : Services
             endComposition(focusNode);
         }
         textInputOn = want;
-        textHiddenOn = hidden;
-        platformWindow.textInput(want, hidden);
+        textKindOn = kind;
+        platformWindow.textInput(want, kind);
     }
 
     /// Clears the composition `n` shows, if it is a `Composer`.

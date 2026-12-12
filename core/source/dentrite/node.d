@@ -88,6 +88,18 @@ enum PointerSource : ubyte
     pen,   /// pen or stylus
 }
 
+/// Kind of text a field takes, so the platform shows a fitting on-screen keyboard.
+enum TextKind : ubyte
+{
+    plain,     /// any text on one line
+    multiline, /// any text, Enter starts a line
+    password,  /// hidden text, input methods off where the platform can
+    number,    /// a number
+    email,     /// an e-mail address
+    name,      /// a person's name
+    username,  /// a user name
+}
+
 /// Pointer event in window coordinates.
 struct PointerEvent
 {
@@ -644,7 +656,7 @@ abstract class Node
     bool focusable;      /// takes keyboard focus on press and Tab
     bool keepFocus;      /// a press inside leaves focus where it is, as on a menu bar
     bool textInput;      /// wants text input events while focused
-    bool hiddenText;     /// its text input is a password, so the platform keeps input methods off where it can
+    TextKind textKind;   /// kind of text it takes, for the on-screen keyboard and input methods
     bool hasContextMenu; /// opens a context menu for its content, so screen readers offer it on the nodes inside
     bool longPress;      /// hears a touch or pen press held still, see `onLongPress`
     CursorShape cursor;  /// cursor shape while hovered

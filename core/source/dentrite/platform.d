@@ -11,7 +11,7 @@ import dentrite.access : AccessRequest;
 import dentrite.draw : FrameMesh;
 import dentrite.geom;
 import dentrite.image : Image;
-import dentrite.node : CursorShape, PointerKind, PointerSource, ScrollDrag;
+import dentrite.node : CursorShape, PointerKind, PointerSource, ScrollDrag, TextKind;
 import dentrite.text : FontFile, FontKind, GlyphAtlas;
 import dentrite.theme : Theme;
 
@@ -245,8 +245,9 @@ interface PlatformWindow
     Metrics metrics();                 /// framebuffer size and display scale
     void present();                    /// shows what the renderer drew
     void setCursor(CursorShape shape); /// pointer shape over the window
-    /// Starts or stops text events, which drops any composition. `hidden` for a password, input methods off.
-    void textInput(bool on, bool hidden);
+    /// Starts or stops text events, which drops any composition. `kind` picks the on-screen keyboard, and turns
+    /// input methods off for a password.
+    void textInput(bool on, TextKind kind);
     void textInputArea(Rect caret);    /// caret in physical pixels, where an input method shows candidates
     /// Closes the window. For a `Platform`, also every other window and what the platform holds.
     void close();

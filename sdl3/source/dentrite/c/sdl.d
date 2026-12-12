@@ -363,9 +363,26 @@ SDL_PropertiesID SDL_CreateProperties();               /// new empty property gr
 void SDL_DestroyProperties(SDL_PropertiesID props);     /// frees a property group
 /// Sets number property `name` of `props`.
 bool SDL_SetNumberProperty(SDL_PropertiesID props, const(char)* name, long value);
+/// Sets boolean property `name` of `props`.
+bool SDL_SetBooleanProperty(SDL_PropertiesID props, const(char)* name, bool value);
 
 enum SDL_PROP_TEXTINPUT_TYPE_NUMBER = "SDL.textinput.type"; /// text input property, an SDL_TextInputType
-enum SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN = 4;          /// SDL_TextInputType for a hidden password
+enum SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN = "SDL.textinput.autocorrect"; /// text input property, completion and correction
+enum SDL_PROP_TEXTINPUT_MULTILINE_BOOLEAN = "SDL.textinput.multiline";     /// text input property, Return starts a line
+
+/// Kind of text input, for `SDL_PROP_TEXTINPUT_TYPE_NUMBER`.
+enum SDL_TextInputType : long
+{
+    text,                  /// any text
+    textName,              /// a person's name
+    textEmail,             /// an e-mail address
+    textUsername,          /// a user name
+    textPasswordHidden,    /// a password, hidden
+    textPasswordVisible,   /// a password, shown
+    number,                /// a number
+    numberPasswordHidden,  /// a PIN, hidden
+    numberPasswordVisible, /// a PIN, shown
+}
 ushort SDL_GetModState();                              /// held modifiers, SDL_KMOD_* bits
 ulong SDL_GetTicksNS();                                /// nanoseconds since SDL started, the clock of event timestamps
 enum uint SDL_TOUCH_MOUSEID = 0xffffffff;               /// mouse id of mouse events made from touches
