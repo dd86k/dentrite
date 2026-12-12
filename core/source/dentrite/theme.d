@@ -242,29 +242,29 @@ void apply(T)(ref T s, const Section sec, const Color[string] palette, string fi
 T resolve(T)(const Section[] sections, const Color[string] palette, string variant, string file)
 {
     T s;
-    foreach (ref const Section sec; sections)
-    {
-        if (sec.name == T.section)
-        {
-            apply(s, sec, palette, file);
-        }
-    }
+    applyNamed(s, T.section, sections, palette, file);
     if (variant.length > 0)
     {
         static if (__traits(hasMember, T, "applyVariant"))
         {
             T.applyVariant(s, variant);
         }
-        string own = T.section ~ "." ~ variant;
-        foreach (ref const Section sec; sections)
-        {
-            if (sec.name == own)
-            {
-                apply(s, sec, palette, file);
-            }
-        }
+        applyNamed(s, T.section ~ "." ~ variant, sections, palette, file);
     }
     return s;
+}
+
+/// Applies the sections called `name` to `s`, in file order.
+private void applyNamed(T)(ref T s, string name, const Section[] sections, const Color[string] palette,
+    string file)
+{
+    foreach (ref const Section sec; sections)
+    {
+        if (sec.name == name)
+        {
+            apply(s, sec, palette, file);
+        }
+    }
 }
 
 /// Variants of style `T` an app adds, named `names`, for `check` and `checkTheme`:
@@ -369,13 +369,15 @@ T loadStyle(T)(string text, string file, string variant)
     return resolve!T(sections, paletteOf(sections, file), variant, file);
 }
 
-/// Parsed theme file. Styles resolve on first use and stay cached, so reloading means a new `Theme`.
+/// Parsed theme file. Styles resolve on first use and stay cached, so reloading means a new `Theme`. A theme
+/// made by `over` resolves the theme under it first, then its own sections on top, variant ones last.
 final class Theme
 {
     string file;                   /// file name shown in error messages
     private Section[] sections;    /// in file order
     private Color[string] palette; /// tokens of `[palette]`
     private Object[string] caches; /// `Cache!T` by `T.mangleof`
+    private Theme under;           /// theme resolved before these sections, or null
 
     /// Resolved styles of type `T` by variant.
     private static final class Cache(T)
@@ -389,6 +391,21 @@ final class Theme
         this.file = file;
         sections = parseSections(text, file);
         palette = paletteOf(sections, file);
+    }
+
+    /// Theme with `top` over this one: its entries win, after variants of this one too, and it may use the
+    /// palette tokens of this one.
+    Theme over(Theme top)
+    {
+        Theme t = new Theme(null, top.file);
+        t.sections = top.sections;
+        t.palette = palette.dup;
+        foreach (string k, Color c; top.palette)
+        {
+            t.palette[k] = c;
+        }
+        t.under = this;
+        return t;
     }
 
     /// Style `T` for `variant`, resolved on first use.
@@ -408,7 +425,20 @@ final class Theme
         {
             return *hit;
         }
-        T s = resolve!T(sections, palette, variant, file);
+        T s;
+        if (under is null)
+        {
+            s = resolve!T(sections, palette, variant, file);
+        }
+        else
+        {
+            s = under.style!T(variant);
+            applyNamed(s, T.section, sections, palette, file);
+            if (variant.length > 0)
+            {
+                applyNamed(s, T.section ~ "." ~ variant, sections, palette, file);
+            }
+        }
         c.byVariant[variant] = s;
         return s;
     }
@@ -418,6 +448,10 @@ final class Theme
     void check(Styles...)()
     {
         .check!Styles(sections, palette, file);
+        if (under !is null)
+        {
+            under.check!Styles();
+        }
     }
 }
 
@@ -567,4 +601,18 @@ unittest
     assert(error("[probe]\nink = mix(ink, inc, 5%)\n") == "t.theme(15): no palette token inc");
     assert(error("[probe]\nink = lighten(ink, 5%)\n") == "t.theme(15): no color function lighten, expected mix "
         ~ "or fade");
+}
+
+// A theme over another wins over its variants too, keeps what it leaves out, reads its palette, and checks both.
+unittest
+{
+    Theme base = new Theme(sample, "base.theme");
+    Theme t = base.over(new Theme("[probe]\nsize = 20\nink = shadow\n[probe.loud]\nlines = under\n", "top.theme"));
+    Probe loud = t.style!Probe("loud");
+    assert(loud.size == 20 && loud.bold && loud.lines == Lines.under && loud.ink == Color(0, 0, 0, 0x80));
+    assert(t.style!Probe(null).size == 20 && t.style!Probe(null).lines == Lines.none);
+    assert(base.style!Probe("loud").size == 16, "the base is unchanged");
+    t.check!Probe();
+    Theme bad = new Theme(sample ~ "[probe]\nsize = big\n", "base.theme").over(new Theme("", "top.theme"));
+    assert(thrown({ bad.check!Probe(); }) == "base.theme(15): big is not a float");
 }

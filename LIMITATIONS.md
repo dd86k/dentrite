@@ -110,6 +110,8 @@ Known gaps, by area.
   zoom or other multi-touch gestures.
 - A touch press reaches a control it missed by `ScrollStyle.touchReach`, but
   not the controls of an island, which hits as one node.
+- Touch sizes leave dock tab bars, scroll bars and text sizes as they are.
+  Check boxes and radios get a bigger box but no taller row.
 - Touch selection handles are for retained text boxes and text areas, not
   island text boxes. They follow the text one frame late, and dragging one to
   the edge of a text area does not scroll it. There is no cut, copy or paste

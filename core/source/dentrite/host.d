@@ -24,7 +24,7 @@ import dentrite.platform;
 import dentrite.png : encodePNG;
 import dentrite.signals : Computed, Signal, computed, signal;
 import dentrite.text;
-import dentrite.theme : Theme;
+import dentrite.theme : Theme, checkTheme;
 import dentrite.widgets.button : ButtonStyle;
 import dentrite.widgets.checkbox : CheckboxStyle;
 import dentrite.widgets.label : TextStyle;
@@ -65,6 +65,59 @@ alias LibraryStyles = AliasSeq!(WindowStyle, TextStyle, ButtonStyle, CheckboxSty
     PanelStyle, ScrollStyle, SeparatorStyle, DockStyle, PopupStyle, MenuStyle, MenuBarStyle, ComboBoxStyle,
     TooltipStyle, RadioStyle, SliderStyle, ProgressStyle, TabsStyle, SpinBoxStyle, TreeStyle, TableStyle,
     DialogStyle, TextAreaStyle, IslandStyle, SplitViewStyle, HandleStyle, LinkStyle, DividerStyle);
+
+/// Theme `App.touchSized` puts over the app's by default: controls about 40 pixels tall, bigger boxes and knobs.
+enum string touchTheme = `
+[button]
+padX = 16
+padY = 12
+[textbox]
+padX = 10
+padY = 12
+[textarea]
+padX = 10
+padY = 10
+[checkbox]
+boxSize = 20
+gap = 10
+[radio]
+boxSize = 20
+dotSize = 8
+gap = 10
+[slider]
+trackHeight = 6
+thumbSize = 26
+[spinbox]
+buttonWidth = 32
+arrowSize = 9
+[list]
+padY = 12
+[tree]
+indent = 22
+arrowSize = 10
+[table]
+padY = 12
+headerPadY = 12
+grip = 10
+[tabs]
+padY = 12
+closeSize = 10
+closeGap = 14
+[menu]
+padX = 12
+padY = 12
+gutter = 22
+[menubar]
+itemPadX = 12
+itemPadY = 10
+[divider]
+grab = 16
+knobSize = 26
+[handle]
+radius = 11
+`;
+
+static assert(checkTheme!LibraryStyles(touchTheme, "touchTheme"));
 
 /// Timings and sizes of the last frame.
 struct FrameStats
@@ -107,7 +160,7 @@ private Duration millis(float ms)
 final class App
 {
     Platform platform;   /// window system side, see `Platform`
-    Theme theme;         /// theme of every window, see `setTheme`
+    Theme theme;         /// theme of every window, from `setTheme` and `touchSized`
     bool running = true; /// set to false to make `run` return after the current frame
     /// App work at frame start, such as draining mailboxes. Tree changes made here show in the same frame and ask
     /// for no other, `Host.requestFrame` still does. While every window is hidden `run` calls them with no frame
@@ -124,6 +177,9 @@ final class App
     private Host[] hosts;         /// open windows, the main one first
     private Host pointerHost;     /// window of the last pointer event
     private Signal!ColorScheme schemeNow; /// system appearance, for `colorScheme`
+    private Theme own;            /// theme from `setTheme` or the theme file, null for the defaults
+    private Theme touchLayer;     /// theme `touchSized` puts over `own`
+    private bool touchOn;         /// controls take touch sizes
 
     /// Takes over `p`, loads the fonts and the theme of `o`.
     private this(Platform p, WindowOptions o)
@@ -137,9 +193,12 @@ final class App
         fonts = texts[0].slotFonts;
         if (o.themePath.length > 0)
         {
-            theme = new Theme(readText(o.themePath), o.themePath);
-            check(theme);
+            own = new Theme(readText(o.themePath), o.themePath);
+            check(own);
         }
+        touchLayer = new Theme(touchTheme, "touchTheme");
+        touchOn = o.touchSizes == TouchSizes.on;
+        restyle();
         Appearance look = cast(Appearance) p;
         schemeNow = signal(look is null ? ColorScheme.unknown : look.colorScheme());
     }
@@ -474,12 +533,61 @@ final class App
     void setTheme(Theme t)
     {
         check(t);
-        theme = t;
+        own = t;
+        restyle();
+    }
+
+    /// True while controls take touch sizes.
+    bool touchSized()
+    {
+        return touchOn;
+    }
+
+    /// Gives controls touch sizes, from the touch theme over the app's, or takes them away. See
+    /// `WindowOptions.touchSizes` to start with them or follow the device pressing.
+    void touchSized(bool on)
+    {
+        if (on != touchOn)
+        {
+            touchOn = on;
+            restyle();
+        }
+    }
+
+    /// Replaces the theme `touchSized` puts over the app's, `touchTheme` by default. Throws on errors as
+    /// `setTheme` does, keeping the old one.
+    void setTouchTheme(Theme t)
+    {
+        check(t);
+        touchLayer = t;
+        if (touchOn)
+        {
+            restyle();
+        }
+    }
+
+    /// Restyles every window with the app's theme, under the touch theme while `touchSized`.
+    private void restyle()
+    {
+        theme = own;
+        if (touchOn)
+        {
+            theme = (own is null ? new Theme(null, "defaults") : own).over(touchLayer);
+        }
         foreach (Host h; hosts)
         {
-            h.tree.theme = t;
+            h.tree.theme = theme;
             h.tree.restyle();
             h.requestFrame();
+        }
+    }
+
+    /// Follows the device of a press that ended, for `TouchSizes.follow`. Pens change nothing.
+    package void pressedWith(PointerSource from)
+    {
+        if (opts.touchSizes == TouchSizes.follow && from != PointerSource.pen)
+        {
+            touchSized = from == PointerSource.touch;
         }
     }
 
@@ -1876,8 +1984,10 @@ class Host : Services
     }
 
     /// Recomputes hover after release `e`, or drops it when a finger lifted, as nothing hovers a touch screen.
+    /// Touch sizes follow the device that pressed.
     private void settle(ref const PointerEvent e)
     {
+        app.pressedWith(e.source);
         if (e.source != PointerSource.touch)
         {
             pointerMoved();
@@ -2079,6 +2189,18 @@ class Host : Services
     void setTheme(Theme t)
     {
         app.setTheme(t);
+    }
+
+    /// True while controls take touch sizes, see `App.touchSized`.
+    bool touchSized()
+    {
+        return app.touchSized;
+    }
+
+    /// Gives the controls of every window touch sizes or takes them away, see `App.touchSized`.
+    void touchSized(bool on)
+    {
+        app.touchSized = on;
     }
 
     /// Replaces the font of slot `kind` in every window with `f`, such as from `findFont`, see `App.setFont`.
@@ -3300,4 +3422,54 @@ unittest
     assert(clicks == [1, 0, 0], "the mouse does not reach");
     tap(Point(c.bounds.x + 4, c.bounds.y + c.bounds.h + 5), PointerSource.touch);
     assert(clicks == [1, 0, 1], "inside the scroll view");
+}
+
+// Touch sizes follow the device that pressed, once the press ends, toolbar buttons too. A new app theme stays
+// under them, and a new touch theme replaces the built-in one.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.containers : CrossAlign, column;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.widgets.button : Button, button;
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    o.touchSizes = TouchSizes.follow;
+    Host h = new Host(new HeadlessPlatform(300, 200, 1), new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    int clicks;
+    Button b = button("Tap", () { ++clicks; });
+    Button tool = button("Tool", variant: "toolbar");
+    h.setRoot(column(cross: CrossAlign.start)(b, tool));
+    h.frame();
+    float small = b.size.h;
+    float smallTool = tool.size.h;
+
+    void tap(PointerSource from)
+    {
+        Point p = Point(b.bounds.x + 4, b.bounds.y + 4);
+        h.inject(PointerKind.down, p, 1, 1, 0, from);
+        assert(h.touchSized == (from == PointerSource.mouse), "not while pressed");
+        h.inject(PointerKind.up, p, 1, 1, 0, from);
+        h.frame();
+    }
+
+    tap(PointerSource.touch);
+    assert(clicks == 1 && h.touchSized && b.size.h >= 40 && tool.size.h >= 40, "touch sized after the tap");
+    h.setTheme(new Theme("[button]\nsize = 20\n", "app.theme"));
+    h.frame();
+    assert(h.touchSized && b.size.h > small + 24, "the app theme is under the touch sizes");
+    tap(PointerSource.mouse);
+    assert(clicks == 2 && h.touchSized == false && b.size.h > small && b.size.h < small + 24);
+    h.setTheme(new Theme("", "app.theme"));
+    h.frame();
+    assert(b.size.h == small && tool.size.h == smallTool, "back to the plain sizes");
+    h.app.setTouchTheme(new Theme("[button]\npadY = 30\n", "mine.theme"));
+    h.touchSized = true;
+    h.frame();
+    assert(b.size.h == small - 8 + 60, "the app's touch theme");
 }

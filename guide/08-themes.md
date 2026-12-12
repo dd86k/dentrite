@@ -51,6 +51,20 @@ error names the file and line.
 `w.setTheme(new Theme(text, name))` applies a theme built in code, checked
 the same way.
 
+## Touch sizes
+
+Fingers need bigger targets than a mouse. `touchSized` puts a touch theme
+over yours, with controls about 40 pixels tall and bigger boxes and knobs:
+
+```d
+o.touchSizes = TouchSizes.follow; // on after a touch press, off after a mouse press
+w.touchSized = true;              // or switch them yourself
+```
+
+The touch theme resolves after yours, variants included, so it wins where
+both set a field and keeps your colors. The built-in one is `touchTheme` in
+`dentrite.host`. `w.app.setTouchTheme(new Theme(text, name))` replaces it.
+
 ## Styles of your own
 
 A style struct needs an `enum section`, and lists its variants in an enum

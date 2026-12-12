@@ -28,6 +28,7 @@ int main(string[] args)
     string script;
     RendererKind renderer;
     bool access;
+    bool touch;
     GetoptResult help = getopt(args,
         "scale", "Forced scale, such as 1.5. Default: the display's.", &scale,
         "size", "Logical window size, WxH.", &size,
@@ -37,7 +38,8 @@ int main(string[] args)
         "shots", "Write one PNG per page into this directory, then exit.", &shots,
         "script", "Scripted input before --shot, steps separated by ;: " ~ scriptSteps, &script,
         "renderer", "gl33 or software.", &renderer,
-        "accessibility", "Expose the UI to screen readers through AccessKit, see DENTRITE_ACCESSKIT.", &access);
+        "accessibility", "Expose the UI to screen readers through AccessKit, see DENTRITE_ACCESSKIT.", &access,
+        "touch", "Touch sizes from the start, else after a touch press.", &touch);
     if (help.helpWanted)
     {
         defaultGetoptPrinter("dentrite widget gallery", help.options);
@@ -51,6 +53,7 @@ int main(string[] args)
     o.scale = scale;
     o.renderer = renderer;
     o.accessibility = access;
+    o.touchSizes = touch ? TouchSizes.on : TouchSizes.follow;
     o.fonts = ["../../fonts/Inter-Regular.otf", "../../fonts/Inter-SemiBold.otf",
         "../../fonts/JetBrainsMono-Regular.ttf"];
     o.themePath = theme;

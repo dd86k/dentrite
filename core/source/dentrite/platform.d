@@ -59,6 +59,15 @@ struct WindowOptions
     /// for a pointer that cannot tell the platform it is not a mouse, such as a VR overlay. See `Host.scrollDrag`
     /// to change it later.
     ScrollDrag scrollDrag = ScrollDrag.touch;
+    TouchSizes touchSizes; /// when controls take touch sizes, see `App.touchSized`
+}
+
+/// When controls take touch sizes, see `App.touchSized`.
+enum TouchSizes : ubyte
+{
+    off,    /// never, unless the app sets them
+    on,     /// from the start
+    follow, /// after a touch press, until a mouse press, switched once the press ends
 }
 
 /// Framebuffer size and display density, from `Platform.metrics`.
