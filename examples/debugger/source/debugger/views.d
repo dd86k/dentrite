@@ -17,7 +17,7 @@ import dentrite.widgets.checkbox;
 import dentrite.widgets.icons;
 import dentrite.widgets.label;
 import std.algorithm.comparison : clamp, max, min;
-import std.format : format;
+import std.format : format, sformat;
 import std.math : floor, round;
 
 /// Look of code, memory and log views.
@@ -231,6 +231,7 @@ private void paintDisassembly(ref PaintContext ctx, Rect r, const ref CodeStyle 
     float xAddr = r.x + cs.gutterWidth + 8;
     float xBytes = xAddr + adv * 10;
     float xText = xBytes + adv * 22;
+    char[16] addr;
     foreach (size_t i; vis.first .. vis.last)
     {
         const Instr ins = code[i];
@@ -262,7 +263,7 @@ private void paintDisassembly(ref PaintContext ctx, Rect r, const ref CodeStyle 
             ctx.list.polygon([Point(ax - d, ay - d / 2), Point(ax, ay), Point(ax - d, ay + d / 2)], cs.pcArrow);
         }
         float base = y + textTop + ascent;
-        ctx.list.text(t.shape(cs.font, cs.size, format("%08X", ins.addr)), Point(xAddr, base), cs.address);
+        ctx.list.text(t.shape(cs.font, cs.size, sformat(addr, "%08X", ins.addr)), Point(xAddr, base), cs.address);
         ctx.list.text(t.shape(cs.font, cs.size, ins.bytes), Point(xBytes, base), cs.bytes);
         ctx.list.text(t.shape(cs.font, cs.size, ins.mnemonic), Point(xText, base), cs.mnemonic);
         if (ins.operands.length > 0)
@@ -412,23 +413,26 @@ private void paintMemory(ref PaintContext ctx, Rect r, const ref CodeStyle cs, c
     size_t rows = (mem.length + 15) / 16;
     RowRange vis = visibleFixed(v.scrollY, r.h, rowH, rows, 0);
     float x0 = r.x + 8;
+    char[16] addr;
     foreach (size_t i; vis.first .. vis.last)
     {
         float y = round(r.y + i * rowH - v.scrollY);
         float baseLine = y + textTop + ascent;
         size_t from = i * 16;
         size_t to = min(mem.length, from + 16);
-        char[] hex;
-        char[] ascii;
+        char[49] hex;   // 16 bytes as "XX " and the gap after the 8th
+        char[16] ascii;
+        size_t nHex;
+        size_t nAscii;
         foreach (size_t k; from .. to)
         {
             if (k == from + 8)
             {
-                hex ~= ' ';
+                hex[nHex++] = ' ';
             }
-            hex ~= format("%02X ", mem[k]);
+            nHex += sformat(hex[nHex .. $], "%02X ", mem[k]).length;
             ubyte b = mem[k];
-            ascii ~= b >= 0x20 && b < 0x7f ? cast(char) b : '.';
+            ascii[nAscii++] = b >= 0x20 && b < 0x7f ? cast(char) b : '.';
         }
         foreach (size_t k; from .. to)
         {
@@ -446,9 +450,9 @@ private void paintMemory(ref PaintContext ctx, Rect r, const ref CodeStyle cs, c
                 ctx.list.rect(cell, cs.hoverRow, 3);
             }
         }
-        ctx.list.text(t.shape(cs.font, cs.size, format("%016X", base + from)), Point(x0, baseLine), cs.address);
-        ctx.list.text(t.shape(cs.font, cs.size, hex.idup), Point(x0 + hexColumn(0) * adv, baseLine), cs.operand);
-        ctx.list.text(t.shape(cs.font, cs.size, ascii.idup), Point(x0 + (hexColumn(15) + 4) * adv, baseLine),
+        ctx.list.text(t.shape(cs.font, cs.size, sformat(addr, "%016X", base + from)), Point(x0, baseLine), cs.address);
+        ctx.list.text(t.shape(cs.font, cs.size, hex[0 .. nHex]), Point(x0 + hexColumn(0) * adv, baseLine), cs.operand);
+        ctx.list.text(t.shape(cs.font, cs.size, ascii[0 .. nAscii]), Point(x0 + (hexColumn(15) + 4) * adv, baseLine),
             cs.ascii);
     }
 }
@@ -510,6 +514,7 @@ private void paintConsole(ref PaintContext ctx, Rect r, const ref CodeStyle cs, 
     float textTop = round((rowH - t.lineHeight(cs.font, cs.size)) / 2);
     ctx.list.rect(r, cs.background);
     RowRange vis = visibleFixed(v.scrollY, r.h, rowH, lines.length, 0);
+    char[32] time;
     foreach (size_t i; vis.first .. vis.last)
     {
         float y = round(r.y + i * rowH - v.scrollY);
@@ -520,7 +525,7 @@ private void paintConsole(ref PaintContext ctx, Rect r, const ref CodeStyle cs, 
         float base = y + textTop + ascent;
         const LogLine l = lines[i];
         Color c = l.level == Level.error ? cs.error : l.level == Level.warn ? cs.warn : cs.info;
-        ctx.list.text(t.shape(cs.font, cs.size, format("%9.3f", l.time)), Point(r.x + 8, base), cs.time);
+        ctx.list.text(t.shape(cs.font, cs.size, sformat(time, "%9.3f", l.time)), Point(r.x + 8, base), cs.time);
         ctx.list.text(t.shape(cs.font, cs.size, l.text), Point(r.x + 8 + adv * 11, base), c);
     }
 }

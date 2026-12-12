@@ -15,6 +15,7 @@ import dentrite.c.freetype;
 import dentrite.c.harfbuzz;
 import dentrite.image : Image;
 import std.algorithm.comparison : max, min;
+import std.array : uninitializedArray;
 import std.datetime.systime : SysTime;
 import std.exception : enforce;
 import std.format : format;
@@ -638,7 +639,7 @@ private struct RunKey
     FontKind kind; /// slot
     uint size64;   /// logical size times 64
     Features features; /// OpenType features
-    string text;   /// text shaped
+    const(char)[] text; /// text shaped, the run's own copy once stored
 }
 
 /// Cached run and the frame it was last used in.
@@ -667,6 +668,7 @@ final class TextSystem
     float ppp = 1;           /// physical pixels per logical pixel
     GlyphAtlas atlas;        /// glyph atlas shared by every run
     ulong frame;             /// frame counter for cache eviction
+    size_t maxRuns = 8192;   /// cached runs past which the least recently used go, down to three quarters
     float contrast = 1.0;    /// coverage exponent, below 1 darkens thin text
     int rasterized;          /// glyphs rasterized so far
 
@@ -913,7 +915,7 @@ final class TextSystem
     }
 
     /// `text` shaped with `kind` at logical `size` and `features`, from the cache when possible.
-    ShapedRun shape(FontKind kind, float size, string text, Features features = Features.none)
+    ShapedRun shape(FontKind kind, float size, const(char)[] text, Features features = Features.none)
     {
         RunKey key = RunKey(kind, cast(uint) round(size * 64), features, text);
         if (CachedRun* hit = key in runs)
@@ -927,13 +929,13 @@ final class TextSystem
     }
 
     /// Logical width of `text`.
-    float measure(FontKind kind, float size, string text, Features features = Features.none)
+    float measure(FontKind kind, float size, const(char)[] text, Features features = Features.none)
     {
         return shape(kind, size, text, features).width / ppp;
     }
 
     /// Shapes `text` with `f`, at logical `size`, and its fallbacks, with `features`.
-    private ShapedRun shapeUncached(SizedFont f, float size, string text, Features features)
+    private ShapedRun shapeUncached(SizedFont f, float size, const(char)[] text, Features features)
     {
         ShapedRun r = new ShapedRun;
         r.text = text.idup;
@@ -1009,24 +1011,43 @@ final class TextSystem
         uint n;
         hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &n);
         hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buffer, &n);
-        if (f !is r.font && r.faces.length < r.glyphs.length)
+        size_t old = r.glyphs.length;
+        if (old == 0)
         {
-            r.faces = new SizedFont[r.glyphs.length];
-            r.faces[] = r.font;
+            // One block per element type. A later part copies its arrays out when it grows them.
+            uint[] ints = uninitializedArray!(uint[])(2 * n);
+            float[] floats = uninitializedArray!(float[])(3 * n);
+            r.glyphs = ints[0 .. n];
+            r.clusters = ints[n .. $];
+            r.pens = floats[0 .. n];
+            r.xs = floats[n .. 2 * n];
+            r.ys = floats[2 * n .. $];
+        }
+        else
+        {
+            r.glyphs.length = old + n;
+            r.clusters.length = old + n;
+            r.pens.length = old + n;
+            r.xs.length = old + n;
+            r.ys.length = old + n;
+        }
+        if (f !is r.font || r.faces.length > 0)
+        {
+            size_t had = r.faces.length;
+            r.faces.length = old + n;
+            r.faces[had .. old] = r.font;
+            r.faces[old .. $] = f;
         }
         float pen = r.width;
         foreach (uint i; 0 .. n)
         {
-            r.glyphs ~= infos[i].codepoint;
-            r.clusters ~= infos[i].cluster;
-            r.pens ~= pen;
-            r.xs ~= pen + pos[i].x_offset / 64.0f;
-            r.ys ~= -pos[i].y_offset / 64.0f;
+            size_t k = old + i;
+            r.glyphs[k] = infos[i].codepoint;
+            r.clusters[k] = infos[i].cluster;
+            r.pens[k] = pen;
+            r.xs[k] = pen + pos[i].x_offset / 64.0f;
+            r.ys[k] = -pos[i].y_offset / 64.0f;
             pen += pos[i].x_advance / 64.0f;
-            if (r.faces.length > 0 || f !is r.font)
-            {
-                r.faces ~= f;
-            }
         }
         r.width = pen;
     }
@@ -1120,7 +1141,7 @@ final class TextSystem
     }
 
     /// Ends a frame once every renderer drew: resets the changed atlas rows, clears a full atlas and drops runs
-    /// unused for `keep` frames.
+    /// unused for `keep` frames or past `maxRuns`.
     void endFrame(ulong keep = 600)
     {
         ++frame;
@@ -1128,6 +1149,10 @@ final class TextSystem
         if (atlas.full)
         {
             atlas.clear();
+        }
+        if (runs.length > maxRuns)
+        {
+            trimRuns(runs.length - maxRuns * 3 / 4);
         }
         if (frame % 128 != 0)
         {
@@ -1139,6 +1164,47 @@ final class TextSystem
             if (frame - c.used > keep)
             {
                 old ~= k;
+            }
+        }
+        foreach (RunKey k; old)
+        {
+            runs.remove(k);
+        }
+    }
+
+    /// Drop the `drop` least recently used runs.
+    private void trimRuns(size_t drop)
+    {
+        import std.algorithm.sorting : topN;
+
+        ulong[] used = uninitializedArray!(ulong[])(runs.length);
+        size_t i;
+        foreach (ref const CachedRun c; runs)
+        {
+            used[i++] = c.used;
+        }
+        topN(used, drop - 1);
+        ulong cutoff = used[drop - 1];
+        size_t ties;   // runs last used at `cutoff` that go too
+        foreach (ulong u; used[0 .. drop])
+        {
+            if (u == cutoff)
+            {
+                ++ties;
+            }
+        }
+        RunKey[] old;
+        old.reserve(drop);
+        foreach (ref const RunKey k, ref CachedRun c; runs)
+        {
+            if (c.used < cutoff)
+            {
+                old ~= k;
+            }
+            else if (c.used == cutoff && ties > 0)
+            {
+                old ~= k;
+                --ties;
             }
         }
         foreach (RunKey k; old)
@@ -1316,6 +1382,36 @@ unittest
     ShapedRun big = t.shape(FontKind.mono, 13, "0x0040_1000");
     assert(big.width > mono.width * 1.99 && big.width < mono.width * 2.01);
     assert(t.measure(FontKind.mono, 13, "0x0040_1000") == big.width / 2, "logical width");
+}
+
+// Run cache: past `maxRuns` the least recently used go, and a key never points at the caller's buffer.
+unittest
+{
+    TextSystem t = testText();
+    scope (exit)
+    {
+        t.dispose();
+    }
+    t.maxRuns = 8;
+    ShapedRun kept = t.shape(FontKind.mono, 13, "kept");
+    ShapedRun[] numbers;
+    foreach (int i; 0 .. 8)
+    {
+        t.endFrame();
+        numbers ~= t.shape(FontKind.mono, 13, format("%d", i));
+        t.shape(FontKind.mono, 13, "kept");
+    }
+    t.endFrame();
+    assert(t.cachedRuns == 6);
+    assert(t.shape(FontKind.mono, 13, "kept") is kept);
+    assert(t.shape(FontKind.mono, 13, "2") !is numbers[2], "oldest three dropped");
+    assert(t.shape(FontKind.mono, 13, "3") is numbers[3]);
+
+    char[5] buf = "stack";
+    ShapedRun stack = t.shape(FontKind.mono, 13, buf[]);
+    buf = "other";
+    assert(stack.text == "stack");
+    assert(t.shape(FontKind.mono, 13, "stack") is stack);
 }
 
 // Carets map byte offsets to pen x and back.
