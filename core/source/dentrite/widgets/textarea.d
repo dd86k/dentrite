@@ -1,5 +1,5 @@
 /// Multi-line text editor over a `TextDocument` or a string signal: word wrap or sideways scrolling, selection,
-/// clipboard, undo, and an optional line number gutter.
+/// clipboard, undo, an optional line number gutter, and the colors and marks of the document.
 ///
 /// Each line is shaped once and cut into rows, one per line without wrapping, so carets, selection and painting
 /// work on rows. Only the rows in view are painted. Input method text is shaped
@@ -44,6 +44,20 @@ struct TextAreaStyle
     Color gutter = Color(0x22, 0x22, 0x26, 0xff);      /// line number background
     Color gutterText = Color(0x6c, 0x6c, 0x74, 0xff);  /// line number color
     Color gutterCurrent = Color(0xbb, 0xbb, 0xbb, 0xff); /// color of the caret line number
+    Color keyword = Color(0x56, 0x9c, 0xd6, 0xff);   /// keyword spans
+    Color type = Color(0x4e, 0xc9, 0xb0, 0xff);      /// type name spans
+    Color call = Color(0xdc, 0xdc, 0xaa, 0xff);      /// function name spans
+    Color str = Color(0xce, 0x91, 0x78, 0xff);       /// string spans
+    Color number = Color(0xb5, 0xce, 0xa8, 0xff);    /// number spans
+    Color comment = Color(0x6a, 0x99, 0x55, 0xff);   /// comment spans
+    Color operator = Color(0xd4, 0xd4, 0xd4, 0xff);  /// operator spans
+    Color constant = Color(0x4f, 0xc1, 0xff, 0xff);  /// constant spans
+    Color directive = Color(0xc5, 0x86, 0xc0, 0xff); /// directive spans
+    Color attribute = Color(0x9c, 0xdc, 0xfe, 0xff); /// attribute spans
+    Color error = Color(0xf1, 0x4c, 0x4c, 0xff);     /// error underline
+    Color warning = Color(0xcc, 0xa7, 0x00, 0xff);   /// warning underline
+    Color info = Color(0x37, 0x94, 0xff, 0xff);      /// info underline
+    Color hint = Color(0xa0, 0xa0, 0xa0, 0xff);      /// hint underline
     float radius = 4;     /// corner radius
     float padX = 6;       /// horizontal padding
     float padY = 4;       /// vertical padding
@@ -63,6 +77,59 @@ struct TextAreaStyle
             s.size = 12;
         }
     }
+}
+
+/// Color of `t` in `s`, the text color for plain.
+private Color tokenColor(Token t, const ref TextAreaStyle s)
+{
+    final switch (t)
+    {
+        static foreach (string name; __traits(allMembers, Token))
+        {
+        case __traits(getMember, Token, name):
+            static if (name == "plain")
+            {
+                return s.text;
+            }
+            else
+            {
+                return __traits(getMember, s, name);
+            }
+        }
+    }
+}
+
+/// Underline color of `v` in `s`.
+private Color severityColor(Severity v, const ref TextAreaStyle s)
+{
+    final switch (v)
+    {
+        static foreach (string name; __traits(allMembers, Severity))
+        {
+        case __traits(getMember, Severity, name):
+            return __traits(getMember, s, name);
+        }
+    }
+}
+
+/// Token of byte `b` in tidy spans `sp`, plain outside them.
+private Token tokenAt(const(TextSpan)[] sp, size_t b)
+{
+    size_t lo;
+    size_t hi = sp.length;
+    while (lo < hi)
+    {
+        size_t mid = (lo + hi) / 2;
+        if (sp[mid].from <= b)
+        {
+            lo = mid + 1;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+    return lo > 0 && b < sp[lo - 1].to ? sp[lo - 1].token : Token.plain;
 }
 
 /// Position no caret reaches.
@@ -196,6 +263,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     override void onAttach()
     {
         doc.subscribe(&edited);
+        doc.watchStyle(&markNeedsPaint);
         place(clampPos(anchor), clampPos(caret));
         linesChanged();
     }
@@ -204,6 +272,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     override void onDetach()
     {
         doc.unsubscribe(&edited);
+        doc.unwatchStyle(&markNeedsPaint);
         hideHandles();
     }
 
@@ -751,6 +820,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         TextPos ca = TextPos(caret.line, caret.col + composeFrom);
         TextPos end = TextPos(caret.line, caret.col + composing.length);
         Rect clip = Rect(tr.x, r.y + 1, tr.w, r.h - 2);
+        const(TextMark)[] shown = firstVis < lastVis ? marksOn(rows[firstVis].line, rows[lastVis - 1].line) : null;
         ctx.clipped(clip, {
             if (lines.length == 1 && lines[0].length == 0 && placeholder.length > 0)
             {
@@ -764,8 +834,17 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 {
                     paintSelection(ctx, k, a, b, Rect(x0, y, 0, lh), lh, s);
                 }
-                ctx.list.text(runs[row.line], Point(x0, y + asc), enabled ? s.text : s.textDisabled, row.first,
-                    row.last);
+                const(TextSpan)[] sp = enabled ? doc.spans(row.line) : null;
+                if (sp.length == 0)
+                {
+                    ctx.list.text(runs[row.line], Point(x0, y + asc), enabled ? s.text : s.textDisabled, row.first,
+                        row.last);
+                }
+                else
+                {
+                    paintTokens(ctx, k, sp, Point(x0, y + asc), s);
+                }
+                paintMarks(ctx, k, shown, Point(x0, y), lh, s);
                 if (composing.length > 0 && row.line == caret.line)
                 {
                     underline(ctx, k, caret, end, x0, y + lh - 1, 1, s.text);
@@ -939,6 +1018,199 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             float xa = round(xOf(sa, k));
             ctx.list.rect(Rect(x0 + xa, y, round(xOf(sb, k)) - xa, thick), c);
         }
+    }
+
+    /// Byte of line `line` at byte `b` of it as shown, `size_t.max` inside the input method text.
+    private size_t sourceByte(size_t line, size_t b)
+    {
+        if (composing.length == 0 || line != caret.line || b < caret.col)
+        {
+            return b;
+        }
+        return b >= caret.col + composing.length ? b - composing.length : size_t.max;
+    }
+
+    /// `p` in the lines as shown, after the input method text from the caret on.
+    private TextPos shownPos(TextPos p)
+    {
+        if (composing.length == 0 || p.line != caret.line || p.col < caret.col)
+        {
+            return p;
+        }
+        return TextPos(p.line, p.col + composing.length);
+    }
+
+    /// Glyphs of row `k` in the colors of spans `sp` of its line, the first glyph at `at` on the baseline.
+    private void paintTokens(ref PaintContext ctx, size_t k, const(TextSpan)[] sp, Point at,
+        const ref TextAreaStyle s)
+    {
+        Row row = rows[k];
+        ShapedRun run = runs[row.line];
+        float ppp = ctx.text.ppp;
+        /// Color of glyph `g`.
+        Color colorOf(size_t g)
+        {
+            return tokenColor(tokenAt(sp, sourceByte(row.line, run.clusters[g])), s);
+        }
+
+        /// Draws glyphs `from .. to` in `c`.
+        void draw(size_t from, size_t to, Color c)
+        {
+            ctx.list.text(run, Point(at.x + (run.pens[from] - run.pens[row.first]) / ppp, at.y), c, from, to);
+        }
+
+        if (row.first >= row.last)
+        {
+            return;
+        }
+        size_t from = row.first;
+        Color c = colorOf(from);
+        foreach (size_t g; row.first + 1 .. row.last)
+        {
+            Color gc = colorOf(g);
+            if (gc != c)
+            {
+                draw(from, g, c);
+                from = g;
+                c = gc;
+            }
+        }
+        draw(from, row.last, c);
+    }
+
+    /// Marks touching lines `a` to `b`.
+    private const(TextMark)[] marksOn(size_t a, size_t b)
+    {
+        const(TextMark)[] o;
+        foreach (ref const TextMark m; doc.marks)
+        {
+            if (m.range.start.line > b)
+            {
+                break;
+            }
+            if (m.range.end.line >= a)
+            {
+                o ~= m;
+            }
+        }
+        return o;
+    }
+
+    /// Logical x of mark `m` on row `k` from the row start in `xs`, false if it is not on the row. A point mark
+    /// covers the character after it, or half a line height at a line end.
+    private bool markSpan(ref const TextMark m, size_t k, float lh, out float[2] xs)
+    {
+        Row row = rows[k];
+        TextPos rs = TextPos(row.line, row.start);
+        TextPos re = TextPos(row.line, row.end);
+        TextPos a = shownPos(m.range.start);
+        TextPos b = shownPos(m.range.end);
+        if (a == b)
+        {
+            if (a.line != row.line || rowOf(a) != k)
+            {
+                return false;
+            }
+            xs[0] = xOf(a, k);
+            xs[1] = a.col < re.col ? xOf(TextPos(a.line, a.col + stride(shownLine(a.line), a.col)), k)
+                : xs[0] + round(lh / 2);
+            return true;
+        }
+        a = max(a, rs);
+        b = min(b, re);
+        if (b <= a)
+        {
+            return false;
+        }
+        xs[0] = xOf(a, k);
+        xs[1] = xOf(b, k);
+        return xs[1] > xs[0];
+    }
+
+    /// Underlines of marks `ms` on row `k`, whose top left is `at`, errors on top.
+    private void paintMarks(ref PaintContext ctx, size_t k, const(TextMark)[] ms, Point at, float lh,
+        const ref TextAreaStyle s)
+    {
+        float y = at.y + lh - 2;
+        static foreach (string name; __traits(allMembers, Severity))
+        {
+            foreach (ref const TextMark m; ms)
+            {
+                float[2] xs;
+                if (m.severity == __traits(getMember, Severity, name) && markSpan(m, k, lh, xs))
+                {
+                    squiggle(ctx, at.x + round(xs[0]), at.x + round(xs[1]), y, m.severity,
+                        severityColor(m.severity, s));
+                }
+            }
+        }
+    }
+
+    /// Underline from `xa` to `xb` around `y` for `v`: dots for hints, a line for info, else a wave.
+    private static void squiggle(ref PaintContext ctx, float xa, float xb, float y, Severity v, Color c)
+    {
+        final switch (v)
+        {
+        case Severity.hint:
+            for (float x = xa; x < xb; x += 4)
+            {
+                ctx.list.rect(Rect(x, y, min(2f, xb - x), 1), c);
+            }
+            break;
+        case Severity.info:
+            ctx.list.rect(Rect(xa, y, xb - xa, 1), c);
+            break;
+        case Severity.warning:
+        case Severity.error:
+            enum float step = 2;
+            Point[] pts;
+            bool up = true;
+            for (float x = xa; x < xb; x += step)
+            {
+                pts ~= Point(x, y + (up ? -1 : 1));
+                up = up == false;
+            }
+            pts ~= Point(xb, y + (up ? -1 : 1));
+            ctx.list.polyline(pts, 1, c);
+            break;
+        }
+    }
+
+    /// Messages of the marks under window point `p`, worst first, else the tooltip.
+    override string tooltipAt(Point p)
+    {
+        if (tree is null || rowsStale || rows.length == 0 || doc.marks.length == 0)
+        {
+            return tooltip;
+        }
+        TextAreaStyle s = style();
+        Rect tr = textRect(bounds.pos, s);
+        if (tr.contains(p) == false)
+        {
+            return tooltip;
+        }
+        float lh = lineHeight();
+        ptrdiff_t r = cast(ptrdiff_t) floor((p.y - tr.y + round(scrollY)) / lh);
+        if (r < 0 || r >= rows.length)
+        {
+            return tooltip;
+        }
+        float x = p.x - tr.x + round(scrollX);
+        string[][Severity.max + 1] by;
+        foreach (ref const TextMark m; marksOn(rows[r].line, rows[r].line))
+        {
+            float[2] xs;
+            if (m.message.length > 0 && markSpan(m, r, lh, xs) && x >= xs[0] && x < xs[1])
+            {
+                by[m.severity] ~= m.message;
+            }
+        }
+        string[] worstFirst;
+        foreach_reverse (string[] ms; by)
+        {
+            worstFirst ~= ms;
+        }
+        return worstFirst.length > 0 ? worstFirst.join("\n") : tooltip;
     }
 
     /// Shows input method text at the caret until committed or cleared. A selection is deleted when it starts.
@@ -1558,12 +1830,13 @@ private size_t wordEnd(string l, size_t i)
 }
 
 /// Retained multi-line editor over `doc`, which other text areas may share: one undo history, each area with its
-/// own selection. `textArea(doc, variant: "code", lineNumbers: true, tabSpaces: 4)` for code. Without a bounded
-/// height it grows with its text. `readOnly` keeps selection and copying. `enabled` greys it out and stops input
-/// when false.
+/// own selection. `textArea(doc, variant: "code", lineNumbers: true, tabSpaces: 4)` for code. `highlighter` colors
+/// the lines of `doc`, see `TextDocument.highlighter`, and `TextDocument.setMarks` underlines errors. Without a
+/// bounded height it grows with its text. `readOnly` keeps selection and copying. `enabled` greys it out and stops
+/// input when false.
 TextArea textArea(TextDocument doc, string placeholder = null, bool wrap = false, bool readOnly = false,
-    int tabSpaces = 0, bool lineNumbers = false, string variant = null, bool delegate() enabled = null,
-    string tooltip = null, string accessName = null)
+    int tabSpaces = 0, bool lineNumbers = false, string variant = null, Highlighter highlighter = null,
+    bool delegate() enabled = null, string tooltip = null, string accessName = null)
 {
     TextArea a = new TextArea(doc, placeholder, variant);
     a.wrap = wrap;
@@ -1572,6 +1845,10 @@ TextArea textArea(TextDocument doc, string placeholder = null, bool wrap = false
     a.lineNumbers = lineNumbers;
     a.setTooltip(tooltip);
     a.accessName = accessName;
+    if (highlighter !is null)
+    {
+        doc.highlighter = highlighter;
+    }
     if (enabled !is null)
     {
         effect(() { a.setEnabled(enabled()); });
@@ -1583,8 +1860,8 @@ TextArea textArea(TextDocument doc, string placeholder = null, bool wrap = false
 /// Every edit joins the whole text into `value`, and writing `value` clears the history. The binding effect
 /// belongs to the current owner.
 TextArea textArea(Signal!string value, string placeholder = null, bool wrap = false, bool readOnly = false,
-    int tabSpaces = 0, bool lineNumbers = false, string variant = null, bool delegate() enabled = null,
-    string tooltip = null, string accessName = null)
+    int tabSpaces = 0, bool lineNumbers = false, string variant = null, Highlighter highlighter = null,
+    bool delegate() enabled = null, string tooltip = null, string accessName = null)
 {
     TextDocument doc = new TextDocument(value.peek);
     bool loading;
@@ -1604,8 +1881,8 @@ TextArea textArea(Signal!string value, string placeholder = null, bool wrap = fa
             loading = false;
         }
     });
-    return textArea(doc, placeholder, wrap, readOnly, tabSpaces, lineNumbers, variant, enabled, tooltip,
-        accessName);
+    return textArea(doc, placeholder, wrap, readOnly, tabSpaces, lineNumbers, variant, highlighter, enabled,
+        tooltip, accessName);
 }
 
 // Typing across lines, auto indent, the goal column, word and line deletion, undo merging, the clipboard,
@@ -2005,4 +2282,80 @@ unittest
     a.setVariant("code");
     h.frame();
     assert(a.variant == "code" && a.runs[0].width > ui, "mono i is wider");
+}
+
+// Spans split a row into text commands by color, marks follow edits and underline by severity, and their messages
+// show as the tooltip over them.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.draw : DrawCmd, DrawList, Op;
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    // `let` is a keyword, digits are numbers.
+    TextSpan[] lex(string l, ref uint state)
+    {
+        TextSpan[] o;
+        if (l.length >= 3 && l[0 .. 3] == "let")
+        {
+            o ~= TextSpan(0, 3, Token.keyword);
+        }
+        foreach (size_t i, char c; l)
+        {
+            if (c >= '0' && c <= '9')
+            {
+                o ~= TextSpan(i, i + 1, Token.number);
+            }
+        }
+        return o;
+    }
+
+    TextDocument d = new TextDocument("let a = 12;\nb");
+    TextArea a = textArea(d, highlighter: &lex);
+    h.setRoot(column()(a));
+    h.frame();
+    TextAreaStyle s;
+    DrawList list;
+    PaintContext ctx = PaintContext(&list, Rect(0, 0, 400, 300), h.tree);
+    a.paint(ctx, a.bounds.pos);
+    DrawCmd[] texts;
+    foreach (ref DrawCmd c; list.cmds)
+    {
+        if (c.op == Op.text)
+        {
+            texts ~= c;
+        }
+    }
+    assert(texts.length == 5, "let, a =, 12, ; and the second line");
+    assert(texts[0].fill == s.keyword && texts[1].fill == s.text && texts[2].fill == s.number);
+    assert(texts[2].first == 8 && texts[2].last == 10 && texts[2].shift == texts[0].run.pens[8]);
+    assert(texts[2].origin.x > texts[1].origin.x, "each piece where it was");
+
+    d.setMarks([TextMark(TextRange(TextPos(0, 4), TextPos(0, 5)), Severity.error, "undefined a"),
+        TextMark(TextRange(TextPos(0, 4), TextPos(0, 11)), Severity.hint, "unused"),
+        TextMark(TextRange(TextPos(1, 1), TextPos(1, 1)), Severity.warning, "missing ;")]);
+    h.frame();
+    d.replace(TextRange(TextPos(0, 0), TextPos(0, 0)), "  ");
+    h.frame();
+    list.clear();
+    a.paint(ctx, a.bounds.pos);
+    size_t waves;
+    foreach (ref DrawCmd c; list.cmds)
+    {
+        waves += c.op == Op.polyline;
+    }
+    assert(waves == 2, "the error and the point warning at the line end");
+    float lh = a.lineHeight();
+    Rect tr = a.textRect(a.bounds.pos, s);
+    Point onA = Point(tr.x + (a.xOf(TextPos(0, 6), 0) + a.xOf(TextPos(0, 7), 0)) / 2, tr.y + lh / 2);
+    assert(a.tooltipAt(onA) == "undefined a\nunused", "worst first, after the edit moved them");
+    assert(a.tooltipAt(Point(tr.x + a.xOf(TextPos(0, 10), 0) + 1, onA.y)) == "unused");
+    assert(a.tooltipAt(Point(tr.x + a.xOf(TextPos(1, 1), 1) + 2, tr.y + lh * 1.5f)) == "missing ;");
+    assert(a.tooltipAt(Point(tr.x + 1, onA.y)) is null);
 }

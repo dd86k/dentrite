@@ -1,4 +1,4 @@
-/// Text by lines with undo and edit events, shown and edited by any number of text areas.
+/// Text by lines with undo, edit events, highlighting and marks, shown and edited by any number of text areas.
 ///
 /// Undo keeps each step as the text removed and inserted at a place, so history costs what was typed. Steps made
 /// in a text area also keep its selection from before the edit, which undoing puts back in the area undoing.
@@ -86,6 +86,52 @@ struct TextEdit
     }
 }
 
+/// Kind of a highlighted piece of text, colored by the text area style.
+enum Token : ubyte
+{
+    plain,     /// default text color
+    keyword,   /// language keyword
+    type,      /// type name
+    call,      /// function name
+    str,       /// string or character literal
+    number,    /// number literal
+    comment,   /// comment
+    operator,  /// operator or punctuation
+    constant,  /// named constant, such as true or null
+    directive, /// preprocessor line, pragma or shebang
+    attribute, /// attribute or annotation
+}
+
+/// Bytes `from .. to` of a line in a token kind.
+struct TextSpan
+{
+    size_t from; /// first byte
+    size_t to;   /// one past the last byte
+    Token token; /// kind, for the color
+}
+
+/// Spans of `line`, bytes in none are plain. `state` comes in as the state the line above ended in, 0 on the
+/// first line, and goes out as the state this line ends in, for block comments and other constructs across
+/// lines. Same line and state in, same spans and state out, so unchanged lines below an edit are kept.
+alias Highlighter = TextSpan[] delegate(string line, ref uint state);
+
+/// How bad a mark is, which picks its underline.
+enum Severity : ubyte
+{
+    hint,    /// dotted
+    info,    /// straight
+    warning, /// wavy
+    error,   /// wavy
+}
+
+/// Underlined range with a message, such as a compiler error. Marks move with edits.
+struct TextMark
+{
+    TextRange range;   /// marked text, a point marks the character after it
+    Severity severity; /// underline kind
+    string message;    /// tooltip text, or null
+}
+
 /// Kinds of edits, so typing and deleting in a row undo as one step.
 package(dentrite) enum EditKind
 {
@@ -104,6 +150,15 @@ private struct Step
     TextPos caret;    /// caret before the edit
     bool selected;    /// made in a text area, so `anchor` and `caret` are set
     EditKind kind;    /// kind, for merging
+}
+
+/// Highlighted line: its spans and the states around it.
+private struct Lit
+{
+    TextSpan[] spans; /// spans, tidied
+    uint start;       /// state from the line above
+    uint end;         /// state after this line
+    bool done;        /// spans match the line text
 }
 
 /// Most undo steps kept.
@@ -182,6 +237,11 @@ final class TextDocument
     private bool sealed = true;  /// the next edit starts a new undo step
     private Signal!ulong rev;    /// edit count
     private void delegate(ref const TextEdit)[] listeners; /// told of every edit
+    private void delegate()[] restyled; /// told when spans or marks change without an edit
+    private Highlighter hl;      /// spans of each line, or null
+    private Lit[] lit;           /// highlighted lines, empty without a highlighter
+    private size_t litTo;        /// lines before this one are highlighted
+    private TextMark[] markList; /// marks by start
 
     /// Document holding `text`, with CRLF breaks if its first break is one.
     this(string text = null)
@@ -311,6 +371,96 @@ final class TextDocument
         TextPos a;
         TextPos c;
         return redoStep(a, c);
+    }
+
+    /// Highlighter of the lines, or null.
+    Highlighter highlighter()
+    {
+        return hl;
+    }
+
+    /// Colors the lines with `h`, null for plain text.
+    void highlighter(Highlighter h)
+    {
+        hl = h;
+        lit = h is null ? null : new Lit[ls.length];
+        litTo = 0;
+        restyle();
+    }
+
+    /// Highlights line `from` and those below again, for a highlighter that reads outside data that changed.
+    void rehighlight(size_t from = 0)
+    {
+        foreach (ref Lit l; lit[min(from, lit.length) .. $])
+        {
+            l.done = false;
+        }
+        litTo = min(litTo, from);
+        restyle();
+    }
+
+    /// Spans of line `i`, highlighting the lines above it first if needed. Null without a highlighter.
+    const(TextSpan)[] spans(size_t i)
+    {
+        if (hl is null || i >= ls.length)
+        {
+            return null;
+        }
+        while (litTo <= i)
+        {
+            uint st = litTo == 0 ? 0 : lit[litTo - 1].end;
+            if (lit[litTo].done && lit[litTo].start == st)
+            {
+                while (litTo < lit.length && lit[litTo].done)
+                {
+                    ++litTo;
+                }
+                continue;
+            }
+            uint end = st;
+            TextSpan[] made = hl(ls[litTo], end);
+            lit[litTo] = Lit(tidy(made, ls[litTo].length), st, end, true);
+            ++litTo;
+        }
+        return lit[i].spans;
+    }
+
+    /// Marks, ordered by start.
+    const(TextMark)[] marks()
+    {
+        return markList;
+    }
+
+    /// Replaces the marks, as when a compiler reports again. Ranges past the end are clamped.
+    void setMarks(const(TextMark)[] ms)
+    {
+        markList = null;
+        foreach (ref const TextMark m; ms)
+        {
+            markList ~= TextMark(TextRange(clamp(m.range.start), clamp(m.range.end)), m.severity, m.message);
+        }
+        sortMarks();
+        restyle();
+    }
+
+    /// Calls `fn` after the highlighter, the highlighted lines or the marks changed without an edit.
+    package(dentrite) void watchStyle(void delegate() fn)
+    {
+        restyled ~= fn;
+    }
+
+    /// Stops calling `fn`.
+    package(dentrite) void unwatchStyle(void delegate() fn)
+    {
+        void delegate()[] kept;
+        foreach (void delegate() l; restyled)
+        {
+            if (l !is fn)
+            {
+                kept ~= l;
+            }
+        }
+        restyled = kept;
     }
 
     /// Calls `fn` after every edit, before `revision` changes.
@@ -447,9 +597,48 @@ final class TextDocument
         }
     }
 
+    /// Moves the marks and drops the spans of the lines `e` touched.
+    private void follow(ref const TextEdit e)
+    {
+        bool inserting = e.removed.start == e.removed.end;
+        foreach (ref TextMark m; markList)
+        {
+            bool point = m.range.start == m.range.end;
+            TextPos a = inserting && point == false && m.range.start == e.removed.start ? e.end : e.map(m.range.start);
+            m.range = TextRange(a, e.map(m.range.end));
+        }
+        if (hl is null)
+        {
+            return;
+        }
+        size_t n = e.end.line - e.removed.start.line + 1;
+        replaceInPlace(lit, e.removed.start.line, e.removed.end.line + 1, new Lit[n]);
+        litTo = min(litTo, e.removed.start.line);
+    }
+
+    /// Orders the marks by start, then by severity.
+    private void sortMarks()
+    {
+        import std.algorithm.sorting : sort;
+
+        markList.sort!((a, b) => a.range.start < b.range.start
+            || (a.range.start == b.range.start && a.severity < b.severity));
+    }
+
+    /// Tells the style watchers.
+    private void restyle()
+    {
+        void delegate()[] fns = restyled;
+        foreach (void delegate() fn; fns)
+        {
+            fn();
+        }
+    }
+
     /// Tells the listeners of `e`, then bumps the revision.
     private void tell(TextEdit e)
     {
+        follow(e);
         void delegate(ref const TextEdit)[] fns = listeners;
         foreach (void delegate(ref const TextEdit) fn; fns)
         {
@@ -459,6 +648,36 @@ final class TextDocument
     }
 }
 
+/// `spans` cut to a line `length` bytes long, empty ones dropped, ordered by start with overlaps cut off.
+private TextSpan[] tidy(TextSpan[] spans, size_t length)
+{
+    import std.algorithm.sorting : sort;
+
+    TextSpan[] o;
+    foreach (TextSpan s; spans)
+    {
+        s.to = min(s.to, length);
+        if (s.from < s.to)
+        {
+            o ~= s;
+        }
+    }
+    o.sort!((a, b) => a.from < b.from);
+    size_t kept;
+    foreach (TextSpan s; o)
+    {
+        if (kept > 0 && s.from < o[kept - 1].to)
+        {
+            s.from = o[kept - 1].to;
+            if (s.from >= s.to)
+            {
+                continue;
+            }
+        }
+        o[kept++] = s;
+    }
+    return o[0 .. kept];
+}
 
 /// Programmatic edits undo, and listeners get ranges.
 unittest
@@ -518,4 +737,55 @@ unittest
     assert(d.text == "abc", "sealed apart");
     d.undo();
     assert(d.text == "" && d.canUndo == false, "typing as one step");
+}
+
+// Spans come from the state the line above ended in, and an edit highlights again only until the states agree.
+unittest
+{
+    size_t calls;
+    // Words are keywords, and text between /* and */ across lines is a comment.
+    TextSpan[] lex(string l, ref uint inComment)
+    {
+        ++calls;
+        if (inComment == 1 || l.indexOf("/*") >= 0)
+        {
+            inComment = l.indexOf("*/") < 0;
+            return [TextSpan(0, l.length, Token.comment)];
+        }
+        return [TextSpan(0, l.length, Token.keyword), TextSpan(1, 0, Token.str)];
+    }
+
+    TextDocument d = new TextDocument("a\nb\nc\nd");
+    d.highlighter = &lex;
+    assert(d.spans(1) == [TextSpan(0, 1, Token.keyword)] && calls == 2,
+        "lines up to the one asked, empty spans dropped");
+    assert(d.spans(3)[0].token == Token.keyword && calls == 4);
+    d.replace(TextRange(TextPos(1, 0), TextPos(1, 1)), "x");
+    assert(d.spans(3)[0].token == Token.keyword && calls == 5, "lines below the edit kept");
+    d.replace(TextRange(TextPos(1, 0), TextPos(1, 1)), "/*");
+    assert(d.spans(3)[0].token == Token.comment && calls == 8, "a comment opened above runs down");
+    d.rehighlight(3);
+    assert(d.spans(3)[0].token == Token.comment && calls == 9);
+    d.highlighter = null;
+    assert(d.spans(0) is null);
+}
+
+// Overlapping spans are cut, and marks move with edits.
+unittest
+{
+    assert(tidy([TextSpan(4, 9, Token.str), TextSpan(0, 6, Token.keyword), TextSpan(5, 7, Token.type)], 8)
+        == [TextSpan(0, 6, Token.keyword), TextSpan(6, 8, Token.str)]);
+    TextDocument d = new TextDocument("let x = y;\nz");
+    size_t told;
+    d.watchStyle(() { ++told; });
+    d.setMarks([TextMark(TextRange(TextPos(1, 0), TextPos(1, 1)), Severity.error, "z"),
+        TextMark(TextRange(TextPos(0, 4), TextPos(0, 5)), Severity.warning, "x"),
+        TextMark(TextRange(TextPos(9, 5), TextPos(9, 9)), Severity.hint)]);
+    assert(told == 1 && d.marks[0].message == "x" && d.marks[2].range.start == TextPos(1, 1), "ordered and clamped");
+    d.replace(TextRange(TextPos(0, 4), TextPos(0, 4)), "my");
+    assert(d.marks[0].range == TextRange(TextPos(0, 6), TextPos(0, 7)), "typing at the start moves it");
+    d.replace(TextRange(TextPos(0, 7), TextPos(0, 7)), "s");
+    assert(d.marks[0].range.end == TextPos(0, 7), "typing at the end leaves it");
+    d.replace(TextRange(TextPos(0, 10), TextPos(0, 10)), "\n");
+    assert(d.marks[1].range.start == TextPos(2, 0), "lines below shift");
 }

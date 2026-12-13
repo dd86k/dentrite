@@ -61,6 +61,9 @@ Known gaps, by area.
 - OpenType features apply to a whole label, text box or text area, not a
   range. Other widgets shape with the font defaults. Variable font axes stay at
   their defaults.
+- Highlighting sets the color only, not the weight or slant. Text boxes have
+  no highlighting or marks. Mark messages show only as tooltips, which a
+  keyboard can not reach, and screen readers get neither tokens nor marks.
 - Without fontconfig (Windows, macOS, Linux without it), fallbacks come
   from a fixed path list, and `findFont` reads the font folders and maps
   generic names to a fixed family list. It skips named instances of

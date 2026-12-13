@@ -102,6 +102,56 @@ edit. For files, pass a `TextDocument` instead. Text areas showing the same
 document share its undo history, `revision` counts edits for a modified
 flag, and each area's `selection` follows its caret in effects.
 
+A document colors its lines through a highlighter the app writes: a function
+from a line to spans of `Token` kinds, whose colors come from the theme's
+`textarea` section. A state passed from line to line carries block comments
+and other constructs over line breaks. After an edit, the lines below are
+highlighted again only until the state matches the one from before.
+`setMarks` underlines ranges with a severity and shows their message as a
+tooltip. Marks move with edits until set again, here from an effect on
+`revision`:
+
+<!-- src="examples/source/guide/widgets.d" from="TextSpan[] lexIni(" -->
+```d
+/// Spans of a line of an INI file: comments, sections, then keys and values.
+TextSpan[] lexIni(string line, ref uint state)
+{
+    if (line.startsWith("#"))
+    {
+        return [TextSpan(0, line.length, Token.comment)];
+    }
+    if (line.startsWith("["))
+    {
+        return [TextSpan(0, line.length, Token.keyword)];
+    }
+    ptrdiff_t eq = line.indexOf('=');
+    return eq < 0 ? null : [TextSpan(0, eq, Token.attribute), TextSpan(eq + 1, line.length, Token.str)];
+}
+```
+
+<!-- src="examples/source/guide/widgets.d" from="Node iniEditor(" -->
+```d
+/// Editor of INI file `doc`, colored, with an error under each line that is not a comment, a section or a key.
+Node iniEditor(TextDocument doc)
+{
+    effect(() {
+        doc.revision;
+        TextMark[] bad;
+        foreach (size_t i; 0 .. doc.lineCount)
+        {
+            string l = doc.line(i);
+            uint state;
+            if (l.length > 0 && lexIni(l, state) is null)
+            {
+                bad ~= TextMark(TextRange(TextPos(i, 0), TextPos(i, l.length)), Severity.error, "expected key = value");
+            }
+        }
+        doc.setMarks(bad);
+    });
+    return textArea(doc, variant: "code", lineNumbers: true, highlighter: toDelegate(&lexIni));
+}
+```
+
 ## Accessibility
 
 Widgets describe themselves to screen readers (enable with

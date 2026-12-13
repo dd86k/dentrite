@@ -13,10 +13,12 @@ import dentrite.widgets.progress;
 import dentrite.widgets.radio;
 import dentrite.widgets.slider;
 import dentrite.widgets.spinbox;
+import dentrite.widgets.textarea;
 import dentrite.widgets.textbox;
 import std.conv : to;
 import std.format : format;
-import std.string : capitalize;
+import std.functional : toDelegate;
+import std.string : capitalize, indexOf, startsWith;
 
 /// Export quality.
 enum Quality
@@ -79,6 +81,41 @@ Node runButton(Signal!bool running)
     return b;
 }
 
+/// Spans of a line of an INI file: comments, sections, then keys and values.
+TextSpan[] lexIni(string line, ref uint state)
+{
+    if (line.startsWith("#"))
+    {
+        return [TextSpan(0, line.length, Token.comment)];
+    }
+    if (line.startsWith("["))
+    {
+        return [TextSpan(0, line.length, Token.keyword)];
+    }
+    ptrdiff_t eq = line.indexOf('=');
+    return eq < 0 ? null : [TextSpan(0, eq, Token.attribute), TextSpan(eq + 1, line.length, Token.str)];
+}
+
+/// Editor of INI file `doc`, colored, with an error under each line that is not a comment, a section or a key.
+Node iniEditor(TextDocument doc)
+{
+    effect(() {
+        doc.revision;
+        TextMark[] bad;
+        foreach (size_t i; 0 .. doc.lineCount)
+        {
+            string l = doc.line(i);
+            uint state;
+            if (l.length > 0 && lexIni(l, state) is null)
+            {
+                bad ~= TextMark(TextRange(TextPos(i, 0), TextPos(i, l.length)), Severity.error, "expected key = value");
+            }
+        }
+        doc.setMarks(bad);
+    });
+    return textArea(doc, variant: "code", lineNumbers: true, highlighter: toDelegate(&lexIni));
+}
+
 /// Widgets write their signals, and bindings read them.
 unittest
 {
@@ -107,4 +144,24 @@ unittest
     assert(s.done.peek == 0, "disabled while the name is empty");
     h.click(Role.button, "Run");
     assert(running.peek && shows(h, Role.button, "Pause"));
+}
+
+// The INI editor colors lines and marks the bad ones again after each edit.
+unittest
+{
+    import dentrite.host : Host;
+    import guide.harness;
+
+    Host h = testHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextDocument doc = new TextDocument("# window\n[size]\nwidth = 640");
+    scope Scope root = effectScope(() { h.setRoot(column()(iniEditor(doc))); });
+    h.frame();
+    assert(doc.spans(0)[0].token == Token.comment && doc.spans(2)[1].token == Token.str);
+    assert(doc.marks.length == 0);
+    doc.append("\nheight");
+    assert(doc.marks.length == 1 && doc.marks[0].range.start.line == 3);
 }

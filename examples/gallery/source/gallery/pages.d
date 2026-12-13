@@ -47,6 +47,7 @@ import std.algorithm.searching : canFind, count, countUntil;
 import std.algorithm.comparison : clamp, max, min;
 import std.array : array, join;
 import std.format : format;
+import std.functional : toDelegate;
 import std.meta : AliasSeq;
 import std.path : baseName;
 import std.random : Random, choice, uniform;
@@ -101,7 +102,7 @@ Page[] pages(Gallery g)
         Page("Text", "Label variants from the theme, wrapping and alignment.", () => textPage()),
         Page("Links", "Text that opens an address in the browser or runs an action.", () => linksPage()),
         Page("Text boxes", "Single-line editing bound to signals.", () => textBoxesPage()),
-        Page("Text areas", "Multi-line editing: wrapping, code with line numbers, undo.", () => textAreasPage()),
+        Page("Text areas", "Multi-line editing: wrapping, highlighted code with marks, undo.", () => textAreasPage()),
         Page("Spin boxes", "Numbers typed or stepped with buttons, keys and the wheel.", () => spinBoxesPage()),
         Page("Combo boxes", "Drop-down lists, editable boxes with suggestions, long lists.", () => comboPage()),
         Page("Sliders", "A number in a range, dragged or stepped with keys.", () => slidersPage()),
@@ -1512,17 +1513,25 @@ Node textAreasPage()
     Signal!string draft = signal("Tick the box to edit this text.");
     Signal!bool editable = signal(false);
     Signal!bool ligatures = signal(true);
-    TextArea codeArea = textArea(code, variant: "code", lineNumbers: true, tabSpaces: 4);
+    TextArea codeArea = textArea(code, variant: "code", lineNumbers: true, tabSpaces: 4,
+        highlighter: toDelegate(&lexD));
+    codeArea.document.setMarks([
+        TextMark(firstRange(codeArea.document, "evenSqures"), Severity.error,
+            "undefined identifier `evenSqures`, did you mean function `evenSquares`?"),
+        TextMark(firstRange(codeArea.document, "unused"), Severity.warning, "unused variable `unused`"),
+        TextMark(firstRange(codeArea.document, "long n"), Severity.hint, "`n` could be `const`"),
+    ]);
     effect(() { codeArea.setVariant(ligatures.get ? "code" : "codePlain"); });
     return column(gap: 22)(
         section("Wrapped, growing with its text", column(gap: 8)(
             narrow(480, textArea(notes, placeholder: "Notes", wrap: true)),
             label(() => format("%d lines, %d characters", notes.get.count('\n') + 1, notes.get.length), "muted"),
         )),
-        section("Code: line numbers, Tab inserts spaces, no wrapping", column(gap: 8, cross: CrossAlign.start)(
-            checkbox(ligatures, "Ligatures", tooltip: "Code ligatures such as => and == in the mono font"),
-            narrow(560, sized(h: 220)(codeArea)),
-        )),
+        section("Code: highlighting, marks with tooltips, line numbers, Tab inserts spaces",
+            column(gap: 8, cross: CrossAlign.start)(
+                checkbox(ligatures, "Ligatures", tooltip: "Code ligatures such as => and == in the mono font"),
+                narrow(560, sized(h: 220)(codeArea)),
+            )),
         section("Read only", narrow(560, sized(h: 110)(textArea(log, readOnly: true, variant: "code")))),
         section("Disabled", column(gap: 8, cross: CrossAlign.start)(
             checkbox(editable, "Editable"),
@@ -1532,6 +1541,114 @@ Node textAreasPage()
             ~ "and Ctrl+End to the text ends. Enter keeps the indent. Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. "
             ~ "A double click selects a word, a triple click a line.", "muted", wrap: true)),
     );
+}
+
+/// D keywords the sample highlighter colors.
+immutable string[] dKeywords = ["module", "import", "return", "foreach", "foreach_reverse", "if", "else", "while",
+    "for", "do", "switch", "case", "default", "break", "continue", "auto", "const", "immutable", "static", "enum",
+    "struct", "class", "interface", "alias", "in", "out", "ref", "scope", "private", "package", "public", "final",
+    "override", "new", "this", "is", "cast", "assert", "unittest", "version", "debug", "pure", "nothrow"];
+
+/// D types the sample highlighter colors.
+immutable string[] dTypes = ["void", "bool", "byte", "ubyte", "short", "ushort", "int", "uint", "long", "ulong",
+    "float", "double", "real", "char", "wchar", "dchar", "string", "size_t"];
+
+/// Spans of a line of D for the code area, `state` 1 inside a block comment. A sample, not a full lexer.
+TextSpan[] lexD(string l, ref uint state)
+{
+    import std.ascii : isAlpha, isAlphaNum, isDigit;
+    import std.string : indexOf;
+
+    TextSpan[] o;
+    size_t i;
+    if (state == 1)
+    {
+        ptrdiff_t e = l.indexOf("*/");
+        if (e < 0)
+        {
+            return [TextSpan(0, l.length, Token.comment)];
+        }
+        i = e + 2;
+        o ~= TextSpan(0, i, Token.comment);
+        state = 0;
+    }
+    while (i < l.length)
+    {
+        size_t st = i;
+        char c = l[i];
+        string rest = l[i .. $];
+        if (rest.length >= 2 && rest[0 .. 2] == "//")
+        {
+            o ~= TextSpan(i, l.length, Token.comment);
+            break;
+        }
+        if (rest.length >= 2 && rest[0 .. 2] == "/*")
+        {
+            ptrdiff_t e = rest[2 .. $].indexOf("*/");
+            if (e < 0)
+            {
+                o ~= TextSpan(i, l.length, Token.comment);
+                state = 1;
+                break;
+            }
+            i += e + 4;
+            o ~= TextSpan(st, i, Token.comment);
+            continue;
+        }
+        if (c == '"' || c == '\'' || c == '`')
+        {
+            ++i;
+            while (i < l.length && l[i] != c)
+            {
+                i += l[i] == '\\' && c != '`' ? 2 : 1;
+            }
+            i = min(i + 1, l.length);
+            o ~= TextSpan(st, i, Token.str);
+            continue;
+        }
+        if (isDigit(c))
+        {
+            while (i < l.length && (isAlphaNum(l[i]) || l[i] == '_'))
+            {
+                ++i;
+            }
+            o ~= TextSpan(st, i, Token.number);
+            continue;
+        }
+        if (isAlpha(c) || c == '_' || c == '@')
+        {
+            ++i;
+            while (i < l.length && (isAlphaNum(l[i]) || l[i] == '_'))
+            {
+                ++i;
+            }
+            string w = l[st .. i];
+            bool called = i < l.length && (l[i] == '(' || l[i] == '!');
+            Token t = c == '@' ? Token.attribute : dKeywords.canFind(w) ? Token.keyword
+                : dTypes.canFind(w) ? Token.type : w == "true" || w == "false" || w == "null" ? Token.constant
+                : called ? Token.call : Token.plain;
+            o ~= TextSpan(st, i, t);
+            continue;
+        }
+        ++i;
+    }
+    return o;
+}
+
+/// Range of the first `text` in `d`, for the sample marks.
+TextRange firstRange(TextDocument d, string text)
+{
+    import std.string : indexOf;
+
+    foreach (size_t i; 0 .. d.lineCount)
+    {
+        ptrdiff_t at = d.line(i).indexOf(text);
+        if (at >= 0)
+        {
+            return TextRange(TextPos(i, at), TextPos(i, at + text.length));
+        }
+    }
+    return TextRange.init;
 }
 
 /// D source shown in the code area.
@@ -1550,10 +1667,11 @@ long evenSquares(long n)
 void main()
 {
     import std.stdio : writeln;
+    int unused;
 
     foreach (long n; [10, 100, 1000])
     {
-        writeln(n, ": ", evenSquares(n)); // a long line, wider than the area, to show the sideways scroll bar
+        writeln(n, ": ", evenSqures(n)); // a long line, wider than the area, to show the sideways scroll bar
     }
 }
 `;
