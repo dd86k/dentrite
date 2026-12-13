@@ -7,6 +7,7 @@ import dentrite.image : Image;
 import dentrite.node;
 import dentrite.widgets.image : Fit, fitRect;
 import dentrite.widgets.label : TextStyle;
+import std.algorithm.comparison : min;
 
 /// Built-in shapes.
 enum IconShape
@@ -163,15 +164,15 @@ void paintIcon(ref DrawList list, Icon icon, Rect box, Color c, bool faded = fal
 final class IconView : Node
 {
     Icon icon;          /// icon to draw
-    float size;         /// side of the square
+    float side;         /// wanted side of the square
     string variant;     /// TextStyle variant giving the ink when `ink` is unset
     Color ink;          /// icon color, alpha 0 to use the text color
 
     /// Creates an icon leaf.
-    this(Icon icon, float size, string variant, Color ink)
+    this(Icon icon, float side, string variant, Color ink)
     {
         this.icon = icon;
-        this.size = size;
+        this.side = side;
         this.variant = variant;
         this.ink = ink;
     }
@@ -190,14 +191,15 @@ final class IconView : Node
     /// The square.
     protected override Size performLayout(Constraints c)
     {
-        return Size(size, size);
+        return Size(side, side);
     }
 
     /// The icon.
     override void paint(ref PaintContext ctx, Point origin)
     {
         Color c = ink.a > 0 ? ink : ctx.style!TextStyle(variant).color;
-        paintIcon(*ctx.list, icon, Rect(origin.x, origin.y, size, size), c);
+        float s = min(size.w, size.h);
+        paintIcon(*ctx.list, icon, Rect(origin.x, origin.y, s, s), c);
     }
 }
 
@@ -205,6 +207,17 @@ final class IconView : Node
 IconView iconView(Icon icon, float size = 14, string variant = null, Color ink = Color.init)
 {
     return new IconView(icon, size, variant, ink);
+}
+
+// An icon view squeezed below its side draws in the box it got.
+unittest
+{
+    IconView v = iconView(Icon.stop, 20, ink: Color(1, 2, 3, 255));
+    assert(v.layout(Constraints.tight(Size(8, 12))) == Size(8, 12) && v.side == 20);
+    DrawList list;
+    PaintContext ctx = PaintContext(&list, Rect(0, 0, 100, 100));
+    v.paint(ctx, Point(0, 0));
+    assert(list.cmds.length == 1 && list.cmds[0].r.x + list.cmds[0].r.w <= 8);
 }
 
 // Pictures fit the box with their aspect, keep their colors or take the ink, and fade on request.
