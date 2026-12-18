@@ -217,6 +217,9 @@ What each part is for:
   held back and drags its way stay with it.
 - `onKey` gets keys while focused. Return false for keys you do not use,
   so they reach the parents and the window's shortcuts.
+- `onKeyPreview` sees keys from the root down before the focused node
+  does. A wrapper uses it to take keys from its content, such as Up, Down
+  and Enter for an autocomplete popup over a text area.
 - `focusRing` is true when focus came from the keyboard, the time to draw a
   ring.
 - `describe` tells screen readers what the node is. `accessAction` runs

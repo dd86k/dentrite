@@ -1030,6 +1030,13 @@ abstract class Node
         return false;
     }
 
+    /// Key press on its way from the root down to the focused node, before any `onKey`. True to take it from
+    /// the focused node, its parents and the window.
+    bool onKeyPreview(ref const KeyEvent e)
+    {
+        return false;
+    }
+
     /// Committed text for the focused node. True if handled.
     bool onText(string s)
     {

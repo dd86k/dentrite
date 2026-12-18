@@ -2032,7 +2032,25 @@ class Host : Services
         {
             start = tree.root.grabber();
         }
-        routeKey(start is null ? tree.content : start, e);
+        if (start is null)
+        {
+            start = tree.content;
+        }
+        if (previewKey(start, e))
+        {
+            return;
+        }
+        routeKey(start, e);
+    }
+
+    /// Offer a key to `n` and its parents from the root down. True if one took it.
+    private bool previewKey(Node n, ref const KeyEvent e)
+    {
+        if (n is null)
+        {
+            return false;
+        }
+        return previewKey(n.parent, e) || n.onKeyPreview(e);
     }
 
     /// Lets go of the held press: hover follows the pointer and the node under it gets the release.
@@ -3472,4 +3490,62 @@ unittest
     h.touchSized = true;
     h.frame();
     assert(b.size.h == small - 8 + 60, "the app's touch theme");
+}
+
+// A parent's onKeyPreview sees keys before the focused text area, outer parents first.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.widgets.textarea : TextArea, textArea;
+
+    static final class Catcher : Node
+    {
+        bool open;   /// takes Down while set
+        string* log; /// names of the nodes that saw a key
+        string name; /// name written to `log`
+
+        /// Wrap `content`, writing `name` to `log` per key.
+        this(string name, string* log, Node content)
+        {
+            this.name = name;
+            this.log = log;
+            add(content);
+        }
+
+        /// The content's size.
+        protected override Size performLayout(Constraints c)
+        {
+            children[0].offset = Point.init;
+            return children[0].layout(c);
+        }
+
+        /// Log the key, take Down while open.
+        override bool onKeyPreview(ref const KeyEvent e)
+        {
+            *log ~= name;
+            return open && e.key == Key.down;
+        }
+    }
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    Host h = new Host(new HeadlessPlatform(200, 100, 1), new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    string log;
+    Signal!string value = signal("a\nb");
+    TextArea a = textArea(value);
+    Catcher inner = new Catcher("i", &log, a);
+    h.setRoot(new Catcher("o", &log, inner));
+    h.frame();
+    h.setFocus(a);
+    h.key(KeyEvent(Key.down));
+    assert(log == "oi" && a.caret.line == 1, "seen on the way down, then moved");
+    inner.open = true;
+    h.key(KeyEvent(Key.up));
+    h.key(KeyEvent(Key.down));
+    assert(log == "oioioi" && a.caret.line == 0, "Down taken before the text area");
 }
