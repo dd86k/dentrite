@@ -2015,8 +2015,9 @@ final class DockView : Node, WindowKeys, AccessPartTree
         }
     }
 
-    /// Tab bar of `n`: tabs scrolled to show the chosen one, progress lines, close buttons on the chosen and hovered
-    /// tabs, faded edges where tabs are cut off, then the trailing node. Repaints next frame while a tab is busy.
+    /// Tab bar of `n`: tabs scrolled to show the chosen one, progress lines, close buttons on the hovered tab and
+    /// the chosen one when unmodified, faded edges where tabs are cut off, then the trailing node. Repaints next
+    /// frame while a tab is busy.
     private void paintBar(ref PaintContext ctx, Point origin, DockNode n, const ref DockStyle s)
     {
         TabLook l = lookOf(s);
@@ -2062,7 +2063,7 @@ final class DockView : Node, WindowKeys, AccessPartTree
                 paintRow(ctx, l, info, tr, ink, false);
                 busy |= paintProgressLine(ctx, l, info.progress,
                     Rect(tr.x, tr.bottom - s.progressHeight, tr.w, s.progressHeight), now);
-                bool close = (active || over) && canClose(n.panes[i]);
+                bool close = (over || (active && info.modified == false)) && canClose(n.panes[i]);
                 if (close || info.modified)
                 {
                     paintSlot(ctx, l, slotRect(tr, l), close, close && over && hot.kind == DockHit.Kind.close,

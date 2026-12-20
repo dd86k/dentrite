@@ -87,8 +87,7 @@ struct TabProgress
 }
 
 /// What a tab shows, for `TabBar.setTabs` and `DockView.tabInfo`. Marks follow the title in field order, progress
-/// runs along an edge. The modified dot sits where the close button goes and gives way to it on the chosen or
-/// hovered tab.
+/// runs along an edge. The modified dot sits where the close button goes and gives way to it on the hovered tab.
 struct TabInfo
 {
     string title;   /// title, in a dock null for the pane's title
@@ -317,7 +316,7 @@ package(dentrite) struct TabStrip
 ///
 /// A press chooses a tab, arrows and Home and End move the choice, the wheel scrolls a strip wider than its
 /// space, which fades out at an edge with more tabs past it, and the chosen tab scrolls into view. With `onClose`
-/// set, tabs show a close button when chosen or under the pointer, and a middle click closes too.
+/// set, tabs show a close button under the pointer or when chosen and unmodified, and a middle click closes too.
 /// Closing only calls `onClose`, which updates titles and index. Disabled tabs show dimmed, and presses, keys and
 /// screen readers skip them. Disabling the chosen tab leaves it chosen, so move the choice first.
 /// `setTabs` or the `TabInfo` form of `tabBar` adds tooltips and marks, and the `maxTitle` style shortens long titles.
@@ -787,7 +786,7 @@ final class TabBar : Node, AccessParts
                 busy |= paintProgressLine(ctx, l, info.progress, Rect(r.x, r.y, r.w, s.progressHeight), now);
                 if (slotted(i))
                 {
-                    bool close = onClose !is null && on && (active || over_);
+                    bool close = onClose !is null && on && (over_ || (active && info.modified == false));
                     paintSlot(ctx, l, slotRect(r, l), close, close && over_ && hotClose, info.modified, ink);
                 }
                 if (active)
