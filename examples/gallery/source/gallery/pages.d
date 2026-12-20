@@ -1527,7 +1527,7 @@ Node textAreasPage()
             narrow(480, textArea(notes, placeholder: "Notes", wrap: true)),
             label(() => format("%d lines, %d characters", notes.get.count('\n') + 1, notes.get.length), "muted"),
         )),
-        section("Code: highlighting, marks with tooltips, line numbers, Tab inserts spaces",
+        section("Code: highlighting, marks with tooltips, line numbers, Tab indents with spaces",
             column(gap: 8, cross: CrossAlign.start)(
                 checkbox(ligatures, "Ligatures", tooltip: "Code ligatures such as => and == in the mono font"),
                 narrow(560, sized(h: 220)(codeArea)),
@@ -1537,8 +1537,10 @@ Node textAreasPage()
             checkbox(editable, "Editable"),
             narrow(480, textArea(draft, wrap: true, enabled: &editable.get)),
         )),
-        section("Keys", label("Arrows move, Ctrl by word, Shift selects. Home and End go to the row ends, Ctrl+Home "
-            ~ "and Ctrl+End to the text ends. Enter keeps the indent. Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. "
+        section("Keys", label("Arrows move, Ctrl by word, Shift selects. Home goes to the first non-space, again to the "
+            ~ "row start, End to the row end, Ctrl+Home and Ctrl+End to the text ends. Enter keeps the indent. In the "
+            ~ "code area Tab and Shift+Tab indent and outdent the selected lines, Backspace in the indent goes back "
+            ~ "to the tab stop before and Ctrl+Tab leaves. Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. "
             ~ "A double click selects a word, a triple click a line.", "muted", wrap: true)),
     );
 }

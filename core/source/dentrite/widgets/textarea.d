@@ -168,7 +168,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     string variant;       /// TextAreaStyle variant
     bool wrap;            /// break long lines to fit, else scroll sideways
     bool readOnly;        /// selectable and copyable, not editable
-    int tabSpaces;        /// spaces Tab inserts, 0 to leave Tab for moving focus
+    int tabSpaces;        /// indent width for Tab, Shift+Tab and Backspace, 0 to leave Tab for moving focus
     bool lineNumbers;     /// gutter with line numbers
     bool enabled = true;  /// takes focus and input
 
@@ -1591,6 +1591,68 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return max(1, cast(ptrdiff_t) floor((size.h - s.padY * 2) / lineHeight()) - 1);
     }
 
+    /// Line start for Home: the first non-space of the line from elsewhere on its first row, else the row start.
+    private TextPos homeOf(TextPos p)
+    {
+        size_t r = rowOf(p);
+        size_t ind = leadingSpaces(lines[p.line]);
+        if (r == firstRow[p.line] && ind <= rows[r].end && p.col != ind)
+        {
+            return TextPos(p.line, ind);
+        }
+        return TextPos(p.line, rows[r].start);
+    }
+
+    /// Indent the lines of the selection by `tabSpaces`, or outdent them to the tab stop before when `outdent`,
+    /// as one undo step. Empty lines and a line the selection only reaches the start of stay as they are.
+    private void reindent(bool outdent)
+    {
+        TextPos a = anchor;
+        TextPos c = caret;
+        TextPos lo = min(a, c);
+        TextPos hi = max(a, c);
+        size_t last = hi.line > lo.line && hi.col == 0 ? hi.line - 1 : hi.line;
+        ptrdiff_t[] by = new ptrdiff_t[last - lo.line + 1];
+        string[] made = new string[by.length];
+        char[] pad = new char[tabSpaces];
+        pad[] = ' ';
+        bool changed;
+        foreach (size_t k, ref string m; made)
+        {
+            string l = lines[lo.line + k];
+            size_t ind = leadingSpaces(l);
+            if (outdent)
+            {
+                by[k] = ind == 0 ? 0 : -cast(ptrdiff_t) ((ind - 1) % tabSpaces + 1);
+            }
+            else if (l.length > 0)
+            {
+                by[k] = tabSpaces;
+            }
+            m = by[k] < 0 ? l[-by[k] .. $] : by[k] > 0 ? pad.idup ~ l : l;
+            changed = changed || by[k] != 0;
+        }
+        if (changed == false)
+        {
+            return;
+        }
+        doc.edit(TextRange(TextPos(lo.line, 0), TextPos(last, lines[last].length)), made.join("\n"),
+            EditKind.other, a, c, true);
+        /// `p` after its line moved by `by`, kept at a line start when indenting.
+        TextPos shifted(TextPos p)
+        {
+            if (p.line < lo.line || p.line > last || p.col == 0)
+            {
+                return p;
+            }
+            ptrdiff_t d = by[p.line - lo.line];
+            return TextPos(p.line, cast(size_t) max(0, cast(ptrdiff_t) p.col + d));
+        }
+        place(shifted(a), shifted(c));
+        goalX = float.nan;
+        reveal = true;
+    }
+
     /// Moves the caret to `to`, extending the selection when `extend`. Keeps the goal x when `vertical`. `up`
     /// shows it on the row it ends at a mid-word wrap.
     private void move(TextPos to, bool extend, bool vertical = false, bool up = false)
@@ -1640,7 +1702,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             move(rowsAway(caret, n, past), shift, true, past);
             break;
         case Key.home:
-            move(ctrl ? TextPos(0, 0) : TextPos(caret.line, rows[rowOf(caret)].start), shift);
+            move(ctrl ? TextPos(0, 0) : homeOf(caret), shift);
             break;
         case Key.end:
             move(ctrl ? TextPos(lines.length - 1, lines[$ - 1].length)
@@ -1651,7 +1713,13 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 return true;
             }
-            replaceRange(caret != anchor ? lo : ctrl ? wordLeft(caret) : prevPos(caret), hi, "", EditKind.deleting);
+            TextPos from = caret != anchor ? lo : ctrl ? wordLeft(caret) : prevPos(caret);
+            if (caret == anchor && ctrl == false && tabSpaces > 0 && caret.col > 0
+                && leadingSpaces(lines[caret.line]) >= caret.col)
+            {
+                from = TextPos(caret.line, caret.col - (caret.col - 1) % tabSpaces - 1);
+            }
+            replaceRange(from, hi, "", EditKind.deleting);
             break;
         case Key.delete_:
             if (readOnly)
@@ -1666,17 +1734,17 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 return false;
             }
             string l = lines[lo.line];
-            size_t ind;
-            while (ind < lo.col && l[ind] == ' ')
-            {
-                ++ind;
-            }
-            replaceSelection("\n" ~ l[0 .. ind], EditKind.other);
+            replaceSelection("\n" ~ l[0 .. min(leadingSpaces(l), lo.col)], EditKind.other);
             break;
         case Key.tab:
-            if (tabSpaces <= 0 || readOnly || e.mods != 0)
+            if (tabSpaces <= 0 || readOnly || (e.mods | Mod.shift) != Mod.shift)
             {
                 return false;
+            }
+            if (shift || lo.line != hi.line)
+            {
+                reindent(shift);
+                break;
             }
             size_t n = tabSpaces - lo.col % tabSpaces;
             char[] sp = new char[n];
@@ -1776,6 +1844,17 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
         touch();
     }
+}
+
+/// Number of spaces at the start of `l`.
+private size_t leadingSpaces(string l)
+{
+    size_t n;
+    while (n < l.length && l[n] == ' ')
+    {
+        ++n;
+    }
+    return n;
 }
 
 /// Start of the word at or before byte `i` of `l`.
@@ -1949,7 +2028,7 @@ unittest
     assert(v.peek == "if (x)\n    go();\n    ", "before typing done");
     h.injectKey('y', Mod.ctrl);
     h.injectKey('y', Mod.ctrl);
-    assert(v.peek == "if (x)\n    go();\n  " && a.canUndo, "both steps redone");
+    assert(v.peek == "if (x)\n    go();" && a.canUndo, "both steps redone, the indent at once");
 
     v.set("one\ntwo");
     assert(a.document.text == "one\ntwo" && a.canUndo == false, "outside writes replace the text and the history");
@@ -1967,6 +2046,65 @@ unittest
     a.readOnly = false;
     a.setEnabled(false);
     assert(h.focused is null && a.onText("x") == false && v.peek == "1\n2\n3\n4\n5");
+}
+
+// Code keys: Home goes to the first non-space then the line start, Tab and Shift+Tab indent and outdent the
+// selected lines as one undo step, and Backspace in the indent goes back to the tab stop before.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!string v = signal("    a = 1;\n\n  b();\nc");
+    TextArea a = textArea(v, tabSpaces: 4);
+    h.setRoot(column()(a));
+    h.frame();
+    h.setFocus(a);
+
+    a.select(TextPos(0, 8), TextPos(0, 8));
+    h.injectKey(Key.home);
+    assert(a.caret == TextPos(0, 4), "Home goes to the first non-space");
+    h.injectKey(Key.home);
+    assert(a.caret == TextPos(0, 0), "then to the line start");
+    h.injectKey(Key.home, Mod.shift);
+    assert(a.selectedText == "    ", "and back, extending with Shift");
+
+    a.select(TextPos(0, 6), TextPos(3, 0));
+    h.injectKey(Key.tab);
+    assert(v.peek == "        a = 1;\n\n      b();\nc", "lines indented, empty and unreached ones kept");
+    assert(a.anchor == TextPos(0, 10) && a.caret == TextPos(3, 0));
+    h.injectKey(Key.tab, Mod.shift);
+    assert(v.peek == "    a = 1;\n\n    b();\nc", "outdent to the tab stop before");
+    assert(a.anchor == TextPos(0, 6));
+    h.injectKey('z', Mod.ctrl);
+    assert(v.peek == "        a = 1;\n\n      b();\nc", "one undo step per key");
+
+    a.select(TextPos(3, 1), TextPos(3, 1));
+    h.injectKey(Key.tab, Mod.shift);
+    assert(v.peek == "        a = 1;\n\n      b();\nc", "nothing to outdent");
+    assert(a.focused, "Shift+Tab stays");
+
+    a.select(TextPos(0, 0), TextPos(0, 0));
+    h.injectKey(Key.right);
+    h.injectKey(Key.right);
+    h.injectKey(Key.right);
+    h.injectKey(Key.backspace);
+    assert(v.peek == "     a = 1;\n\n      b();\nc", "the tab stop before is the line start");
+    a.select(TextPos(0, 5), TextPos(0, 5));
+    h.injectKey(Key.backspace);
+    assert(v.peek == "    a = 1;\n\n      b();\nc" && a.caret == TextPos(0, 4));
+    h.injectKey(Key.backspace);
+    assert(v.peek == "a = 1;\n\n      b();\nc", "a whole indent at once");
+    a.select(TextPos(0, 3), TextPos(0, 3));
+    h.injectKey(Key.backspace);
+    assert(v.peek == "a  1;\n\n      b();\nc", "one character after text");
 }
 
 // Two areas on one document: an edit in one moves the other's caret, programmatic edits undo, and undo is shared.
