@@ -14,10 +14,11 @@ public import dentrite.textdoc;
 import dentrite.text;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
 import std.algorithm.comparison : clamp, max, min;
-import std.array : join, replaceInPlace;
+import std.array : join, replaceInPlace, replicate;
 import std.ascii : isAlphaNum;
 import std.conv : to;
 import std.math : abs, ceil, floor, isInfinity, isNaN, round;
+import std.string : stripRight;
 import std.utf : stride, strideBack;
 
 /// Look of a text area. The scroll bar is `ScrollStyle`.
@@ -1591,6 +1592,65 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return max(1, cast(ptrdiff_t) floor((size.h - s.padY * 2) / lineHeight()) - 1);
     }
 
+    /// Break the line at `lo .. hi` and keep its indent. With `tabSpaces` set, a line ending in an opening bracket
+    /// gets one more level, and a closing one right after the caret moves to a line of its own below.
+    private void newLine(TextPos lo, TextPos hi)
+    {
+        string l = lines[lo.line];
+        string ind = l[0 .. min(leadingSpaces(l), lo.col)];
+        size_t last = l[0 .. lo.col].stripRight.length;
+        char open = tabSpaces > 0 && last > 0 && notCode(doc.spans(lo.line), last - 1) == false
+            ? (closerOf(l[last - 1]) != 0 ? l[last - 1] : 0) : 0;
+        if (open == 0)
+        {
+            replaceRange(lo, hi, "\n" ~ ind, EditKind.other);
+            return;
+        }
+        string rest = lines[hi.line][hi.col .. $];
+        size_t gap = leadingSpaces(rest);
+        bool closes = gap < rest.length && rest[gap] == closerOf(open);
+        string inner = ind ~ " ".replicate(tabSpaces);
+        replaceRange(TextPos(lo.line, last), closes ? TextPos(hi.line, hi.col + gap) : hi,
+            "\n" ~ inner ~ (closes ? "\n" ~ ind : ""), EditKind.other);
+        if (closes)
+        {
+            TextPos at = TextPos(lo.line + 1, inner.length);
+            place(at, at);
+        }
+    }
+
+    /// Indent of the line with the unmatched `open` before `p`, or -1. Brackets in strings and comments do not
+    /// count when the highlighter marks them.
+    private ptrdiff_t openerIndent(TextPos p, char open, char close)
+    {
+        size_t depth;
+        for (size_t i = p.line + 1; i-- > 0;)
+        {
+            string l = lines[i];
+            const(TextSpan)[] sp = doc.spans(i);
+            for (size_t b = i == p.line ? p.col : l.length; b-- > 0;)
+            {
+                if ((l[b] != open && l[b] != close) || notCode(sp, b))
+                {
+                    continue;
+                }
+                if (l[b] == close)
+                {
+                    ++depth;
+                }
+                else if (depth == 0)
+                {
+                    return leadingSpaces(l);
+                }
+                else
+                {
+                    --depth;
+                }
+            }
+        }
+        return -1;
+    }
+
     /// Line start for Home: the first non-space of the line from elsewhere on its first row, else the row start.
     private TextPos homeOf(TextPos p)
     {
@@ -1614,8 +1674,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         size_t last = hi.line > lo.line && hi.col == 0 ? hi.line - 1 : hi.line;
         ptrdiff_t[] by = new ptrdiff_t[last - lo.line + 1];
         string[] made = new string[by.length];
-        char[] pad = new char[tabSpaces];
-        pad[] = ' ';
+        string pad = " ".replicate(tabSpaces);
         bool changed;
         foreach (size_t k, ref string m; made)
         {
@@ -1629,7 +1688,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 by[k] = tabSpaces;
             }
-            m = by[k] < 0 ? l[-by[k] .. $] : by[k] > 0 ? pad.idup ~ l : l;
+            m = by[k] < 0 ? l[-by[k] .. $] : by[k] > 0 ? pad ~ l : l;
             changed = changed || by[k] != 0;
         }
         if (changed == false)
@@ -1733,8 +1792,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 return false;
             }
-            string l = lines[lo.line];
-            replaceSelection("\n" ~ l[0 .. min(leadingSpaces(l), lo.col)], EditKind.other);
+            newLine(lo, hi);
             break;
         case Key.tab:
             if (tabSpaces <= 0 || readOnly || (e.mods | Mod.shift) != Mod.shift)
@@ -1746,10 +1804,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 reindent(shift);
                 break;
             }
-            size_t n = tabSpaces - lo.col % tabSpaces;
-            char[] sp = new char[n];
-            sp[] = ' ';
-            replaceSelection(sp.idup, EditKind.typing);
+            replaceSelection(" ".replicate(tabSpaces - lo.col % tabSpaces), EditKind.typing);
             break;
         case Key.a:
             if (ctrl == false)
@@ -1827,7 +1882,18 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             plain = plain && ch != '\n';
         }
-        replaceSelection(c, plain ? EditKind.typing : EditKind.other);
+        TextPos from = min(caret, anchor);
+        char open = c.length == 1 ? openerOf(c[0]) : 0;
+        if (tabSpaces > 0 && open != 0 && caret == anchor && caret.col > 0
+            && leadingSpaces(lines[caret.line]) >= caret.col)
+        {
+            ptrdiff_t ind = openerIndent(caret, open, c[0]);
+            if (ind >= 0 && ind < caret.col)
+            {
+                from = TextPos(caret.line, ind);
+            }
+        }
+        replaceRange(from, max(caret, anchor), c, plain ? EditKind.typing : EditKind.other);
         return true;
     }
 
@@ -1844,6 +1910,45 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
         touch();
     }
+}
+
+/// Closing bracket for opening bracket `c`, or 0.
+private char closerOf(char c)
+{
+    switch (c)
+    {
+    case '{':
+        return '}';
+    case '(':
+        return ')';
+    case '[':
+        return ']';
+    default:
+        return 0;
+    }
+}
+
+/// Opening bracket for closing bracket `c`, or 0.
+private char openerOf(char c)
+{
+    switch (c)
+    {
+    case '}':
+        return '{';
+    case ')':
+        return '(';
+    case ']':
+        return '[';
+    default:
+        return 0;
+    }
+}
+
+/// True if byte `b` is in a string or comment of spans `sp`.
+private bool notCode(const(TextSpan)[] sp, size_t b)
+{
+    Token t = tokenAt(sp, b);
+    return t == Token.str || t == Token.comment;
 }
 
 /// Number of spaces at the start of `l`.
@@ -2105,6 +2210,68 @@ unittest
     a.select(TextPos(0, 3), TextPos(0, 3));
     h.injectKey(Key.backspace);
     assert(v.peek == "a  1;\n\n      b();\nc", "one character after text");
+}
+
+// Brackets with tabSpaces: Enter after an opener indents a level and puts a closer after the caret on its own
+// line, and a closer typed after only spaces takes the indent of its opener, skipping strings and comments.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    /// Mark text in quotes as a string.
+    TextSpan[] lex(string l, ref uint state)
+    {
+        TextSpan[] sp;
+        for (size_t i = 0; i < l.length; ++i)
+        {
+            if (l[i] == '"')
+            {
+                size_t j = i + 1;
+                while (j < l.length && l[j] != '"')
+                {
+                    ++j;
+                }
+                sp ~= TextSpan(i, j + 1 < l.length ? j + 1 : l.length, Token.str);
+                i = j;
+            }
+        }
+        return sp;
+    }
+    TextDocument d = new TextDocument("void f() { }");
+    TextArea a = textArea(d, tabSpaces: 4, highlighter: &lex);
+    h.setRoot(column()(a));
+    h.frame();
+    h.setFocus(a);
+
+    a.select(TextPos(0, 10), TextPos(0, 10));
+    h.injectKey(Key.enter);
+    assert(d.text == "void f() {\n    \n}" && a.caret == TextPos(1, 4), "the closer goes below the caret");
+    h.injectText("if (x) {");
+    h.injectKey(Key.enter);
+    assert(d.text == "void f() {\n    if (x) {\n        \n}" && a.caret == TextPos(2, 8), "a level more");
+    h.injectText("g(\"{\");");
+    h.injectKey(Key.enter);
+    h.injectText("}");
+    assert(d.text == "void f() {\n    if (x) {\n        g(\"{\");\n    }\n}", "the closer meets its opener");
+    h.injectKey('z', Mod.ctrl);
+    assert(d.text == "void f() {\n    if (x) {\n        g(\"{\");\n        \n}", "and undoes as one");
+
+    h.injectKey(Key.tab, Mod.shift);
+    h.injectText("}");
+    assert(d.line(3) == "    }", "already at the opener's indent");
+    a.select(TextPos(2, 12), TextPos(2, 12));
+    h.injectKey(Key.enter);
+    assert(d.line(3) == "        \");", "an opener in a string is text");
+    a.select(TextPos(0, 4), TextPos(0, 4));
+    h.injectKey(Key.enter);
+    assert(d.line(1) == " f() {", "plain Enter keeps the indent");
 }
 
 // Two areas on one document: an edit in one moves the other's caret, programmatic edits undo, and undo is shared.

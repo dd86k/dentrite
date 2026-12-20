@@ -1537,10 +1537,12 @@ Node textAreasPage()
             checkbox(editable, "Editable"),
             narrow(480, textArea(draft, wrap: true, enabled: &editable.get)),
         )),
-        section("Keys", label("Arrows move, Ctrl by word, Shift selects. Home goes to the first non-space, again to the "
-            ~ "row start, End to the row end, Ctrl+Home and Ctrl+End to the text ends. Enter keeps the indent. In the "
-            ~ "code area Tab and Shift+Tab indent and outdent the selected lines, Backspace in the indent goes back "
-            ~ "to the tab stop before and Ctrl+Tab leaves. Ctrl+Z undoes, Ctrl+Shift+Z or Ctrl+Y redoes. "
+        section("Keys", label("Arrows move, Ctrl by word, Shift selects. Home goes to the first non-space, again "
+            ~ "to the row start, End to the row end, Ctrl+Home and Ctrl+End to the text ends. Enter keeps the "
+            ~ "indent. In the code area Enter after an opening bracket indents a level, a closing bracket typed on "
+            ~ "a blank line lines up with its opener, Tab and Shift+Tab indent and outdent the selected lines, "
+            ~ "Backspace in the indent goes back to the tab stop before and Ctrl+Tab leaves. Ctrl+Z undoes, "
+            ~ "Ctrl+Shift+Z or Ctrl+Y redoes. "
             ~ "A double click selects a word, a triple click a line.", "muted", wrap: true)),
     );
 }
