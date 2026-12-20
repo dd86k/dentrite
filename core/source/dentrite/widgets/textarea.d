@@ -169,7 +169,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     string variant;       /// TextAreaStyle variant
     bool wrap;            /// break long lines to fit, else scroll sideways
     bool readOnly;        /// selectable and copyable, not editable
-    int tabSpaces;        /// indent width for Tab, Shift+Tab and Backspace, 0 to leave Tab for moving focus
+    int tabSpaces;        /// indent width, above 0 turns on Tab and the other code keys, at 0 Tab moves focus
     bool lineNumbers;     /// gutter with line numbers
     bool enabled = true;  /// takes focus and input
 
@@ -1670,8 +1670,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         TextPos a = anchor;
         TextPos c = caret;
         TextPos lo = min(a, c);
-        TextPos hi = max(a, c);
-        size_t last = hi.line > lo.line && hi.col == 0 ? hi.line - 1 : hi.line;
+        size_t last = lastLine();
         ptrdiff_t[] by = new ptrdiff_t[last - lo.line + 1];
         string[] made = new string[by.length];
         string pad = " ".replicate(tabSpaces);
@@ -1712,6 +1711,82 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         reveal = true;
     }
 
+    /// Last line of the selection, leaving out a later line it only reaches the start of.
+    private size_t lastLine()
+    {
+        TextPos lo = min(anchor, caret);
+        TextPos hi = max(anchor, caret);
+        return hi.line > lo.line && hi.col == 0 ? hi.line - 1 : hi.line;
+    }
+
+    /// Swap the selected lines with the line above, or below when `down`, as one undo step.
+    private void moveLines(bool down)
+    {
+        TextPos a = anchor;
+        TextPos c = caret;
+        size_t first = min(a, c).line;
+        size_t last = lastLine();
+        if (down ? last + 1 >= lines.length : first == 0)
+        {
+            return;
+        }
+        string block = lines[first .. last + 1].join("\n");
+        if (down)
+        {
+            doc.edit(TextRange(TextPos(first, 0), TextPos(last + 1, lines[last + 1].length)),
+                lines[last + 1] ~ "\n" ~ block, EditKind.other, a, c, true);
+        }
+        else
+        {
+            doc.edit(TextRange(TextPos(first - 1, 0), TextPos(last, lines[last].length)),
+                block ~ "\n" ~ lines[first - 1], EditKind.other, a, c, true);
+        }
+        /// `p` one line further, the document end when that runs past it.
+        TextPos shifted(TextPos p)
+        {
+            size_t l = down ? p.line + 1 : p.line - 1;
+            return l < lines.length ? TextPos(l, p.col) : doc.end;
+        }
+        place(shifted(a), shifted(c));
+        reveal = true;
+    }
+
+    /// Delete the selected lines as one undo step, the caret keeping its column on the line after them.
+    private void deleteLines()
+    {
+        size_t first = min(anchor, caret).line;
+        size_t last = lastLine();
+        size_t col = caret.col;
+        TextPos to = TextPos(last, lines[last].length);
+        TextRange r = last + 1 < lines.length ? TextRange(TextPos(first, 0), TextPos(last + 1, 0))
+            : first > 0 ? TextRange(TextPos(first - 1, lines[first - 1].length), to)
+            : TextRange(TextPos(0, 0), to);
+        if (r.start == r.end)
+        {
+            return;
+        }
+        doc.edit(r, "", EditKind.other, anchor, caret, true);
+        size_t l = min(first, lines.length - 1);
+        TextPos p = TextPos(l, min(col, lines[l].length));
+        place(p, p);
+        goalX = float.nan;
+        reveal = true;
+    }
+
+    /// Copy the selected lines below them as one undo step and move the selection onto the copy.
+    private void duplicateLines()
+    {
+        TextPos a = anchor;
+        TextPos c = caret;
+        size_t first = min(a, c).line;
+        size_t last = lastLine();
+        size_t n = last - first + 1;
+        TextPos end = TextPos(last, lines[last].length);
+        doc.edit(TextRange(end, end), "\n" ~ lines[first .. last + 1].join("\n"), EditKind.other, a, c, true);
+        place(TextPos(a.line + n, a.col), TextPos(c.line + n, c.col));
+        reveal = true;
+    }
+
     /// Moves the caret to `to`, extending the selection when `extend`. Keeps the goal x when `vertical`. `up`
     /// shows it on the row it ends at a mid-word wrap.
     private void move(TextPos to, bool extend, bool vertical = false, bool up = false)
@@ -1735,6 +1810,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
         bool shift = (e.mods & Mod.shift) != 0;
         bool ctrl = (e.mods & Mod.ctrl) != 0;
+        bool code = tabSpaces > 0 && readOnly == false;
         TextPos lo = min(caret, anchor);
         TextPos hi = max(caret, anchor);
         bool past;
@@ -1749,10 +1825,13 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 shift);
             break;
         case Key.up:
-            move(rowsAway(caret, -1, past), shift, true, past);
-            break;
         case Key.down:
-            move(rowsAway(caret, 1, past), shift, true, past);
+            if (code && e.mods == Mod.alt)
+            {
+                moveLines(e.key == Key.down);
+                break;
+            }
+            move(rowsAway(caret, e.key == Key.down ? 1 : -1, past), shift, true, past);
             break;
         case Key.pageUp:
         case Key.pageDown:
@@ -1858,6 +1937,28 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 return typesText(e);
             }
             redo();
+            break;
+        case 'd':
+            if (ctrl == false)
+            {
+                return typesText(e);
+            }
+            if (code == false || e.mods != Mod.ctrl)
+            {
+                return false;
+            }
+            duplicateLines();
+            break;
+        case 'k':
+            if (ctrl == false)
+            {
+                return typesText(e);
+            }
+            if (code == false || e.mods != (Mod.ctrl | Mod.shift))
+            {
+                return false;
+            }
+            deleteLines();
             break;
         default:
             return typesText(e);
@@ -2272,6 +2373,67 @@ unittest
     a.select(TextPos(0, 4), TextPos(0, 4));
     h.injectKey(Key.enter);
     assert(d.line(1) == " f() {", "plain Enter keeps the indent");
+}
+
+// Line keys with tabSpaces: Alt+Up and Alt+Down move the selected lines, Ctrl+D duplicates them, Ctrl+Shift+K
+// deletes them, each one undo step.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextDocument d = new TextDocument("a\nbb\nccc");
+    TextArea a = textArea(d, tabSpaces: 4);
+    h.setRoot(column()(a));
+    h.frame();
+    h.setFocus(a);
+
+    a.select(TextPos(0, 1), TextPos(0, 1));
+    h.injectKey(Key.down, Mod.alt);
+    assert(d.text == "bb\na\nccc" && a.caret == TextPos(1, 1), "down one, the caret with it");
+    h.injectKey(Key.down, Mod.alt);
+    h.injectKey(Key.down, Mod.alt);
+    assert(d.text == "bb\nccc\na" && a.caret == TextPos(2, 1), "stops at the end");
+    h.injectKey('z', Mod.ctrl);
+    assert(d.text == "bb\na\nccc", "one step undone");
+
+    a.select(TextPos(1, 0), TextPos(2, 0));
+    h.injectKey(Key.up, Mod.alt);
+    assert(d.text == "a\nbb\nccc" && a.anchor == TextPos(0, 0) && a.caret == TextPos(1, 0),
+        "a line the selection only reaches the start of stays");
+    h.injectKey(Key.down, Mod.alt);
+    h.injectKey(Key.down, Mod.alt);
+    assert(d.text == "bb\nccc\na" && a.anchor == TextPos(2, 0) && a.caret == TextPos(2, 1), "the end clamped");
+    h.injectKey('z', Mod.ctrl);
+
+    a.select(TextPos(1, 1), TextPos(1, 1));
+    h.injectKey('d', Mod.ctrl);
+    assert(d.text == "bb\na\na\nccc" && a.caret == TextPos(2, 1), "a copy below, the caret on it");
+    h.injectKey('k', Mod.ctrl | Mod.shift);
+    assert(d.text == "bb\na\nccc" && a.caret == TextPos(2, 1), "deleted, the column kept on the next line");
+    a.select(TextPos(1, 0), TextPos(2, 2));
+    h.injectKey('k', Mod.ctrl | Mod.shift);
+    assert(d.text == "bb" && a.caret == TextPos(0, 2), "the last lines go with the break before them");
+    h.injectKey('z', Mod.ctrl);
+    assert(d.text == "bb\na\nccc", "undone at once");
+    a.select(TextPos(0, 0), TextPos(2, 3));
+    h.injectKey('k', Mod.ctrl | Mod.shift);
+    assert(d.text == "" && a.caret == TextPos(0, 0), "everything");
+
+    TextArea p = textArea(new TextDocument("x\ny"));
+    h.setRoot(column()(p));
+    h.frame();
+    h.setFocus(p);
+    p.select(TextPos(0, 0), TextPos(0, 0));
+    h.injectKey(Key.down, Mod.alt);
+    h.injectKey('d', Mod.ctrl);
+    assert(p.document.text == "x\ny" && p.caret == TextPos(1, 0), "plain areas only move the caret");
 }
 
 // Two areas on one document: an edit in one moves the other's caret, programmatic edits undo, and undo is shared.

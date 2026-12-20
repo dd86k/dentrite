@@ -1541,7 +1541,8 @@ Node textAreasPage()
             ~ "to the row start, End to the row end, Ctrl+Home and Ctrl+End to the text ends. Enter keeps the "
             ~ "indent. In the code area Enter after an opening bracket indents a level, a closing bracket typed on "
             ~ "a blank line lines up with its opener, Tab and Shift+Tab indent and outdent the selected lines, "
-            ~ "Backspace in the indent goes back to the tab stop before and Ctrl+Tab leaves. Ctrl+Z undoes, "
+            ~ "Backspace in the indent goes back to the tab stop before, Alt+Up and Alt+Down move the lines, "
+            ~ "Ctrl+D duplicates them, Ctrl+Shift+K deletes them and Ctrl+Tab leaves. Ctrl+Z undoes, "
             ~ "Ctrl+Shift+Z or Ctrl+Y redoes. "
             ~ "A double click selects a word, a triple click a line.", "muted", wrap: true)),
     );
