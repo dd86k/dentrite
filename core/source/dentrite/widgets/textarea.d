@@ -2063,14 +2063,20 @@ private size_t leadingSpaces(string l)
     return n;
 }
 
+/// Whether byte `c` is part of a word: letters, digits, `_` and any non-ASCII byte.
+private bool isWordByte(char c)
+{
+    return isAlphaNum(c) || c == '_' || c >= 0x80;
+}
+
 /// Start of the word at or before byte `i` of `l`.
 private size_t wordStart(string l, size_t i)
 {
-    while (i > 0 && isAlphaNum(l[i - 1]) == false && l[i - 1] < 0x80)
+    while (i > 0 && isWordByte(l[i - 1]) == false)
     {
         --i;
     }
-    while (i > 0 && (isAlphaNum(l[i - 1]) || l[i - 1] >= 0x80))
+    while (i > 0 && isWordByte(l[i - 1]))
     {
         --i;
     }
@@ -2083,7 +2089,7 @@ private size_t[2] wordAt(string l, size_t i)
 {
     bool word(size_t k)
     {
-        return isAlphaNum(l[k]) || l[k] >= 0x80;
+        return isWordByte(l[k]);
     }
 
     bool inWord = (i < l.length && word(i)) || (i > 0 && word(i - 1));
@@ -2103,11 +2109,11 @@ private size_t[2] wordAt(string l, size_t i)
 /// End of the word at or after byte `i` of `l`.
 private size_t wordEnd(string l, size_t i)
 {
-    while (i < l.length && isAlphaNum(l[i]) == false && l[i] < 0x80)
+    while (i < l.length && isWordByte(l[i]) == false)
     {
         ++i;
     }
-    while (i < l.length && (isAlphaNum(l[i]) || l[i] >= 0x80))
+    while (i < l.length && isWordByte(l[i]))
     {
         ++i;
     }
@@ -2727,6 +2733,8 @@ unittest
     assert(wordAt("std.algorithm : filter", 13) == [4, 13]);
     assert(wordAt("std.algorithm : filter", 14) == [13, 16]);
     assert(wordAt("", 0) == [0, 0]);
+    assert(wordAt("int my_var_2;", 6) == [4, 12]);
+    assert(wordStart("_foo_bar", 8) == 0 && wordEnd("_foo_bar", 0) == 8);
 }
 
 // Switching the variant shapes the lines again in the new font.

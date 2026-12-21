@@ -252,11 +252,11 @@ struct LineEdit
         {
             return 0;
         }
-        while (i > 0 && isAlphaNum(text[i - 1]) == false && text[i - 1] < 0x80)
+        while (i > 0 && isWordByte(text[i - 1]) == false)
         {
             --i;
         }
-        while (i > 0 && (isAlphaNum(text[i - 1]) || text[i - 1] >= 0x80))
+        while (i > 0 && isWordByte(text[i - 1]))
         {
             --i;
         }
@@ -273,7 +273,7 @@ struct LineEdit
         }
         bool word(size_t k)
         {
-            return isAlphaNum(text[k]) || text[k] >= 0x80;
+            return isWordByte(text[k]);
         }
 
         bool inWord = (i < text.length && word(i)) || (i > 0 && word(i - 1));
@@ -297,11 +297,11 @@ struct LineEdit
         {
             return text.length;
         }
-        while (i < text.length && isAlphaNum(text[i]) == false && text[i] < 0x80)
+        while (i < text.length && isWordByte(text[i]) == false)
         {
             ++i;
         }
-        while (i < text.length && (isAlphaNum(text[i]) || text[i] >= 0x80))
+        while (i < text.length && isWordByte(text[i]))
         {
             ++i;
         }
@@ -353,6 +353,12 @@ struct LineEdit
         dragging = false;
         return true;
     }
+}
+
+/// Whether byte `c` is part of a word: letters, digits, `_` and any non-ASCII byte.
+private bool isWordByte(char c)
+{
+    return isAlphaNum(c) || c == '_' || c >= 0x80;
 }
 
 /// Dot drawn for each character of a password.
