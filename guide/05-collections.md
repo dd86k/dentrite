@@ -162,3 +162,36 @@ Node folderTree(Folder root, Signal!string selected)
 `treeView(roots, children, key, row, selected)` lists children only when
 their parent expands. `hasChildren:` answers whether a node has any
 without listing them. `expand(key)` opens a node from code.
+
+`onMove:` lets a mouse drag move nodes, all the selected ones with `multi:`.
+Alt and an arrow key move the current one.
+
+<!-- src="examples/source/guide/collections.d" from="Node movableTree(" -->
+```d
+/// Tree of the folders under `root` that can be rearranged. `changed` is bumped by each move.
+Node movableTree(Folder root, Signal!string selected, Signal!uint changed)
+{
+    void move(TreeMove!Folder m)
+    {
+        root.remove(m.items);
+        Folder to = m.atRoot ? root : m.parent;
+        to.kids = to.kids[0 .. m.index] ~ m.items ~ to.kids[m.index .. $];
+        changed.set(changed.peek + 1);
+    }
+
+    Folder[] roots()
+    {
+        changed.get;
+        return root.kids;
+    }
+
+    return treeView!(string, Folder)(&roots, (Folder f) => f.kids, (Folder f) => f.path,
+        (Folder delegate() f) => label(() => f().name), selected, onMove: &move);
+}
+```
+
+Like `onMove:` of a tab bar, it only reports. Take `items` out of your data
+first, at any depth, then insert them at `index` in `parent`, or in the roots
+when `atRoot` is set. `roots` or `children` must read a signal that changes
+with the move. Any node can take children: pass `canMove:` to say no, such as
+for files in a folder tree.

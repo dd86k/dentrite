@@ -12,6 +12,7 @@ import dentrite.widgets.table;
 import dentrite.widgets.textbox;
 import dentrite.widgets.tree;
 import std.algorithm.iteration : filter;
+import std.algorithm.searching : canFind;
 import std.array : array;
 import std.format : format;
 
@@ -203,6 +204,16 @@ final class Folder
         name = baseName(path);
         this.kids = kids.dup;
     }
+
+    /// Takes `gone` out of the subfolders, at any depth.
+    void remove(Folder[] gone)
+    {
+        kids = kids.filter!((Folder f) => gone.canFind!((Folder g) => g is f) == false).array;
+        foreach (Folder f; kids)
+        {
+            f.remove(gone);
+        }
+    }
 }
 
 /// Tree of folders under `root`.
@@ -210,6 +221,48 @@ Node folderTree(Folder root, Signal!string selected)
 {
     return treeView!(string, Folder)(() => root.kids, (Folder f) => f.kids, (Folder f) => f.path,
         (Folder delegate() f) => label(() => f().name), selected);
+}
+
+/// Tree of the folders under `root` that can be rearranged. `changed` is bumped by each move.
+Node movableTree(Folder root, Signal!string selected, Signal!uint changed)
+{
+    void move(TreeMove!Folder m)
+    {
+        root.remove(m.items);
+        Folder to = m.atRoot ? root : m.parent;
+        to.kids = to.kids[0 .. m.index] ~ m.items ~ to.kids[m.index .. $];
+        changed.set(changed.peek + 1);
+    }
+
+    Folder[] roots()
+    {
+        changed.get;
+        return root.kids;
+    }
+
+    return treeView!(string, Folder)(&roots, (Folder f) => f.kids, (Folder f) => f.path,
+        (Folder delegate() f) => label(() => f().name), selected, onMove: &move);
+}
+
+/// Alt and an arrow move the selected folder.
+unittest
+{
+    import dentrite.host : Host;
+    import guide.harness;
+
+    Host h = testHost(300, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!string folder = signal("");
+    Folder root = new Folder("", new Folder("src"), new Folder("docs"));
+    scope Scope s = effectScope(() { h.setRoot(movableTree(root, folder, signal(0u))); });
+    h.frame();
+    h.click(Role.treeItem, "docs");
+    h.injectKey(Key.right, Mod.alt);
+    h.frame();
+    assert(root.kids.length == 1 && root.kids[0].kids[0].path == "docs" && shows(h, Role.treeItem, "docs"));
 }
 
 /// The table sorts by a title click, and the tree shows children once expanded.

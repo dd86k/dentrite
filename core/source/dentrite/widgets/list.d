@@ -678,6 +678,30 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
         return moved;
     }
 
+    /// Keeps `row` bound out of view until `endDrag`, for a drag that moves items instead of selecting them.
+    package void hold(Node row)
+    {
+        dragRow = row;
+        dragMoved = false;
+    }
+
+    /// Index of the item at window y `y`, the first above the list, or `count` below the last.
+    package size_t rowAt(float y)
+    {
+        double at = max(0.0, y - bounds.y);
+        return heights is null || at >= heights.total ? items.length : heights.indexAt(at);
+    }
+
+    /// Window rect of item `i`, empty before the first layout.
+    package Rect rowRect(size_t i)
+    {
+        if (heights is null || i >= heights.length)
+        {
+            return Rect.init;
+        }
+        return Rect(bounds.x, bounds.y + cast(float) heights.offsetOf(i), width, heights.height(i));
+    }
+
     /// Scrolls the parent scroll view the least distance that shows item `i`.
     void reveal(size_t i)
     {

@@ -42,7 +42,7 @@ import dentrite.widgets.textarea;
 import dentrite.widgets.textbox;
 import dentrite.widgets.tooltip : commandTip;
 import dentrite.widgets.tree;
-import std.algorithm.iteration : map;
+import std.algorithm.iteration : filter, map;
 import std.algorithm.searching : canFind, count, countUntil;
 import std.algorithm.comparison : clamp, max, min;
 import std.array : array, join;
@@ -1977,7 +1977,56 @@ struct GenNode
     int item;  /// item number, -1 for the group itself
 }
 
-/// A file tree and a generated tree of 200,000 items.
+/// Entry of the outline tree.
+final class Topic
+{
+    string name;  /// key and text
+    Topic[] kids; /// entries below it
+
+    /// Creates an entry.
+    this(string name, Topic[] kids...)
+    {
+        this.name = name;
+        this.kids = kids.dup;
+    }
+
+    /// Takes `gone` out of the entries below.
+    void remove(Topic[] gone)
+    {
+        kids = kids.filter!((Topic t) => gone.canFind!((Topic g) => g is t) == false).array;
+        foreach (Topic t; kids)
+        {
+            t.remove(gone);
+        }
+    }
+}
+
+/// Tree whose entries move by drag or keyboard.
+private Node outline()
+{
+    Topic top = new Topic("", new Topic("Layout", new Topic("Rows and columns"), new Topic("Scrolling")),
+        new Topic("Input", new Topic("Pointer"), new Topic("Keyboard"), new Topic("Touch")),
+        new Topic("Themes"), new Topic("Locked"));
+    Signal!uint changed = signal(0u);
+    Signal!string current = signal("");
+    Signal!(string[]) picked = signal(cast(string[]) null);
+    void move(TreeMove!Topic m)
+    {
+        top.remove(m.items);
+        Topic to = m.atRoot ? top : m.parent;
+        to.kids = to.kids[0 .. m.index] ~ m.items ~ to.kids[m.index .. $];
+        changed.set(changed.peek + 1);
+    }
+
+    TreeView!(string, Topic) t = treeView!(string, Topic)(() { changed.get; return top.kids; }, (Topic t) => t.kids,
+        (Topic t) => t.name, (Topic delegate() t) => label(() => t().name), current, multi: picked, onMove: &move,
+        canMove: (TreeMove!Topic m) => m.atRoot || m.parent.name != "Locked");
+    t.expand("Layout");
+    t.expand("Input");
+    return t;
+}
+
+/// A file tree, a tree with entries that move and a generated tree of 200,000 items.
 Node treesPage()
 {
     FileNode root = fileTree(["README.md", "dub.sdl", ".gitignore", "core/dub.sdl", "core/source/dentrite/node.d",
@@ -2013,6 +2062,11 @@ Node treesPage()
             narrow(420, sized(h: 300)(panel(variant: "pane")(files))),
             label(() => opened.get.length > 0 ? "Opened " ~ opened.get : picked.get.length > 0
                 ? "Selected " ~ picked.get : "Double click a file to open it", "muted"),
+        )),
+        section("Entries that move", column(gap: 8)(
+            narrow(420, sized(h: 260)(panel(variant: "pane")(outline()))),
+            label("Drag an entry, or several picked with Ctrl or Shift. \"Locked\" takes none inside it. Escape "
+                ~ "cancels. Alt and the arrow keys move too.", "muted", wrap: true),
         )),
         section("Generated: 1,000 groups of 200 items", column(gap: 8)(
             narrow(420, sized(h: 220)(panel(variant: "pane")(big))),

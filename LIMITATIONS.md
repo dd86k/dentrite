@@ -135,7 +135,8 @@ Known gaps, by area.
 ## Widgets
 
 - Lists, trees, tables: type-ahead matches the text start only.
-- Trees: no drag and drop.
+- Trees: nodes move within one tree only, not to another tree or a list, and by
+  mouse or keyboard, not touch or pen.
 - Tables need a bounded height.
 - Virtual list: a width or theme change measures rows again, from the one at
   the top of the view.
