@@ -123,9 +123,10 @@ Known gaps, by area.
 - Touch sizes leave dock tab bars, scroll bars and text sizes as they are.
   Check boxes and radios get a bigger box but no taller row.
 - Touch selection handles are for retained text boxes and text areas, not
-  island text boxes. They follow the text one frame late, and dragging one to
-  the edge of a text area does not scroll it. There is no cut, copy or paste
-  bar, give the field a context menu for those.
+  island text boxes. They follow the text one frame late. There is no cut,
+  copy or paste bar, give the field a context menu for those.
+- Text boxes: a drag selection held still past the edge does not scroll on, by
+  touch handle or mouse. Text areas do.
 - Drag scrolling covers scroll views, tables and text areas. Tab strips and
   island scroll areas take the wheel only.
 - No overscroll bounce. A drag goes to the innermost view that can scroll
@@ -148,8 +149,7 @@ Known gaps, by area.
 - Split panes: two panes each, nest them for more. Touch reaches the divider
   from `ScrollStyle.touchReach` past its grab band.
 - Tab bars: no dragging between bars, use a dock for that. Moving a tab within
-  its bar takes a mouse, a pen or the keyboard, not touch. Shortened titles
-  are cut at a code point, which can split a character built from several.
+  its bar takes a mouse, a pen or the keyboard, not touch.
 - Spin boxes: plain decimals only, no units, separators or hex.
 - Tooltips: text only.
 - Links: a link is a whole label of its own. No links inside wrapped text, put
@@ -166,4 +166,3 @@ Known gaps, by area.
 ## Dock
 
 - Floating windows stay inside the main window.
-- Losing window focus mid-drag drops the tab.

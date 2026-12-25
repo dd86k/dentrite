@@ -24,6 +24,8 @@ interface HandleTarget
 {
     /// Moves the anchor end, or the caret end when `caretEnd`, to the text nearest window point `p`.
     void dragHandle(bool caretEnd, Point p);
+    /// Ends a handle drag, released or cancelled.
+    void dropHandle();
 }
 
 /// Pair of handles for one field: the anchor end first, then the caret end.
@@ -122,6 +124,7 @@ final class SelectionHandles : Updatable
         {
             return;
         }
+        bool held = knobs[0].pressed || knobs[1].pressed;
         bool anchorFirst = want[0].y < want[1].y || (want[0].y == want[1].y && want[0].x <= want[1].x);
         foreach (size_t i; 0 .. 2)
         {
@@ -134,6 +137,16 @@ final class SelectionHandles : Updatable
                 popups[i].markNeedsLayout();
             }
             Rect r = Rect(want[i].x, want[i].bottom, 0, 0);
+            bool blank = wanted[i] == false && held;
+            if (knobs[i].blank != blank)
+            {
+                knobs[i].blank = blank;
+                knobs[i].markNeedsPaint();
+            }
+            if (blank)
+            {
+                continue; // closing a popup closes those above it, maybe the held one
+            }
             if (wanted[i] == false)
             {
                 popups[i].close();
@@ -162,6 +175,16 @@ final class SelectionHandles : Updatable
         target.dragHandle(caretEnd, p);
     }
 
+    /// End of a handle drag.
+    private void drop()
+    {
+        target.dropHandle();
+        if (active)
+        {
+            tree.requestPaint();
+        }
+    }
+
     /// Caret box of an end as last placed.
     private Rect end(bool caretEnd) const
     {
@@ -176,6 +199,7 @@ private final class Knob : Node
     private SelectionHandles owner; /// pair it belongs to
     private bool caretEnd;          /// moves the caret end, else the anchor end
     private bool left;              /// hangs left of the stem, which is then at its right edge
+    private bool blank;             /// draws nothing, its end is out of view while the other is dragged
     private Point grab;             /// pointer minus the aim point at the press
 
     /// Knob of `owner` for the caret end when `caretEnd`.
@@ -198,6 +222,10 @@ private final class Knob : Node
     /// Stem at the edge toward the text, then a disc with its corner on that side squared.
     override void paint(ref PaintContext ctx, Point origin)
     {
+        if (blank)
+        {
+            return;
+        }
         HandleStyle s = ctx.style!HandleStyle();
         float stemX = left ? origin.x + s.radius * 2 - 2 : origin.x;
         float cornerX = left ? origin.x + s.radius : origin.x;
@@ -227,6 +255,7 @@ private final class Knob : Node
             return pressed;
         case PointerKind.up:
         case PointerKind.cancel:
+            owner.drop();
             return true;
         default:
             return false;

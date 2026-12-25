@@ -650,6 +650,11 @@ class TextBox : Node, Composer, HandleTarget
         touch();
     }
 
+    /// Nothing held between handle moves.
+    void dropHandle()
+    {
+    }
+
     /// True while touch selection handles show.
     bool handlesShown()
     {

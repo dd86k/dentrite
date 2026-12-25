@@ -212,7 +212,8 @@ What each part is for:
   in window coordinates, `bounds` gives the node's own rect. A node that
   saw the press gets the moves and the release. Inside a view that scrolls
   by dragging, a touch press arrives late, and a drag that starts after it
-  sends `cancel` and no release: undo what the press started there. A node
+  sends `cancel` and no release, as does the window losing focus: undo what
+  the press started there. A node
   that drags itself, such as a canvas, sets `drags` so its presses are not
   held back and drags its way stay with it.
 - `onKey` gets keys while focused. Return false for keys you do not use,

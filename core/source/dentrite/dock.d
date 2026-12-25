@@ -973,8 +973,8 @@ struct PaneContent
 /// Dragging a tab shows drop buttons over the stack under the pointer and near the sides of the main area.
 /// Dropping on a button docks the pane there, on a tab bar inserts the tab, anywhere else floats the pane in
 /// a window inside the view. A floating window moves by its tab bar, or by its tab when it holds one pane,
-/// which also docks it. It resizes by its border. Escape cancels a drag. `startMove` docks a pane by the arrow keys
-/// instead, `shiftTab` reorders tabs.
+/// which also docks it. It resizes by its border. Escape or losing window focus cancels a drag. `startMove` docks a
+/// pane by the arrow keys instead, `shiftTab` reorders tabs.
 final class DockView : Node, WindowKeys, AccessPartTree
 {
     DockSpace space;       /// dock layout shown
@@ -1640,6 +1640,13 @@ final class DockView : Node, WindowKeys, AccessPartTree
         {
             return false;
         }
+        revert();
+        return true;
+    }
+
+    /// Ends a drag with things back as they were at the press.
+    private void revert()
+    {
         if (mode == Drag.splitter)
         {
             grab.node.shares = dragShares;
@@ -1653,7 +1660,6 @@ final class DockView : Node, WindowKeys, AccessPartTree
         }
         reset();
         markNeedsLayout();
-        return true;
     }
 
     /// Number of items exposed to screen readers: per stack a tab list holding its tabs, then a pane named by the
@@ -2479,6 +2485,10 @@ final class DockView : Node, WindowKeys, AccessPartTree
             return true;
         case PointerKind.cancel:
             closing = DockHit.init;
+            if (mode != Drag.none)
+            {
+                revert();
+            }
             return true;
         default:
             return false;
@@ -3005,6 +3015,19 @@ unittest
     f.escape();
     f.t.flush();
     assert(f.nodes["source"].bounds.w == 500, "Escape put the splitter back");
+
+    f.send(PointerKind.down, Point(502, 300));
+    f.send(PointerKind.move, Point(602, 300));
+    f.send(PointerKind.cancel, Point(602, 300));
+    assert(f.nodes["source"].bounds.w == 500 && f.v.mode == Drag.none, "a cancel does too");
+
+    DockNode was = f.v.space.find("watch");
+    f.send(PointerKind.down, f.tab("watch", 1));
+    f.send(PointerKind.move, Point(200, 300));
+    assert(f.v.mode == Drag.tab);
+    f.send(PointerKind.cancel, Point(200, 300));
+    assert(f.v.mode == Drag.none && f.v.space.find("watch") is was && f.v.space.floating.length == 0,
+        "a cancelled tab stays in its stack");
 }
 
 // Dragging a tab onto a drop button docks it there, onto a tab bar inserts or reorders it.

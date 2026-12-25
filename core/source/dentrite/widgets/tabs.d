@@ -13,7 +13,7 @@ import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.searching : any;
 import std.math : abs, ceil, isInfinity, round;
 import std.string : stripRight;
-import std.utf : stride;
+import std.uni : graphemeStride;
 
 /// Look of a tab strip.
 struct TabsStyle
@@ -120,7 +120,7 @@ package(dentrite) struct TabLook
     float progressHeight; /// progress line thickness
 }
 
-/// `title` cut at a code point with an ellipsis added to fit `maxW`, whole when it fits or `maxW` is 0.
+/// `title` cut between graphemes with an ellipsis added to fit `maxW`, whole when it fits or `maxW` is 0.
 package(dentrite) string shortTitle(TextSystem t, FontKind font, float size, string title, float maxW)
 {
     if (maxW <= 0 || t.measure(font, size, title) <= maxW)
@@ -128,7 +128,7 @@ package(dentrite) string shortTitle(TextSystem t, FontKind font, float size, str
         return title;
     }
     size_t[] cuts;
-    for (size_t i = 0; i < title.length; i += stride(title, i))
+    for (size_t i = 0; i < title.length; i += graphemeStride(title, i))
     {
         cuts ~= i;
     }
@@ -1543,6 +1543,13 @@ unittest
     TabsStyle s = h.tree.style!TabsStyle();
     string cut = shortTitle(t, s.font, s.size, "A rather long file name.bin", 80);
     assert(cut.endsWith("…") && cut.length < 20 && t.measure(s.font, s.size, cut) <= 80);
+    string family = "👨‍👩‍👧"; // one character of five code points
+    foreach (int w; 10 .. 120)
+    {
+        string f = shortTitle(t, s.font, s.size, family ~ family ~ family ~ family, w);
+        f = f.endsWith("…") ? f[0 .. $ - "…".length] : f;
+        assert(f.length % family.length == 0, "families stay whole");
+    }
     assert(shortTitle(t, s.font, s.size, "c.bin", 80) == "c.bin" && shortTitle(t, s.font, s.size, cut, 0) == cut);
     assert(bar.tabRect(0).w == ceil(s.padX * 2 + t.measure(s.font, s.size, cut)));
     float marks = s.markGap + t.measure(s.font, s.size, "×2") + s.markGap + s.iconSize;

@@ -77,7 +77,7 @@ enum PointerKind
     up,     /// button released, sent to the node that saw the press
     enter,  /// became the hovered node
     leave,  /// stopped being the hovered node
-    cancel, /// the press was taken by a drag that scrolls, no release follows. Undo what the press started
+    cancel, /// the press was taken by a drag that scrolls or the window lost focus, no release follows. Undo it
 }
 
 /// Device behind a pointer event.

@@ -1464,12 +1464,12 @@ class Host : Services
             longArmed = false;
             mayTake = false;
             endComposition(focusNode);
+            sliding = false;
             if (captureNode !is null)
             {
-                PointerEvent up = PointerEvent(PointerKind.up, mouse, 1, 0, 0, source, pointerTime);
-                release(up);
+                PointerEvent c = cancelPress();
+                settle(c);
             }
-            sliding = false;
             tree.root.dismissAll();
             break;
         case EventKind.pointer:
@@ -1881,6 +1881,18 @@ class Host : Services
         return false;
     }
 
+    /// Cancels the press the captured node holds, and returns the event it got.
+    private PointerEvent cancelPress()
+    {
+        PointerEvent c = PointerEvent(PointerKind.cancel, mouse, 1, 0, 0, source, pointerTime);
+        Node n = captureNode;
+        captureNode = null;
+        n.onPointer(c);
+        n.pressed = false;
+        n.markNeedsPaint();
+        return c;
+    }
+
     /// Runs a touch or pen press held still, cancelling the press its node had: `Node.onLongPress` on the nodes
     /// under it that hear it, then the context menu unless one took it.
     private void openHeldMenu()
@@ -1893,11 +1905,7 @@ class Host : Services
         mayTake = false;
         if (captureNode !is null)
         {
-            PointerEvent c = PointerEvent(PointerKind.cancel, mouse, 1, 0, 0, source, pointerTime);
-            captureNode.onPointer(c);
-            captureNode.pressed = false;
-            captureNode.markNeedsPaint();
-            captureNode = null;
+            cancelPress();
         }
         for (Node n = reachableAt(longFrom.pos); n !is null; n = n.parent)
         {
@@ -3510,6 +3518,51 @@ unittest
     h.touchSized = true;
     h.frame();
     assert(b.size.h == small - 8 + 60, "the app's touch theme");
+}
+
+// Losing window focus cancels a held press: the button does not run, a slider goes back, and the release that
+// comes later does nothing.
+unittest
+{
+    import dentrite.containers : column, sized;
+    import dentrite.widgets.button : Button, button;
+    import dentrite.widgets.menu : menuHost;
+    import dentrite.widgets.slider : Slider, slider;
+
+    Host h = menuHost(200, 100);
+    scope (exit)
+    {
+        h.close();
+    }
+    int clicks;
+    Signal!float v = signal(0.25f);
+    Button b = button("Delete", () { ++clicks; });
+    Slider s = slider(v, 0f, 1f);
+    h.setRoot(column()(b, sized(w: 150)(s)));
+    h.frame();
+    Event lost = { kind: EventKind.focusLost };
+
+    Point p = b.bounds.pos + Point(5, 5);
+    h.inject(PointerKind.move, p);
+    h.inject(PointerKind.down, p);
+    assert(b.pressed);
+    h.handle(lost);
+    assert(clicks == 0 && b.pressed == false);
+    h.inject(PointerKind.up, p);
+    assert(clicks == 0, "the late release");
+    h.inject(PointerKind.down, p);
+    h.inject(PointerKind.up, p);
+    assert(clicks == 1, "the next click works");
+
+    Point mid = s.bounds.pos + Point(s.bounds.w / 2, s.bounds.h / 2);
+    h.inject(PointerKind.move, mid);
+    h.inject(PointerKind.down, mid);
+    h.inject(PointerKind.move, mid + Point(40, 0));
+    assert(v.peek > 0.5f);
+    h.handle(lost);
+    assert(v.peek == 0.25f);
+    h.inject(PointerKind.move, mid);
+    assert(v.peek == 0.25f, "no longer dragged");
 }
 
 // A parent's onKeyPreview sees keys before the focused text area, outer parents first.

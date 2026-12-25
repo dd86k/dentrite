@@ -65,6 +65,7 @@ struct TextAreaStyle
     float padY = 4;       /// vertical padding
     float minWidth = 240; /// width when the parent leaves the width open
     float minLines = 3;   /// height in lines without a bounded parent and with little text
+    float dragScroll = 50; /// milliseconds per step while a drag selection is held past the view
     float gutterPad = 8;  /// space either side of the line numbers
     FontKind font = FontKind.ui; /// text font
     float size = 13;      /// text size
@@ -333,8 +334,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private float goalX;            /// x that up and down aim for, NaN after other moves
     private TextPos upAt = noPos;   /// caret at a mid-word wrap that shows on the row it ends
     private bool reveal;            /// scroll the caret into view at the next paint
+    private bool revealAnchor;      /// `reveal` shows the anchor instead, as its handle moves
     private MonoTime blinkStart;    /// caret shown from here
     private bool dragging;          /// selecting with the pointer
+    private bool handleHeld;        /// selecting with a touch handle
+    private bool caretHeld;         /// the held drag moves the caret end, else the anchor end
+    private Point dragAt;           /// where the held drag aims, window coordinates
     private bool thumbHeld;         /// dragging the scroll thumb
     private float grabY = 0;        /// pointer y minus thumb top at grab
     private bool sideThumbHeld;     /// dragging the sideways scroll thumb
@@ -417,6 +422,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     {
         doc.unsubscribe(&edited);
         doc.unwatchStyle(&restyled);
+        endSelecting();
         hideHandles();
     }
 
@@ -1075,7 +1081,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         if (reveal && rows.length > 0)
         {
             reveal = false;
-            TextPos sc = shownCaret();
+            TextPos sc = revealAnchor ? anchor : shownCaret();
+            revealAnchor = false;
             size_t cr = rowOf(sc);
             float bar = scrollsSideways ? ctx.style!ScrollStyle().width + 2 : 0;
             // a row taller than the view shows its top
@@ -1085,7 +1092,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 float cx = xOf(sc, cr);
                 if (cx < scrollX)
                 {
-                    scrollX = max(0f, cx - tr.w / 4);
+                    scrollX = dragging || handleHeld ? cx : max(0f, cx - tr.w / 4);
                 }
                 else if (cx > scrollX + tr.w - 1)
                 {
@@ -1230,9 +1237,27 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             return;
         }
+        fling.stop();
+        handleHeld = true;
+        caretHeld = caretEnd;
+        selectTo(p);
+        scheduleDragScroll();
+    }
+
+    /// Stops scrolling for a handle let go.
+    void dropHandle()
+    {
+        endSelecting();
+    }
+
+    /// Moves the held end of the selection to the text under `p` and shows it. False if it was there already.
+    private bool selectTo(Point p)
+    {
+        dragAt = p;
         bool past;
         TextPos at = posUnder(p, past);
-        if (caretEnd)
+        bool moved = at != (caretHeld ? caret : anchor);
+        if (caretHeld)
         {
             place(anchor, at);
             upAt = past ? at : noPos;
@@ -1241,8 +1266,63 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             place(at, caret);
         }
+        revealAnchor = caretHeld == false;
+        reveal = true;
         goalX = float.nan;
         touch();
+        return moved;
+    }
+
+    /// Asks for `dragScroll` while a drag selection is held past the view, drops it otherwise.
+    private void scheduleDragScroll()
+    {
+        if (tree is null)
+        {
+            return;
+        }
+        TextAreaStyle s = style();
+        Rect view = textRect(bounds.pos, s);
+        if (scrollsSideways)
+        {
+            view.h -= tree.style!ScrollStyle().width + 2;
+        }
+        bool past = dragAt.y < view.y || dragAt.y > view.bottom
+            || (wrap == false && (dragAt.x < view.x || dragAt.x > view.right));
+        if (past == false || (dragging == false && handleHeld == false))
+        {
+            tree.cancelCall(this);
+            return;
+        }
+        // moves must not push the next step back
+        if (tree.hasCall(this) == false)
+        {
+            tree.callAt(this, MonoTime.currTime + msecs(cast(long) s.dragScroll), &dragScroll);
+        }
+    }
+
+    /// Steps a drag held past the view on, further the farther out it is, until the text ends.
+    private void dragScroll()
+    {
+        if (enabled == false || rows.length == 0 || (dragging == false && handleHeld == false))
+        {
+            return;
+        }
+        // wait for the layout or paint that catches up with the last change
+        if (rowsStale || reveal || selectTo(dragAt))
+        {
+            scheduleDragScroll();
+        }
+    }
+
+    /// Lets go of a drag selection.
+    private void endSelecting()
+    {
+        if (tree !is null && (dragging || handleHeld))
+        {
+            tree.cancelCall(this);
+        }
+        dragging = false;
+        handleHeld = false;
     }
 
     /// True while touch selection handles show.
@@ -1766,6 +1846,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             }
             place(from, at);
             dragging = e.clicks < 2;
+            caretHeld = true;
             goalX = float.nan;
             reveal = true;
             if (e.source != PointerSource.mouse && e.clicks == 2)
@@ -1803,17 +1884,13 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             }
             if (dragging)
             {
-                bool past;
-                TextPos at = posUnder(e.pos, past);
-                place(anchor, at);
-                upAt = past ? at : noPos;
-                reveal = true;
-                touch();
+                selectTo(e.pos);
+                scheduleDragScroll();
             }
             return dragging;
         case PointerKind.cancel:
         case PointerKind.up:
-            dragging = false;
+            endSelecting();
             thumbHeld = false;
             sideThumbHeld = false;
             markNeedsPaint();
@@ -3145,6 +3222,139 @@ unittest
     touch(PointerKind.down, 10);
     touch(PointerKind.up, 10);
     assert(h.focused is a && a.caret.line > 0, "a tap places the caret on a scrolled line");
+}
+
+// A drag selection held past the view keeps scrolling without moves, up, down and sideways, and stops at the end of
+// the text, back inside the view and on release.
+unittest
+{
+    import dentrite.containers : CrossAlign, column, sized;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.theme : Theme;
+    import dentrite.widgets.menu : menuHost;
+    import std.array : replicate;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.tree.theme = new Theme("[textarea]\ndragScroll = 0\n", "test");
+    TextArea a = textArea(signal("line\n".replicate(39) ~ "x".replicate(200)));
+    h.setRoot(column(cross: CrossAlign.start)(sized(w: 200, h: 100)(a)));
+    h.frame();
+    /// Draws `n` frames.
+    void frames(int n)
+    {
+        foreach (int i; 0 .. n)
+        {
+            h.frame();
+        }
+    }
+
+    Point inside = a.bounds.pos + Point(20, 40);
+    h.inject(PointerKind.move, inside);
+    h.inject(PointerKind.down, inside);
+    TextPos from = a.anchor;
+    h.inject(PointerKind.move, Point(inside.x, a.bounds.bottom + 5));
+    size_t first = a.caret.line;
+    frames(3);
+    assert(a.caret.line > first && a.scrollY > 0 && a.anchor == from, "held still it goes on");
+    h.inject(PointerKind.move, inside);
+    h.frame();
+    TextPos rest = a.caret;
+    frames(3);
+    assert(a.caret == rest && h.tree.hasCall(a) == false, "back inside it stops");
+
+    h.inject(PointerKind.move, Point(a.bounds.right + 20, a.bounds.bottom + 5));
+    frames(200);
+    assert(a.caret == TextPos(39, 200) && a.scrollX > 0 && h.tree.hasCall(a) == false, "down and right to the end");
+    h.inject(PointerKind.move, a.bounds.pos - Point(20, 20));
+    frames(200);
+    assert(a.caret == TextPos.init && a.scrollX == 0 && a.scrollY == 0 && h.tree.hasCall(a) == false,
+        "and back to the start");
+
+    h.inject(PointerKind.move, Point(inside.x, a.bounds.bottom + 5));
+    assert(h.tree.hasCall(a));
+    h.inject(PointerKind.up, Point(inside.x, a.bounds.bottom + 5));
+    assert(h.tree.hasCall(a) == false);
+    rest = a.caret;
+    frames(3);
+    assert(a.caret == rest, "the release stops it");
+}
+
+// A touch handle held past the view scrolls to the end it moves, and stays held as the text goes by.
+unittest
+{
+    import dentrite.containers : CrossAlign, column, sized;
+    import dentrite.host : Host;
+    import dentrite.overlay : Stage;
+    import dentrite.signals : signal;
+    import dentrite.theme : Theme;
+    import dentrite.widgets.menu : menuHost;
+    import std.array : replicate;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.tree.theme = new Theme("[textarea]\ndragScroll = 0\n", "test");
+    TextArea a = textArea(signal("line\n".replicate(39) ~ "line"));
+    h.setRoot(column(cross: CrossAlign.start)(sized(w: 200, h: 100)(a)));
+    h.frame();
+    Stage stage = cast(Stage) h.tree.root;
+    MonoTime t = MonoTime.currTime;
+    int ms;
+    /// Sends touch event `k` at `p`, 200 ms after the last.
+    void touch(PointerKind k, Point p, ubyte clicks = 1)
+    {
+        ms += 200;
+        h.inject(k, p, clicks, 1, 0, PointerSource.touch, t + ms.msecs);
+    }
+    /// Drags handle `i` to window y `y` and draws frames there.
+    void hold(size_t i, float y)
+    {
+        Rect k = stage.popups[i].bounds;
+        Point grab = Point(k.x + k.w / 2, k.y + k.h / 2);
+        touch(PointerKind.down, grab);
+        touch(PointerKind.move, Point(grab.x, y));
+        foreach (int n; 0 .. 100)
+        {
+            h.frame();
+        }
+    }
+
+    Point word = a.bounds.pos + Point(15, 40);
+    touch(PointerKind.down, word, 2);
+    touch(PointerKind.up, word, 2);
+    h.frame();
+    h.frame();
+    assert(a.handlesShown && stage.popups.length == 2);
+    TextPos from = a.anchor;
+
+    hold(1, a.bounds.bottom + 60);
+    assert(a.caret.line == 39 && a.anchor == from && h.tree.hasCall(a) == false, "caret end to the last line");
+    touch(PointerKind.up, Point(20, a.bounds.bottom + 60));
+    h.frame();
+    assert(a.handlesShown && stage.popups.length == 1, "the anchor end is out of view");
+
+    a.select(TextPos(39, 0), TextPos(39, 4));
+    a.showHandles();
+    h.frame();
+    h.frame();
+    assert(stage.popups.length == 2 && stage.popups[1].bounds.x < stage.popups[0].bounds.x, "the anchor knob is last");
+    hold(1, a.bounds.y - 30);
+    assert(a.anchor.line == 0 && a.caret == TextPos(39, 4) && a.scrollY == 0, "anchor end to the first line");
+    assert(a.handleHeld && stage.popups.length == 2, "still held, the other popup only hides");
+    touch(PointerKind.move, Point(20, a.bounds.bottom + 60));
+    assert(h.tree.hasCall(a));
+    touch(PointerKind.up, Point(20, a.bounds.bottom + 60));
+    assert(h.tree.hasCall(a) == false, "the release stops it");
+    h.frame();
+    h.frame();
+    assert(a.handlesShown && stage.popups.length == 1, "and closes the popup of the end out of view");
 }
 
 // Word selection takes the word holding the character at a byte, or ending there, else the run of other
