@@ -116,6 +116,47 @@ Node iniEditor(TextDocument doc)
     return textArea(doc, variant: "code", lineNumbers: true, highlighter: toDelegate(&lexIni));
 }
 
+/// Spans of a line of a note: `#` headings, code blocks between lines of backticks, and *emphasis*.
+TextSpan[] lexNote(string line, ref uint inCode)
+{
+    if (line.startsWith("```"))
+    {
+        inCode = 1 - inCode;
+        return [TextSpan.wholeLine("codeBlock")];
+    }
+    if (inCode == 1)
+    {
+        return [TextSpan.wholeLine("codeBlock")];
+    }
+    TextSpan[] spans;
+    if (line.startsWith("# "))
+    {
+        spans ~= TextSpan.wholeLine("heading1");
+    }
+    ptrdiff_t a = line.indexOf('*');
+    ptrdiff_t b = line.indexOf('*', a + 1);
+    if (a >= 0 && b > a)
+    {
+        spans ~= TextSpan(a, b + 1, Token.plain, "emphasis");
+    }
+    return spans;
+}
+
+/// Editor of note `doc`.
+Node noteEditor(TextDocument doc)
+{
+    return textArea(doc, wrap: true, highlighter: toDelegate(&lexNote));
+}
+
+// Whole line spans follow the state from line to line.
+unittest
+{
+    TextDocument d = new TextDocument("# A *b*\n```\n\n```\nc");
+    noteEditor(d);
+    assert(d.lineStyle(0) == "heading1" && d.spans(0) == [TextSpan(4, 7, Token.plain, "emphasis")]);
+    assert(d.lineStyle(2) == "codeBlock" && d.lineStyle(3) == "codeBlock" && d.lineStyle(4) is null);
+}
+
 /// Widgets write their signals, and bindings read them.
 unittest
 {

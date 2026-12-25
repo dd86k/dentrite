@@ -1508,8 +1508,7 @@ Node textAreasPage()
 {
     Signal!string notes = signal("Text areas hold several lines. This one wraps long lines at spaces and grows "
         ~ "with its text, since the page gives it no height.\n\nTry Ctrl+Z after typing.");
-    Signal!string prose = signal("Run `dub test` before a push. ==Do not skip it==, CI takes longer to say the same. "
-        ~ "Filed under #build and #habits.");
+    Signal!string prose = signal(sampleNote);
     Signal!string code = signal(sampleCode);
     Signal!string log = signal(sampleLog);
     Signal!string draft = signal("Tick the box to edit this text.");
@@ -1529,8 +1528,8 @@ Node textAreasPage()
             narrow(480, textArea(notes, placeholder: "Notes", wrap: true)),
             label(() => format("%d lines, %d characters", notes.get.count('\n') + 1, notes.get.length), "muted"),
         )),
-        section("Named span styles: code, marked and a tag style of the gallery theme",
-            narrow(480, textArea(prose, wrap: true, highlighter: toDelegate(&lexNote)))),
+        section("Named span styles on spans and whole lines, with a tag style of the gallery theme",
+            narrow(560, textArea(prose, wrap: true, highlighter: toDelegate(&lexNote)))),
         section("Code: highlighting, marks with tooltips, line numbers, Tab indents with spaces",
             column(gap: 8, cross: CrossAlign.start)(
                 checkbox(ligatures, "Ligatures", tooltip: "Code ligatures such as => and == in the mono font"),
@@ -1575,10 +1574,10 @@ TextSpan[] lexD(string l, ref uint state)
         ptrdiff_t e = l.indexOf("*/");
         if (e < 0)
         {
-            return [TextSpan(0, l.length, Token.comment)];
+            return [TextSpan(0, l.length, Token.comment, "emphasis")];
         }
         i = e + 2;
-        o ~= TextSpan(0, i, Token.comment);
+        o ~= TextSpan(0, i, Token.comment, "emphasis");
         state = 0;
     }
     while (i < l.length)
@@ -1588,7 +1587,7 @@ TextSpan[] lexD(string l, ref uint state)
         string rest = l[i .. $];
         if (rest.length >= 2 && rest[0 .. 2] == "//")
         {
-            o ~= TextSpan(i, l.length, Token.comment);
+            o ~= TextSpan(i, l.length, Token.comment, "emphasis");
             break;
         }
         if (rest.length >= 2 && rest[0 .. 2] == "/*")
@@ -1596,12 +1595,12 @@ TextSpan[] lexD(string l, ref uint state)
             ptrdiff_t e = rest[2 .. $].indexOf("*/");
             if (e < 0)
             {
-                o ~= TextSpan(i, l.length, Token.comment);
+                o ~= TextSpan(i, l.length, Token.comment, "emphasis");
                 state = 1;
                 break;
             }
             i += e + 4;
-            o ~= TextSpan(st, i, Token.comment);
+            o ~= TextSpan(st, i, Token.comment, "emphasis");
             continue;
         }
         if (c == '"' || c == '\'' || c == '`')
@@ -1644,20 +1643,59 @@ TextSpan[] lexD(string l, ref uint state)
     return o;
 }
 
-/// Spans of a line of prose: code in backticks, marked text between `==` and `#tags`.
+/// Spans of a line of a Markdown note: headings, code blocks, and styled stretches in a line. `state` is 1 inside
+/// a code block.
 TextSpan[] lexNote(string l, ref uint state)
 {
+    import std.algorithm.searching : startsWith;
     import std.regex : ctRegex, matchAll;
 
-    TextSpan[] o;
-    foreach (m; l.matchAll(ctRegex!"`[^`]+`|==[^=]+==|#[a-z]+"))
+    bool fence = l.startsWith("```");
+    if (fence || state == 1)
     {
-        size_t from = m.pre.length;
-        string name = m.hit[0] == '`' ? "code" : m.hit[0] == '=' ? "marked" : "tag";
-        o ~= TextSpan(from, from + m.hit.length, Token.plain, name);
+        state = fence ? 1 - state : state;
+        return [TextSpan.wholeLine("codeBlock"), TextSpan(0, fence ? l.length : 0, Token.comment)];
+    }
+    TextSpan[] o;
+    foreach (size_t i, string mark; ["# ", "## ", "### "])
+    {
+        if (l.startsWith(mark))
+        {
+            o = [TextSpan.wholeLine(["heading1", "heading2", "heading3"][i]), TextSpan(0, i + 1, Token.comment)];
+        }
+    }
+    static immutable string[2][] styles = [["`", "code"], ["==", "marked"], ["***", "strongEmphasis"],
+        ["**", "strong"], ["*", "emphasis"], ["~~", "struck"], ["#", "tag"], ["http", "link"]];
+    foreach (m; l.matchAll(
+        ctRegex!`\x60[^\x60]+\x60|==[^=]+==|\*{3}[^*]+\*{3}|\*{2}[^*]+\*{2}|\*[^*]+\*|~~[^~]+~~|#[a-z]+|https?://\S+`))
+    {
+        foreach (ref const string[2] s; styles)
+        {
+            if (m.hit.startsWith(s[0]))
+            {
+                o ~= TextSpan(m.pre.length, m.pre.length + m.hit.length, Token.plain, s[1]);
+                break;
+            }
+        }
     }
     return o;
 }
+
+/// Markdown for the note sample.
+enum sampleNote = q"EOS
+# Release notes for `0.9`
+Text can be **strong**, *emphasized*, ***both***, ~~struck~~ or ==marked==, with `code` in a line.
+## Before a push
+Run the tests, CI takes *much* longer to say the same. Filed under #build and #habits.
+```
+dub test
+dub build -b release
+
+git push
+```
+### See also
+https://code.dlang.org
+EOS"[0 .. $ - 1];
 
 /// Range of the first `text` in `d`, for the sample marks.
 TextRange firstRange(TextDocument d, string text)

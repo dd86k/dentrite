@@ -266,8 +266,23 @@ features = noContextual | noLigatures
 [span.code]
 fill = fade(gray.100, 12%)
 
+[span.codeBlock]
+fill = fade(gray.100, 6%)
+
 [span.marked]
 fill = #f5c51855
+
+[span.link]
+text = blue.400
+
+[span.heading1]
+text = gray.100
+
+[span.heading2]
+text = gray.100
+
+[span.heading3]
+text = gray.100
 
 # Tags on the Text areas page.
 [span.tag]

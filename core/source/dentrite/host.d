@@ -628,6 +628,19 @@ final class App
         return texts[0].addFont(f);
     }
 
+    /// Sets the faces that strong and italic text in slot `kind` draws with and lays every window out again, see
+    /// `TextSystem.setFaces`. Throws if one is not a font, keeping the old ones.
+    void setFaces(FontKind kind, FontFile strong = FontFile.init, FontFile italic = FontFile.init,
+        FontFile strongItalic = FontFile.init)
+    {
+        texts[0].setFaces(kind, strong, italic, strongItalic);
+        foreach (Host h; hosts)
+        {
+            h.tree.restyle();
+            h.requestFrame();
+        }
+    }
+
     /// System light or dark appearance, `unknown` when the platform does not say. Effects reading it rerun when
     /// the system switches.
     ColorScheme colorScheme()
@@ -2243,6 +2256,13 @@ class Host : Services
     FontKind addFont(FontFile f)
     {
         return app.addFont(f);
+    }
+
+    /// Sets the faces that strong and italic text in slot `kind` draws with in every window, see `App.setFaces`.
+    void setFaces(FontKind kind, FontFile strong = FontFile.init, FontFile italic = FontFile.init,
+        FontFile strongItalic = FontFile.init)
+    {
+        app.setFaces(kind, strong, italic, strongItalic);
     }
 
     /// System light or dark appearance, see `App.colorScheme`.

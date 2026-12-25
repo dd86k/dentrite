@@ -152,10 +152,55 @@ Node iniEditor(TextDocument doc)
 }
 ```
 
-A span can also name a style, `TextSpan(0, 4, Token.plain, "code")`, whose
-background and text color come from the theme's `[span.code]` section. `code`
-and `marked` are built in. Other names are variants the app adds, see
+A span can also name a style, `TextSpan(0, 4, Token.plain, "code")`, from the
+theme's `[span.code]` section. A style sets a background, a text color, an
+underline or a strike, and the font: `scale`, `mono`, `strong` and `italic`.
+`TextSpan.wholeLine(name)` styles the line under its other spans, so emphasis in
+a heading is as large as the heading. Its background fills the width of the text
+area, on empty lines too:
+
+<!-- src="examples/source/guide/widgets.d" from="TextSpan[] lexNote(" -->
+```d
+/// Spans of a line of a note: `#` headings, code blocks between lines of backticks, and *emphasis*.
+TextSpan[] lexNote(string line, ref uint inCode)
+{
+    if (line.startsWith("```"))
+    {
+        inCode = 1 - inCode;
+        return [TextSpan.wholeLine("codeBlock")];
+    }
+    if (inCode == 1)
+    {
+        return [TextSpan.wholeLine("codeBlock")];
+    }
+    TextSpan[] spans;
+    if (line.startsWith("# "))
+    {
+        spans ~= TextSpan.wholeLine("heading1");
+    }
+    ptrdiff_t a = line.indexOf('*');
+    ptrdiff_t b = line.indexOf('*', a + 1);
+    if (a >= 0 && b > a)
+    {
+        spans ~= TextSpan(a, b + 1, Token.plain, "emphasis");
+    }
+    return spans;
+}
+```
+
+Spans of a line do not overlap. Text that is both strong and emphasized takes a
+style of its own, `strongEmphasis`. The built-in names are in
+`SpanStyle.Variants`, others are variants the app adds, see
 [chapter 8](08-themes.md).
+
+Without an italic font, italic text is the upright font slanted. Weights are
+never made up: strong `ui` text uses `uiStrong`, and strong `mono` text looks
+regular until it has a font. `setFaces` gives a slot the real faces:
+
+```d
+w.setFaces(FontKind.ui, italic: FontFile("Inter-Italic.otf"), strongItalic: FontFile("Inter-SemiBoldItalic.otf"));
+w.setFaces(FontKind.mono, strong: findFont("JetBrains Mono", FontWeight.bold));
+```
 
 ## Accessibility
 

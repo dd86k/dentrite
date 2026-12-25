@@ -1,8 +1,9 @@
 /// Multi-line text editor over a `TextDocument` or a string signal: word wrap or sideways scrolling, selection,
 /// clipboard, undo, an optional line number gutter, and the colors and marks of the document.
 ///
-/// Each line is shaped once and cut into rows, one per line without wrapping, so carets, selection and painting
-/// work on rows. Only the rows in view are painted. Input method text is shaped
+/// Each line is shaped once, in the fonts its spans ask for, and cut into rows, one per line without wrapping, so
+/// carets, selection and painting work on rows. Every line is highlighted before layout, since span fonts change
+/// where it wraps. Only the rows in view are painted. Input method text is shaped
 /// into the caret's line for display only, so positions after the caret on that line are off while composing.
 module dentrite.widgets.textarea;
 
@@ -80,8 +81,10 @@ struct TextAreaStyle
     }
 }
 
-/// Look of the spans that name it in `TextSpan.style`. An app adds names with `Variants!(SpanStyle, "tag")` and a
-/// `[span.tag]` section in its theme.
+/// Look of the spans and whole lines that name it in `TextSpan.style`. An app adds names with
+/// `Variants!(SpanStyle, "tag")` and a `[span.tag]` section in its theme. Spans add to the style of their line: code
+/// in a strong heading is strong, and `scale` multiplies.
+/// NOTE: `strong` needs a font set with `Host.setFaces`, except on `ui` text. `italic` without one is slanted.
 struct SpanStyle
 {
     enum section = "span"; /// section name in theme files
@@ -89,13 +92,28 @@ struct SpanStyle
     /// Variants theme files can style as `[section.variant]`.
     enum Variants
     {
-        code,   /// code inside prose
-        marked, /// highlighter pen
+        code,           /// code inside prose
+        marked,         /// highlighter pen
+        strong,         /// bold
+        emphasis,       /// italic
+        strongEmphasis, /// bold italic
+        struck,         /// crossed out
+        link,           /// link text
+        heading1,       /// largest heading, for whole lines
+        heading2,       /// second heading
+        heading3,       /// smallest heading
+        codeBlock,      /// lines of a code block, for whole lines
     }
 
     Color fill;       /// background, none when transparent
     Color text;       /// text color, the one of the token when transparent
     float radius = 3; /// corner radius of the background
+    float scale = 1;  /// size, times that of the text around
+    bool mono;        /// in the `mono` font
+    bool strong;      /// in the strong face of the font
+    bool italic;      /// in the italic face of the font
+    bool underline;   /// line under the text
+    bool strike;      /// line through the text
 
     /// Look of `variant` without a theme.
     static void applyVariant(ref SpanStyle s, string variant)
@@ -104,6 +122,40 @@ struct SpanStyle
         {
         case "code":
             s.fill = Color(0xff, 0xff, 0xff, 0x1a);
+            s.mono = true;
+            break;
+        case "codeBlock":
+            s.fill = Color(0xff, 0xff, 0xff, 0x0d);
+            s.mono = true;
+            break;
+        case "strong":
+            s.strong = true;
+            break;
+        case "emphasis":
+            s.italic = true;
+            break;
+        case "strongEmphasis":
+            s.strong = true;
+            s.italic = true;
+            break;
+        case "struck":
+            s.strike = true;
+            break;
+        case "link":
+            s.text = Color(0x4c, 0x8d, 0xf6, 0xff);
+            s.underline = true;
+            break;
+        case "heading1":
+            s.strong = true;
+            s.scale = 1.6;
+            break;
+        case "heading2":
+            s.strong = true;
+            s.scale = 1.35;
+            break;
+        case "heading3":
+            s.strong = true;
+            s.scale = 1.15;
             break;
         case "marked":
             s.fill = Color(0xf5, 0xc5, 0x18, 0x55);
@@ -167,6 +219,39 @@ private const(TextSpan) spanAt(const(TextSpan)[] sp, size_t b)
     return lo > 0 && b < sp[lo - 1].to ? sp[lo - 1] : TextSpan.init;
 }
 
+/// Shaped line and what it was shaped from.
+private struct LineShape
+{
+    ShapedRun run;           /// glyphs, null until shaped
+    const(TextSpan)[] spans; /// spans `parts` came from
+    string style;            /// line style `font` and `size` came from
+    FontSpan[] parts;        /// bytes as shown in a font or size of their own
+    FontKind font;           /// slot of the rest
+    float size = 0;          /// size of the rest
+
+    /// Size of the text at byte `b` as shown.
+    float sizeAt(size_t b) const
+    {
+        foreach (ref const FontSpan p; parts)
+        {
+            if (b >= p.from && b < p.to)
+            {
+                return p.size;
+            }
+        }
+        return size;
+    }
+}
+
+/// How a stretch of glyphs draws.
+private struct Ink
+{
+    Color color;    /// text color, also of the lines
+    bool underline; /// line under it
+    bool strike;    /// line through it
+    float size = 0; /// text size with a line, for its place and width
+}
+
 /// Position no caret reaches.
 private enum TextPos noPos = TextPos(size_t.max, 0);
 
@@ -220,14 +305,14 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private TextPos caretAt;        /// caret position
     private TextPos anchorAt;       /// other end of the selection, equal to `caretAt` for none
     private Signal!TextSelection sel; /// `anchorAt` and `caretAt` for effects
-    private ShapedRun[] runs;       /// shaped line, null until shaped
+    private LineShape[] shapes;     /// every line, shaped
     private Row[] rows;             /// rows of every line
     private size_t[] firstRow;      /// first row of each line
     private float widest = 0;       /// widest line, logical
     private float rowsWidth = -1;   /// wrap width the rows were made for, physical
     private bool rowsStale = true;  /// text changed since the rows were made
-    private uint styleSeen;         /// tree style version the runs belong to
-    private float pppSeen = 0;      /// scale the runs belong to
+    private uint styleSeen;         /// tree style version the shapes belong to
+    private float pppSeen = 0;      /// scale the shapes belong to
     private float scrollX = 0;      /// sideways scroll
     private float scrollY = 0;      /// vertical scroll
     private float goalX;            /// x that up and down aim for, NaN after other moves
@@ -260,7 +345,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         textKind = TextKind.multiline;
         longPress = true;
         cursor = CursorShape.text;
-        runs = new ShapedRun[doc.lineCount];
+        shapes = new LineShape[doc.lineCount];
         sel = signal(TextSelection.init);
     }
 
@@ -307,7 +392,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     override void onAttach()
     {
         doc.subscribe(&edited);
-        doc.watchStyle(&markNeedsPaint);
+        doc.watchStyle(&restyled);
         place(clampPos(anchor), clampPos(caret));
         linesChanged();
     }
@@ -316,15 +401,26 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     override void onDetach()
     {
         doc.unsubscribe(&edited);
-        doc.unwatchStyle(&markNeedsPaint);
+        doc.unwatchStyle(&restyled);
         hideHandles();
+    }
+
+    /// Paints again, and lays out again when `spans` changed, as they set fonts.
+    private void restyled(bool spans)
+    {
+        if (spans)
+        {
+            rowsStale = true;
+            markNeedsLayout();
+        }
+        markNeedsPaint();
     }
 
     /// Moves the selection and drops the shaped lines an edit of the document touched.
     private void edited(ref const TextEdit e)
     {
         size_t n = e.end.line - e.removed.start.line + 1;
-        replaceInPlace(runs, e.removed.start.line, e.removed.end.line + 1, new ShapedRun[n]);
+        replaceInPlace(shapes, e.removed.start.line, e.removed.end.line + 1, new LineShape[n]);
         place(e.map(anchor), e.map(caret));
         rowsStale = true;
         markNeedsLayout();
@@ -490,7 +586,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 lineStart += lines[rows[r - 1].line].length + 1;
             }
-            float[] edges = runs[row.line].charEdges(row.start, row.end, row.x0, ppp);
+            float[] edges = shapes[row.line].run.charEdges(row.start, row.end, row.x0, ppp);
             size_t to = lineStart + row.end;
             if ((r + 1 == rows.length || rows[r + 1].line != row.line) && row.line + 1 < lines.length)
             {
@@ -549,7 +645,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     /// Marks the shaped lines and rows stale after the lines changed.
     private void linesChanged()
     {
-        runs = new ShapedRun[lines.length];
+        shapes = new LineShape[lines.length];
         rowsStale = true;
         markNeedsLayout();
         markNeedsPaint();
@@ -606,6 +702,69 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             max(0f, size.h - s.padY * 2));
     }
 
+    /// Look of span style `name`, a plain one for null.
+    private SpanStyle look(string name)
+    {
+        return name.length == 0 ? SpanStyle.init : tree.style!SpanStyle(name);
+    }
+
+    /// Shapes line `i` in the fonts of its spans, unless they are as before.
+    private void shapeLine(size_t i, const ref TextAreaStyle s)
+    {
+        LineShape* l = &shapes[i];
+        const(TextSpan)[] sp = doc.spans(i);
+        string name = doc.lineStyle(i);
+        if (l.run !is null && l.spans is sp && l.style == name)
+        {
+            return;
+        }
+        l.spans = sp;
+        l.style = name;
+        TextSystem t = tree.text;
+        SpanStyle whole = look(name);
+        /// Slot of spans that look like `p` on this line.
+        FontKind slotOf(ref const SpanStyle p)
+        {
+            return t.faceOf(whole.mono || p.mono ? FontKind.mono : s.font, whole.strong || p.strong,
+                whole.italic || p.italic);
+        }
+
+        FontKind font = slotOf(whole);
+        float size = max(1f, s.size * whole.scale);
+        FontSpan[] parts;
+        foreach (ref const TextSpan p; sp)
+        {
+            if (p.style.length == 0)
+            {
+                continue;
+            }
+            SpanStyle own = look(p.style);
+            FontSpan f = FontSpan(shownPos(TextPos(i, p.from)).col, shownPos(TextPos(i, p.to - 1)).col + 1,
+                slotOf(own), max(1f, size * own.scale));
+            if (f.font == font && f.size == size)
+            {
+                continue;
+            }
+            if (parts.length > 0 && parts[$ - 1].to == f.from && parts[$ - 1].font == f.font
+                && parts[$ - 1].size == f.size)
+            {
+                parts[$ - 1].to = f.to;
+                continue;
+            }
+            parts ~= f;
+        }
+        if (l.run !is null && l.font == font && l.size == size && l.parts == parts)
+        {
+            return;
+        }
+        l.font = font;
+        l.size = size;
+        l.parts = parts;
+        string text = shownLine(i);
+        l.run = parts.length == 0 ? t.shape(font, size, text, s.features)
+            : t.shapeMixed(font, size, text, parts, s.features);
+    }
+
     /// Shapes stale lines and cuts them into rows for text `w` logical pixels wide.
     private void makeRows(float w)
     {
@@ -615,7 +774,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             styleSeen = tree.styleVersion;
             pppSeen = t.ppp;
-            runs = new ShapedRun[lines.length];
+            shapes = new LineShape[lines.length];
             rowsStale = true;
         }
         float wrapW = wrap ? max(1f, w * t.ppp) : float.infinity;
@@ -631,27 +790,41 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         float lh = t.lineHeight(s.font, s.size);
         float asc = t.ascent(s.font, s.size);
         float wide = 0;
+        /// Adds `row` of line `l`, as tall as its largest text. Line metrics are those of the line's font.
+        void add(Row row, ref const LineShape l)
+        {
+            float size = l.size;
+            foreach (ref const FontSpan p; l.parts)
+            {
+                if (p.from < row.end && p.to > row.start)
+                {
+                    size = max(size, p.size);
+                }
+            }
+            bool plain = size == s.size && l.font == s.font;
+            row.h = plain ? lh : t.lineHeight(l.font, size);
+            row.asc = plain ? asc : t.ascent(l.font, size);
+            rows ~= row;
+        }
+
         foreach (size_t i; 0 .. lines.length)
         {
-            string line = shownLine(i);
-            if (runs[i] is null)
-            {
-                runs[i] = t.shape(s.font, s.size, line, s.features);
-            }
-            ShapedRun r = runs[i];
+            shapeLine(i, s);
+            ShapedRun r = shapes[i].run;
+            size_t length = r.text.length;
             wide = max(wide, r.width);
             firstRow[i] = rows.length;
             if (wrap == false)
             {
-                rows ~= Row(i, 0, r.glyphs.length, 0, line.length, 0, 0, lh, asc);
+                add(Row(i, 0, r.glyphs.length, 0, length), shapes[i]);
                 continue;
             }
             Line[] ls = .wrap(r, wrapW);
             foreach (size_t k, ref Line l; ls)
             {
                 size_t start = k == 0 ? 0 : r.clusters[l.first];
-                size_t end = k + 1 < ls.length ? r.clusters[l.last] : line.length;
-                rows ~= Row(i, l.first, l.last, start, end, l.x0, 0, lh, asc);
+                size_t end = k + 1 < ls.length ? r.clusters[l.last] : length;
+                add(Row(i, l.first, l.last, start, end, l.x0), shapes[i]);
             }
         }
         widest = wide / t.ppp;
@@ -739,7 +912,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     /// Logical x of `p` on row `r`, from the row start.
     private float xOf(TextPos p, size_t r)
     {
-        return (runs[p.line].caretX(p.col) - rows[r].x0) / tree.text.ppp;
+        return (shapes[p.line].run.caretX(p.col) - rows[r].x0) / tree.text.ppp;
     }
 
     /// Position on row `r` nearest to logical x `x` from the row start. `past` is set when `x` is past the
@@ -747,7 +920,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private TextPos posAt(size_t r, float x, out bool past)
     {
         Row row = rows[r];
-        ShapedRun run = runs[row.line];
+        ShapedRun run = shapes[row.line].run;
         float px = x * tree.text.ppp + row.x0;
         foreach (size_t i; row.first .. row.last)
         {
@@ -900,6 +1073,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         TextPos end = TextPos(caret.line, caret.col + composing.length);
         Rect clip = Rect(tr.x, r.y + 1, tr.w, r.h - 2);
         const(TextMark)[] shown = firstVis < lastVis ? marksOn(rows[firstVis].line, rows[lastVis - 1].line) : null;
+        if (enabled)
+        {
+            ctx.clipped(Rect(r.x + g, r.y + 1, max(0f, r.w - g - 1), r.h - 2), {
+                paintLineFills(ctx, firstVis, lastVis, Rect(tr.x, tr.y - sy, tr.w, tr.h), s);
+            });
+        }
         ctx.clipped(clip, {
             if (lines.length == 1 && lines[0].length == 0 && placeholder.length > 0)
             {
@@ -910,21 +1089,15 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 Row row = rows[k];
                 float y = tr.y + row.y - sy;
-                const(TextSpan)[] sp = enabled ? doc.spans(row.line) : null;
-                paintFills(ctx, k, sp, Point(x0, y));
+                if (enabled)
+                {
+                    paintFills(ctx, k, Point(x0, y));
+                }
                 if (focused && a != b)
                 {
                     paintSelection(ctx, k, a, b, Point(x0, y), s);
                 }
-                if (sp.length == 0)
-                {
-                    ctx.list.text(runs[row.line], Point(x0, y + row.asc), enabled ? s.text : s.textDisabled, row.first,
-                        row.last);
-                }
-                else
-                {
-                    paintTokens(ctx, k, sp, Point(x0, y + row.asc), s);
-                }
+                paintText(ctx, k, Point(x0, y + row.asc), s);
                 paintMarks(ctx, k, shown, Point(x0, y), s);
                 if (composing.length > 0 && row.line == caret.line)
                 {
@@ -1122,10 +1295,46 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return TextPos(p.line, p.col + composing.length);
     }
 
-    /// Backgrounds of spans `sp` on row `k`, whose top left is `at`. Touching spans of one style share theirs.
-    private void paintFills(ref PaintContext ctx, size_t k, const(TextSpan)[] sp, Point at)
+    /// Backgrounds of the line styles of rows `first .. last`, one for touching lines of a style, a little wider than
+    /// the text. `text` is where the text area shows it, moved up by the scroll.
+    private void paintLineFills(ref PaintContext ctx, size_t first, size_t last, Rect text, const ref TextAreaStyle s)
+    {
+        size_t k = first;
+        while (k < last)
+        {
+            size_t from = k;
+            string name = doc.lineStyle(rows[from].line);
+            while (k < last && doc.lineStyle(rows[k].line) == name)
+            {
+                ++k;
+            }
+            SpanStyle own = look(name);
+            if (own.fill.a == 0)
+            {
+                continue;
+            }
+            float top = rows[from].y;
+            float bottom = rows[k - 1].bottom;
+            // corners of a block that goes on out of view stay out of view
+            if (from > 0 && doc.lineStyle(rows[from - 1].line) == name)
+            {
+                top -= s.padY + own.radius;
+            }
+            if (k < rows.length && doc.lineStyle(rows[k].line) == name)
+            {
+                bottom += s.padY + own.radius;
+            }
+            float side = round(s.padX / 2);
+            ctx.list.rect(Rect(text.x - side, text.y + top, text.w + side * 2, bottom - top), own.fill, own.radius);
+        }
+    }
+
+    /// Backgrounds of the spans on row `k`, whose top left is `at`, as tall as their text. Touching spans of one
+    /// style share theirs.
+    private void paintFills(ref PaintContext ctx, size_t k, Point at)
     {
         Row row = rows[k];
+        const(TextSpan)[] sp = doc.spans(row.line);
         size_t i;
         while (i < sp.length)
         {
@@ -1140,70 +1349,103 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 continue;
             }
-            SpanStyle look = ctx.style!SpanStyle(name);
+            SpanStyle own = look(name);
             // by the last byte, so input method text right after the span stays out of it
             size_t a = max(shownPos(TextPos(row.line, from)).col, row.start);
             size_t b = min(shownPos(TextPos(row.line, to - 1)).col + 1, row.end);
-            if (look.fill.a > 0 && a < b)
+            if (own.fill.a > 0 && a < b)
             {
+                const(LineShape)* l = &shapes[row.line];
+                float size = l.sizeAt(a);
+                float y = round(at.y + row.asc - ctx.text.ascent(l.font, size));
                 float xa = round(xOf(TextPos(row.line, a), k));
                 float xb = round(xOf(TextPos(row.line, b), k));
-                ctx.list.rect(Rect(at.x + xa, at.y, xb - xa, row.h), look.fill, look.radius);
+                ctx.list.rect(Rect(at.x + xa, y, xb - xa, ctx.text.lineHeight(l.font, size)), own.fill, own.radius);
             }
         }
     }
 
-    /// Glyphs of row `k` in the colors of spans `sp` of its line, the first glyph at `at` on the baseline.
-    private void paintTokens(ref PaintContext ctx, size_t k, const(TextSpan)[] sp, Point at,
-        const ref TextAreaStyle s)
+    /// Glyphs of row `k` in the colors of its spans, with their underlines and strikes, the first glyph at `at` on
+    /// the baseline. While disabled every color is the disabled one.
+    private void paintText(ref PaintContext ctx, size_t k, Point at, const ref TextAreaStyle s)
     {
         Row row = rows[k];
-        ShapedRun run = runs[row.line];
-        float ppp = ctx.text.ppp;
-        string lookName; // style `look` is of
-        SpanStyle look;
-        /// Color of glyph `g`.
-        Color colorOf(size_t g)
-        {
-            const(TextSpan) at = spanAt(sp, sourceByte(row.line, run.clusters[g]));
-            if (at.style.length > 0)
-            {
-                if (at.style != lookName)
-                {
-                    lookName = at.style;
-                    look = ctx.style!SpanStyle(lookName);
-                }
-                if (look.text.a > 0)
-                {
-                    return look.text;
-                }
-            }
-            return tokenColor(at.token, s);
-        }
-
-        /// Draws glyphs `from .. to` in `c`.
-        void draw(size_t from, size_t to, Color c)
-        {
-            ctx.list.text(run, Point(at.x + (run.pens[from] - run.pens[row.first]) / ppp, at.y), c, from, to);
-        }
-
         if (row.first >= row.last)
         {
             return;
         }
-        size_t from = row.first;
-        Color c = colorOf(from);
-        foreach (size_t g; row.first + 1 .. row.last)
+        const(TextSpan)[] sp = doc.spans(row.line);
+        ShapedRun run = shapes[row.line].run;
+        float ppp = ctx.text.ppp;
+        SpanStyle whole = look(doc.lineStyle(row.line));
+        string ownName; // style `own` is of
+        SpanStyle own;
+        /// How glyph `g` draws.
+        Ink inkOf(size_t g)
         {
-            Color gc = colorOf(g);
-            if (gc != c)
+            const(TextSpan) span = spanAt(sp, sourceByte(row.line, run.clusters[g]));
+            if (span.style != ownName)
             {
-                draw(from, g, c);
-                from = g;
-                c = gc;
+                ownName = span.style;
+                own = look(ownName);
+            }
+            Ink ink = Ink(s.text, whole.underline || own.underline, whole.strike || own.strike);
+            if (ink.underline || ink.strike)
+            {
+                ink.size = shapes[row.line].sizeAt(run.clusters[g]);
+            }
+            if (enabled == false)
+            {
+                ink.color = s.textDisabled;
+            }
+            else if (own.text.a > 0)
+            {
+                ink.color = own.text;
+            }
+            else if (span.token != Token.plain)
+            {
+                ink.color = tokenColor(span.token, s);
+            }
+            else if (whole.text.a > 0)
+            {
+                ink.color = whole.text;
+            }
+            return ink;
+        }
+
+        /// Draws glyphs `from .. to` with `ink`.
+        void draw(size_t from, size_t to, Ink ink)
+        {
+            float x = at.x + (run.pens[from] - run.pens[row.first]) / ppp;
+            ctx.list.text(run, Point(x, at.y), ink.color, from, to);
+            float end = at.x + ((to < run.pens.length ? run.pens[to] : run.width) - run.pens[row.first]) / ppp;
+            Rect line = Rect(round(x), 0, round(end) - round(x), max(1f, round(ink.size / 14)));
+            if (ink.underline)
+            {
+                line.y = round(at.y + ink.size * 0.12f);
+                ctx.list.rect(line, ink.color);
+            }
+            if (ink.strike)
+            {
+                line.y = round(at.y - ink.size * 0.3f);
+                ctx.list.rect(line, ink.color);
             }
         }
-        draw(from, row.last, c);
+
+        size_t from = row.first;
+        Ink ink = inkOf(from);
+        // without spans every glyph draws like the first
+        foreach (size_t g; from + 1 .. sp.length == 0 ? from + 1 : row.last)
+        {
+            Ink next = inkOf(g);
+            if (next != ink)
+            {
+                draw(from, g, ink);
+                from = g;
+                ink = next;
+            }
+        }
+        draw(from, row.last, ink);
     }
 
     /// Marks touching lines `a` to `b`.
@@ -1363,9 +1605,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         composing = c.length == 0 ? null : c.idup;
         composeFrom = min(from, composing.length);
         composeTo = min(to, composing.length);
-        if (caret.line < runs.length)
+        if (caret.line < shapes.length)
         {
-            runs[caret.line] = null;
+            shapes[caret.line].run = null;
         }
         rowsStale = true;
         reveal = true;
@@ -2898,10 +3140,10 @@ unittest
     TextArea a = textArea(signal("iiii"));
     h.setRoot(column()(a));
     h.frame();
-    float ui = a.runs[0].width;
+    float ui = a.shapes[0].run.width;
     a.setVariant("code");
     h.frame();
-    assert(a.variant == "code" && a.runs[0].width > ui, "mono i is wider");
+    assert(a.variant == "code" && a.shapes[0].run.width > ui, "mono i is wider");
 }
 
 // Spans split a row into text commands by color, marks follow edits and underline by severity, and their messages
@@ -3140,4 +3382,126 @@ unittest
     {
         assert(c.op != Op.rect || c.fill != code, "none while disabled");
     }
+}
+
+// Fonts from line and span styles: rows as tall as their text, one baseline, wrapping by the real widths, carets
+// and clicks across sizes, line backgrounds and lines through text. New spans shape only the lines they change.
+unittest
+{
+    import dentrite.containers : CrossAlign, column, sized;
+    import dentrite.draw : DrawCmd, DrawList, Op;
+    import dentrite.host : Host;
+    import dentrite.theme : Theme, Variants;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    Theme theme = new Theme("[span.heading1]\nscale = 2\n[span.codeBlock]\nfill = #010203\n[span.small]\nscale = 0.5\n"
+        ~ "underline = true\n", "t.theme");
+    theme.check!(SpanStyle, Variants!(SpanStyle, "small"))();
+    h.tree.theme = theme;
+    h.tree.restyle();
+
+    bool headings = true;
+    /// Lines starting with # as headings, with |, or empty, as code, and `s` as small, `i` as italic.
+    TextSpan[] lex(string l, ref uint state)
+    {
+        TextSpan[] o;
+        if (l.length == 0 || l[0] == '|')
+        {
+            o ~= TextSpan.wholeLine("codeBlock");
+        }
+        else if (l[0] == '#' && headings)
+        {
+            o ~= TextSpan.wholeLine("heading1");
+        }
+        foreach (size_t i, char c; l)
+        {
+            if (c == 's' || c == 'i')
+            {
+                o ~= TextSpan(i, i + 1, Token.plain, c == 's' ? "small" : "emphasis");
+            }
+        }
+        return o;
+    }
+
+    TextArea a = textArea(new TextDocument("#as\nab ii ab\n|c\n\nend"), highlighter: &lex);
+    h.setRoot(column(cross: CrossAlign.start)(sized(w: 200, h: 200)(a)));
+    h.frame();
+    TextAreaStyle s;
+    TextSystem t = h.tree.text;
+    assert(a.rows[0].h == t.lineHeight(FontKind.uiStrong, s.size * 2) && a.rows[1].y == a.rows[0].h);
+    assert(a.rows[0].asc == t.ascent(FontKind.uiStrong, s.size * 2));
+    assert(a.rows[1].h == t.lineHeight(s.font, s.size), "an italic word does not change the height");
+    assert(a.rows[3].h == t.lineHeight(FontKind.mono, s.size), "an empty line takes its style");
+    SizedFont[] faces = a.shapes[0].run.faces;
+    assert(a.shapes[0].run.font is t.font(FontKind.uiStrong, s.size * 2));
+    assert(faces[2] is t.font(FontKind.uiStrong, s.size), "strong from the line, half its size");
+    assert(a.shapes[1].run.faces[3] is t.font(t.faceOf(FontKind.ui, false, true), s.size));
+
+    h.setFocus(a);
+    Rect tr = a.textRect(a.bounds.pos, s);
+    Point onS = Point(tr.x + a.xOf(TextPos(0, 3), 0) - 1, tr.y + 5);
+    h.inject(PointerKind.down, onS);
+    h.inject(PointerKind.up, onS);
+    assert(a.caret == TextPos(0, 3), "a click by the real widths");
+    assert(a.caretRect.h == a.rows[0].h);
+
+    DrawList list;
+    PaintContext ctx = PaintContext(&list, Rect(0, 0, 400, 300), h.tree);
+    /// Commands of a fresh paint.
+    DrawCmd[] painted()
+    {
+        list.clear();
+        a.paint(ctx, a.bounds.pos);
+        return list.cmds;
+    }
+
+    DrawCmd[] blocks;
+    DrawCmd[] lines;
+    DrawCmd[] texts;
+    foreach (ref DrawCmd c; painted())
+    {
+        if (c.op == Op.text)
+        {
+            texts ~= c;
+        }
+        else if (c.op == Op.rect && c.fill == Color(1, 2, 3, 0xff))
+        {
+            blocks ~= c;
+        }
+        else if (c.op == Op.rect && c.fill == s.text)
+        {
+            lines ~= c;
+        }
+    }
+    assert(blocks.length == 1 && blocks[0].r.w > tr.w, "one background for the block, past the text on both sides");
+    assert(blocks[0].r.y == tr.y + a.rows[2].y && blocks[0].r.h == a.rows[2].h + a.rows[3].h);
+    assert(texts[0].origin.y == texts[1].origin.y, "sizes share the baseline");
+    assert(lines.length == 1 && lines[0].r.y > texts[1].origin.y, "underlined");
+    assert(lines[0].r.x == round(tr.x + a.xOf(TextPos(0, 2), 0)));
+
+    ShapedRun kept = a.shapes[1].run;
+    ShapedRun big = a.shapes[0].run;
+    headings = false;
+    a.document.rehighlight();
+    h.frame();
+    assert(a.rows[0].h == t.lineHeight(s.font, s.size), "laid out again");
+    assert(a.shapes[1].run is kept && a.shapes[0].run !is big);
+
+    a.setWrap(true);
+    a.document.load("ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab");
+    h.frame();
+    size_t plainRows = a.rows.length;
+    headings = true;
+    a.document.replace(TextRange(TextPos(0, 0), TextPos(0, 0)), "#");
+    h.frame();
+    assert(a.rows.length > plainRows, "a heading wraps sooner");
+    a.select(TextPos(0, 1), TextPos(0, 1));
+    a.compose("zz", 0, 2);
+    h.frame();
+    assert(a.shapes[0].run.text[0 .. 5] == "#zzab" && a.shapes[0].run.font.px == s.size * 2);
 }

@@ -172,6 +172,12 @@ private hb_feature_t[] hbFeatures(Features f, return ref hb_feature_t[maxFeature
     return buf[0 .. n];
 }
 
+/// Set in a `FontKind` from `TextSystem.faceOf` when the font of the slot is slanted.
+private enum ushort slantBit = 0x8000;
+
+/// Slant of upright glyphs standing in for italics, sideways per height in 16.16, about 12 degrees.
+private enum c_long slantShear = 0x3700;
+
 /// Font file index of the first fallback, past every `FontKind` slot.
 enum size_t fallbackBase = ushort.max + 1;
 
@@ -190,6 +196,7 @@ final class SizedFont
     float descent;  /// physical pixels below the baseline, positive
     float lineGap;  /// extra physical pixels between lines
     bool color;     /// has color glyphs, such as emoji
+    bool slanted;   /// draws slanted, in place of an italic face
     float strikeScale = 1; /// physical pixels per bitmap pixel of a bitmap-only font, else 1
 }
 
@@ -197,8 +204,8 @@ final class SizedFont
 final class ShapedRun
 {
     string text;      /// source text, UTF-8
-    SizedFont font;   /// slot font it was shaped with
-    SizedFont[] faces; /// font of each glyph when fallbacks were used, else empty
+    SizedFont font;   /// slot font it was shaped with, the one outside the spans when mixed
+    SizedFont[] faces; /// font of each glyph when others than `font` were used, else empty
     uint[] glyphs;    /// glyph indices
     float[] pens;     /// pen x before each glyph
     float[] xs;       /// draw x of each glyph, the pen plus its x offset
@@ -656,10 +663,28 @@ private struct RecentGlyph
     GlyphSlot* slot; /// placed glyph, null for an empty entry
 }
 
+/// Slots of the strong and italic faces of a font, 0 for none, see `TextSystem.setFaces`.
+private struct Faces
+{
+    FontKind strong;       /// heavier
+    FontKind italic;       /// slanted
+    FontKind strongItalic; /// both
+}
+
 /// Fonts added past the fixed slots, shared by the text systems of an app so a slot names one font in each.
 private final class AddedFonts
 {
     FontFile[] files; /// font of slot `FontKind.max + 1 + i`, as given
+    Faces[FontKind] faces; /// other faces of a slot's font
+}
+
+/// Bytes `from .. to` of a text in a font of their own, for `TextSystem.shapeMixed`.
+struct FontSpan
+{
+    size_t from;   /// first byte
+    size_t to;     /// one past the last byte
+    FontKind font; /// slot
+    float size;    /// logical size
 }
 
 /// Fonts, shaping cache and glyph atlas of one window.
@@ -777,12 +802,56 @@ final class TextSystem
                 return cast(FontKind)(FontKind.max + 1 + i);
             }
         }
-        enforce(FontKind.max + 1 + added.files.length < fallbackBase, "too many fonts");
+        enforce(FontKind.max + 1 + added.files.length < slantBit, "too many fonts");
         FT_Face test;
         enforce((f.data.length > 0 || f.path.length > 0) && f.open(lib, test), "bad font file");
         FT_Done_Face(test);
         added.files ~= f;
         return cast(FontKind)(FontKind.max + added.files.length);
+    }
+
+    /// Sets the faces that strong and italic text in slot `kind` draws with, added like `addFont`:
+    /// `setFaces(FontKind.ui, italic: FontFile("Inter-Italic.otf"))`. Ones left out are unset, see `faceOf`. Strong
+    /// `ui` text draws as `uiStrong` without a face of its own. Throws if FreeType cannot open one, keeping the
+    /// old ones.
+    /// NOTE: `setFont` keeps the faces, so set them again for another family.
+    void setFaces(FontKind kind, FontFile strong = FontFile.init, FontFile italic = FontFile.init,
+        FontFile strongItalic = FontFile.init)
+    {
+        /// Slot of `f`, 0 for none.
+        FontKind slot(FontFile f)
+        {
+            return f == FontFile.init ? FontKind.init : addFont(f);
+        }
+
+        added.faces[kind] = Faces(slot(strong), slot(italic), slot(strongItalic));
+    }
+
+    /// Slot for `kind` text when `strong` or `italic`, from `setFaces`. Without an italic face it is the upright one
+    /// slanted, without a strong one the weight stays.
+    FontKind faceOf(FontKind kind, bool strong, bool italic)
+    {
+        if (kind == FontKind.uiStrong)
+        {
+            kind = FontKind.ui;
+            strong = true;
+        }
+        Faces f = added.faces.get(kind, Faces.init);
+        if (kind == FontKind.ui && f.strong == FontKind.init)
+        {
+            f.strong = FontKind.uiStrong;
+        }
+        bool heavier = strong && f.strong != FontKind.init;
+        FontKind upright = heavier ? f.strong : kind;
+        if (italic == false)
+        {
+            return upright;
+        }
+        if (strong && f.strongItalic != FontKind.init)
+        {
+            return f.strongItalic;
+        }
+        return heavier == false && f.italic != FontKind.init ? f.italic : cast(FontKind)(upright | slantBit);
     }
 
     /// Shares the fonts added to `other` and those added later, dropping the ones added here.
@@ -815,27 +884,27 @@ final class TextSystem
     /// Font of `kind` at logical `size` and the current scale.
     SizedFont font(FontKind kind, float size)
     {
-        return face(kind, size);
+        return face(kind & ~slantBit, size, (kind & slantBit) != 0);
     }
 
-    /// Fallback `i` at logical `size`, or null when its file does not open.
-    private SizedFont fallback(size_t i, float size)
+    /// Fallback `i` at logical `size`, `slanted` or not, or null when its file does not open.
+    private SizedFont fallback(size_t i, float size, bool slanted)
     {
         if (badFallback[i])
         {
             return null;
         }
-        SizedFont f = face(fallbackBase + i, size);
+        SizedFont f = face(fallbackBase + i, size, slanted);
         badFallback[i] = f is null;
         return f;
     }
 
-    /// Font file `file`, a slot or a fallback from `fallbackBase`, at logical `size`. Null when a fallback does not
-    /// open.
-    private SizedFont face(size_t file, float size)
+    /// Font file `file`, a slot or a fallback from `fallbackBase`, at logical `size`, `slanted` unless it has color
+    /// glyphs. Null when a fallback does not open.
+    private SizedFont face(size_t file, float size, bool slanted)
     {
         uint px64 = cast(uint) round(size * ppp * 64);
-        ulong key = (cast(ulong) file << 32) | px64;
+        ulong key = (cast(ulong) slanted << 63) | (cast(ulong) file << 32) | px64;
         if (SizedFont* f = key in bySize)
         {
             return *f;
@@ -861,6 +930,7 @@ final class TextSystem
         }
         f.id = cast(uint) sized.length;
         f.color = (f.face.face_flags & FT_FACE_FLAG_COLOR) != 0;
+        f.slanted = slanted && f.color == false;
         if ((f.face.face_flags & FT_FACE_FLAG_SCALABLE) == 0 && f.face.num_fixed_sizes > 0)
         {
             // HarfBuzz reads advances from the font tables, FreeType only knows the strike size.
@@ -923,8 +993,47 @@ final class TextSystem
             hit.used = frame;
             return hit.run;
         }
-        ShapedRun r = shapeUncached(font(kind, size), size, text, features);
+        ShapedRun r = new ShapedRun;
+        r.text = text.idup;
+        r.font = font(kind, size);
+        shapeRange(r, r.font, size, 0, r.text.length, features);
         runs[RunKey(kind, key.size64, features, r.text)] = CachedRun(r, frame);
+        return r;
+    }
+
+    /// `text` shaped as one run with `kind` at logical `size`, and with their own fonts in `spans`, which are
+    /// ordered and do not overlap. Carets and wrapping work across them. Not cached.
+    ShapedRun shapeMixed(FontKind kind, float size, const(char)[] text, const(FontSpan)[] spans,
+        Features features = Features.none)
+    {
+        ShapedRun r = new ShapedRun;
+        r.text = text.idup;
+        r.font = font(kind, size);
+        /// Byte `b`, or the start of the character it is inside of.
+        size_t whole(size_t b)
+        {
+            b = min(b, r.text.length);
+            while (b > 0 && b < r.text.length && (r.text[b] & 0xC0) == 0x80)
+            {
+                --b;
+            }
+            return b;
+        }
+
+        size_t at;
+        foreach (ref const FontSpan s; spans)
+        {
+            size_t from = max(at, whole(s.from));
+            size_t to = whole(s.to);
+            if (to <= from)
+            {
+                continue;
+            }
+            shapeRange(r, r.font, size, at, from, features);
+            shapeRange(r, font(s.font, s.size), s.size, from, to, features);
+            at = to;
+        }
+        shapeRange(r, r.font, size, at, r.text.length, features);
         return r;
     }
 
@@ -934,16 +1043,18 @@ final class TextSystem
         return shape(kind, size, text, features).width / ppp;
     }
 
-    /// Shapes `text` with `f`, at logical `size`, and its fallbacks, with `features`.
-    private ShapedRun shapeUncached(SizedFont f, float size, const(char)[] text, Features features)
+    /// Shapes bytes `from .. to` of `r.text` with `f`, at logical `size`, and its fallbacks, with `features`, and
+    /// appends the glyphs to `r`.
+    private void shapeRange(ShapedRun r, SizedFont f, float size, size_t from, size_t to, Features features)
     {
-        ShapedRun r = new ShapedRun;
-        r.text = text.idup;
-        r.font = f;
+        if (from >= to)
+        {
+            return;
+        }
         SizedFont current;
-        size_t start;
-        size_t i;
-        while (i < r.text.length)
+        size_t start = from;
+        size_t i = from;
+        while (i < to)
         {
             size_t at = i;
             dchar c = decode!(Yes.useReplacementDchar)(r.text, i);
@@ -957,8 +1068,7 @@ final class TextSystem
             }
             current = want;
         }
-        shapePart(r, current is null ? f : current, start, r.text.length, features);
-        return r;
+        shapePart(r, current, start, to, features);
     }
 
     /// Font for `c` followed by `next`: `current` for marks and joiners after it, a color fallback for emoji,
@@ -975,7 +1085,7 @@ final class TextSystem
         {
             foreach (size_t i; 0 .. fallbacks.length)
             {
-                SizedFont g = fallback(i, size);
+                SizedFont g = fallback(i, size, f.slanted);
                 if (g !is null && g.color && FT_Get_Char_Index(g.face, c) != 0)
                 {
                     return g;
@@ -988,7 +1098,7 @@ final class TextSystem
         }
         foreach (size_t i; 0 .. fallbacks.length)
         {
-            SizedFont g = fallback(i, size);
+            SizedFont g = fallback(i, size, f.slanted);
             if (g !is null && FT_Get_Char_Index(g.face, c) != 0)
             {
                 return g;
@@ -1092,7 +1202,8 @@ final class TextSystem
         uint glyph = key.glyph;
         ubyte bin = key.bin;
         FT_Vector delta = FT_Vector(bin * 64 / subpixelBins, 0);
-        FT_Set_Transform(f.face, null, &delta);
+        FT_Matrix shear = FT_Matrix(0x10000, slantShear, 0, 0x10000);
+        FT_Set_Transform(f.face, f.slanted ? &shear : null, &delta);
         scope (exit)
         {
             FT_Set_Transform(f.face, null, null);
@@ -1757,6 +1868,86 @@ unittest
     assert(t.covers(mono, "ab") && t.covers(mono, "a中") == false);
     assertThrown(t.addFont(FontFile("fonts/missing.ttf")));
     assertThrown(t.addFont(FontFile.init));
+}
+
+// Strong and italic faces: missing italics are slanted, missing weights stay, and every system sharing the fonts
+// knows the faces.
+unittest
+{
+    import std.exception : assertThrown;
+
+    TextSystem t = testText();
+    TextSystem other = testText();
+    scope (exit)
+    {
+        t.dispose();
+        other.dispose();
+    }
+    other.shareFonts(t);
+    assert(t.faceOf(FontKind.ui, true, false) == FontKind.uiStrong);
+    assert(t.faceOf(FontKind.uiStrong, false, false) == FontKind.uiStrong);
+    assert(t.faceOf(FontKind.mono, true, false) == FontKind.mono);
+    FontKind slanted = t.faceOf(FontKind.ui, false, true);
+    assert(t.font(slanted, 13).slanted && t.font(slanted, 13).file == FontKind.ui);
+    assert(t.font(t.faceOf(FontKind.ui, true, true), 13).file == FontKind.uiStrong);
+
+    // any other font stands in for the italic files
+    FontFile a = FontFile("fonts/JetBrainsMono-Regular.ttf");
+    FontFile b = FontFile("fonts/NotoColorEmoji-Subset.ttf");
+    t.setFaces(FontKind.ui, italic: a);
+    assert(other.faceOf(FontKind.ui, false, true) == t.addFont(a), "a face over slanting");
+    assert(t.font(t.faceOf(FontKind.ui, true, true), 13).slanted, "strong slanted over a lighter italic");
+    t.setFaces(FontKind.ui, italic: a, strongItalic: b);
+    assert(t.faceOf(FontKind.uiStrong, false, true) == t.addFont(b));
+    assertThrown(t.setFaces(FontKind.ui, strong: FontFile("fonts/missing.ttf")));
+    assert(t.faceOf(FontKind.ui, true, true) == t.addFont(b), "kept");
+}
+
+// Slanted text keeps its advances and heights and leans right, in fallback fonts too, except color glyphs.
+unittest
+{
+    TextSystem t = testEmojiText();
+    scope (exit)
+    {
+        t.dispose();
+    }
+    FontKind lean = t.faceOf(FontKind.mono, false, true);
+    ShapedRun up = t.shape(FontKind.mono, 40, "l|x");
+    ShapedRun r = t.shape(lean, 40, "l|x");
+    assert(r !is up && r.pens == up.pens && r.width == up.width);
+    assert(t.lineHeight(lean, 40) == t.lineHeight(FontKind.mono, 40));
+    GlyphSlot a = *t.glyph(up.font, up.glyphs[1], 0);
+    GlyphSlot b = *t.glyph(r.font, r.glyphs[1], 0);
+    assert(b.w > a.w + 5 && b.h == a.h && b.top == a.top, "the bar leans");
+    assert(b.left + b.w > a.left + a.w && b.left < a.left, "right above the baseline, left below");
+    assert(t.shape(lean, 40, "a😀").faces[1].slanted == false);
+}
+
+// Mixed runs: spans in their own font and size, pens and clusters going on across them, wrapping between them, and
+// span ends moved off the middle of a character.
+unittest
+{
+    TextSystem t = testText();
+    scope (exit)
+    {
+        t.dispose();
+    }
+    FontSpan[] big = [FontSpan(3, 6, FontKind.mono, 26)];
+    ShapedRun r = t.shapeMixed(FontKind.mono, 13, "ab cde fg", big);
+    float adv = t.shape(FontKind.mono, 13, "a").width;
+    float wide = t.shape(FontKind.mono, 26, "a").width;
+    assert(r.glyphs.length == 9 && r.caretX(3) == adv * 3 && r.caretX(6) == adv * 3 + wide * 3);
+    assert(r.width == adv * 6 + wide * 3);
+    assert(r.faces[2] is r.font && r.faces[3] is t.font(FontKind.mono, 26) && r.faces[6] is r.font);
+    Line[] ls = wrap(r, adv * 2 + wide * 3);
+    assert(ls.length == 3 && ls[1].first == 3 && ls[1].width == wide * 3);
+
+    ShapedRun plain = t.shapeMixed(FontKind.ui, 13, "To Wave", null);
+    ShapedRun cached = t.shape(FontKind.ui, 13, "To Wave");
+    assert(plain.pens == cached.pens && plain.glyphs == cached.glyphs);
+    assert(t.shapeMixed(FontKind.ui, 13, "", big).glyphs.length == 0);
+    ShapedRun cut = t.shapeMixed(FontKind.ui, 13, "aéb", [FontSpan(2, 9, FontKind.mono, 13)]);
+    assert(cut.glyphs.length == 3 && cut.faces[1] is t.font(FontKind.mono, 13), "é whole");
 }
 
 // An added font whose file goes away draws as ui at sizes not opened before. Posix only, as Windows does not

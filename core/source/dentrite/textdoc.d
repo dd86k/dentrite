@@ -102,13 +102,22 @@ enum Token : ubyte
     attribute, /// attribute or annotation
 }
 
-/// Bytes `from .. to` of a line in a token kind, a named style or both.
+/// Bytes `from .. to` of a line in a token kind, a named style or both. One made by `wholeLine` styles the line
+/// under its other spans.
 struct TextSpan
 {
     size_t from;  /// first byte
     size_t to;    /// one past the last byte
     Token token;  /// kind, for the color
     string style; /// `SpanStyle` variant, such as `code`, or null
+    bool line;    /// `style` is for the whole line, the other fields do not count
+
+    /// Span giving the whole line `style`, also an empty one: `TextSpan.wholeLine("heading1")`. The background
+    /// fills the width of the text area. A line takes the first of these.
+    static TextSpan wholeLine(string style)
+    {
+        return TextSpan(0, 0, Token.plain, style, true);
+    }
 }
 
 /// Spans of `line`, bytes in none are plain. `state` comes in as the state the line above ended in, 0 on the
@@ -157,6 +166,7 @@ private struct Step
 private struct Lit
 {
     TextSpan[] spans; /// spans, tidied
+    string style;     /// style of the whole line, or null
     uint start;       /// state from the line above
     uint end;         /// state after this line
     bool done;        /// spans match the line text
@@ -238,7 +248,7 @@ final class TextDocument
     private bool sealed = true;  /// the next edit starts a new undo step
     private Signal!ulong rev;    /// edit count
     private void delegate(ref const TextEdit)[] listeners; /// told of every edit
-    private void delegate()[] restyled; /// told when spans or marks change without an edit
+    private void delegate(bool)[] restyled; /// told when spans or marks change without an edit, true for spans
     private Highlighter hl;      /// spans of each line, or null
     private Lit[] lit;           /// highlighted lines, empty without a highlighter
     private size_t litTo;        /// lines before this one are highlighted
@@ -386,7 +396,7 @@ final class TextDocument
         hl = h;
         lit = h is null ? null : new Lit[ls.length];
         litTo = 0;
-        restyle();
+        restyle(true);
     }
 
     /// Highlights line `from` and those below again, for a highlighter that reads outside data that changed.
@@ -397,7 +407,7 @@ final class TextDocument
             l.done = false;
         }
         litTo = min(litTo, from);
-        restyle();
+        restyle(true);
     }
 
     /// Spans of line `i`, highlighting the lines above it first if needed. Null without a highlighter.
@@ -420,10 +430,17 @@ final class TextDocument
             }
             uint end = st;
             TextSpan[] made = hl(ls[litTo], end);
-            lit[litTo] = Lit(tidy(made, ls[litTo].length), st, end, true);
+            lit[litTo] = Lit(tidy(made, ls[litTo].length), lineStyleOf(made), st, end, true);
             ++litTo;
         }
         return lit[i].spans;
+    }
+
+    /// Style of the whole line `i`, from `TextSpan.wholeLine`, or null. Highlights like `spans`.
+    string lineStyle(size_t i)
+    {
+        spans(i);
+        return i < lit.length ? lit[i].style : null;
     }
 
     /// Marks, ordered by start.
@@ -441,20 +458,21 @@ final class TextDocument
             markList ~= TextMark(TextRange(clamp(m.range.start), clamp(m.range.end)), m.severity, m.message);
         }
         sortMarks();
-        restyle();
+        restyle(false);
     }
 
-    /// Calls `fn` after the highlighter, the highlighted lines or the marks changed without an edit.
-    package(dentrite) void watchStyle(void delegate() fn)
+    /// Calls `fn` with true after the highlighter or the highlighted lines changed without an edit, with false
+    /// after the marks did.
+    package(dentrite) void watchStyle(void delegate(bool) fn)
     {
         restyled ~= fn;
     }
 
     /// Stops calling `fn`.
-    package(dentrite) void unwatchStyle(void delegate() fn)
+    package(dentrite) void unwatchStyle(void delegate(bool) fn)
     {
-        void delegate()[] kept;
-        foreach (void delegate() l; restyled)
+        void delegate(bool)[] kept;
+        foreach (void delegate(bool) l; restyled)
         {
             if (l !is fn)
             {
@@ -626,13 +644,13 @@ final class TextDocument
             || (a.range.start == b.range.start && a.severity < b.severity));
     }
 
-    /// Tells the style watchers.
-    private void restyle()
+    /// Tells the style watchers that the spans changed, or the marks.
+    private void restyle(bool spans)
     {
-        void delegate()[] fns = restyled;
-        foreach (void delegate() fn; fns)
+        void delegate(bool)[] fns = restyled;
+        foreach (void delegate(bool) fn; fns)
         {
-            fn();
+            fn(spans);
         }
     }
 
@@ -649,7 +667,21 @@ final class TextDocument
     }
 }
 
-/// `spans` cut to a line `length` bytes long, empty ones dropped, ordered by start with overlaps cut off.
+/// Style of the first whole line span in `spans`, or null.
+private string lineStyleOf(const(TextSpan)[] spans)
+{
+    foreach (ref const TextSpan s; spans)
+    {
+        if (s.line)
+        {
+            return s.style;
+        }
+    }
+    return null;
+}
+
+/// `spans` cut to a line `length` bytes long, empty and whole line ones dropped, ordered by start with overlaps
+/// cut off.
 private TextSpan[] tidy(TextSpan[] spans, size_t length)
 {
     import std.algorithm.sorting : sort;
@@ -658,7 +690,7 @@ private TextSpan[] tidy(TextSpan[] spans, size_t length)
     foreach (TextSpan s; spans)
     {
         s.to = min(s.to, length);
-        if (s.from < s.to)
+        if (s.from < s.to && s.line == false)
         {
             o ~= s;
         }
@@ -771,6 +803,17 @@ unittest
     assert(d.spans(0) is null);
 }
 
+// A whole line span styles the line, empty lines too, and stays out of its spans.
+unittest
+{
+    TextDocument d = new TextDocument("# a\n\nb");
+    assert(d.lineStyle(0) is null);
+    d.highlighter = (string l, ref uint state) => l == "b" ? null
+        : [TextSpan(0, 1, Token.operator), TextSpan.wholeLine("first"), TextSpan.wholeLine("second")];
+    assert(d.lineStyle(0) == "first" && d.lineStyle(1) == "first" && d.lineStyle(2) is null && d.lineStyle(9) is null);
+    assert(d.spans(0) == [TextSpan(0, 1, Token.operator)] && d.spans(1).length == 0);
+}
+
 // Overlapping spans are cut, and marks move with edits.
 unittest
 {
@@ -778,7 +821,7 @@ unittest
         == [TextSpan(0, 6, Token.keyword), TextSpan(6, 8, Token.str)]);
     TextDocument d = new TextDocument("let x = y;\nz");
     size_t told;
-    d.watchStyle(() { ++told; });
+    d.watchStyle((bool spans) { told += spans == false; });
     d.setMarks([TextMark(TextRange(TextPos(1, 0), TextPos(1, 1)), Severity.error, "z"),
         TextMark(TextRange(TextPos(0, 4), TextPos(0, 5)), Severity.warning, "x"),
         TextMark(TextRange(TextPos(9, 5), TextPos(9, 9)), Severity.hint)]);

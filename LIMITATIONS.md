@@ -61,11 +61,15 @@ Known gaps, by area.
 - OpenType features apply to a whole label, text box or text area, not a
   range. Other widgets shape with the font defaults. Variable font axes stay at
   their defaults.
-- Highlighting sets the text color and background, not the size, weight or
-  slant. A background covers its text only, not the full width of a line.
-  Text boxes have no highlighting or marks. Mark messages show only as
-  tooltips, which a keyboard can not reach, and screen readers get neither
-  tokens nor marks.
+- Highlighting: spans of a line do not overlap, so nested styles need a
+  style of their own. Span styles pick `mono` or the area's font, not a slot
+  from `addFont`. No spacing around lines or blocks. Text boxes have no
+  highlighting or marks. Mark messages show only as tooltips, which a
+  keyboard can not reach, and screen readers get neither tokens, span styles
+  nor marks.
+- Italics without a font from `Host.setFaces` are slanted upright glyphs, not
+  true italics. Weights are not faked, so strong `mono` text needs a font.
+  `setFont` does not change the faces of the font it replaces.
 - Without fontconfig (Windows, macOS, Linux without it), fallbacks come
   from a fixed path list, and `findFont` reads the font folders and maps
   generic names to a fixed family list. It skips named instances of
@@ -138,7 +142,7 @@ Known gaps, by area.
 - Text areas: tabs become spaces. Bound to a string signal, every edit joins
   the whole text into it, a `TextDocument` does not. An edit shapes only the
   lines it touched, but rows are cut again for every line, fine for thousands
-  of lines, not huge files.
+  of lines, not huge files. The first layout highlights and shapes every line.
 - Sliders: horizontal only, no tick marks.
 - Split panes: two panes each, nest them for more. Touch reaches the divider
   from `ScrollStyle.touchReach` past its grab band.

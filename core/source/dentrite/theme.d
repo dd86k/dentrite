@@ -184,7 +184,7 @@ Color[string] paletteOf(const Section[] sections, string file)
     return palette;
 }
 
-/// `s` as a `T`, enum members joined by `|` for flags, numbers finite. Throws `ConvException` on a bad value.|` for flags. Throws `ConvException` on a bad value.
+/// `s` as a `T`, enum members joined by `|` for flags, numbers finite. Throws `ConvException` on a bad value.
 private T valueOf(T)(string s)
 {
     static if (is(T == enum))

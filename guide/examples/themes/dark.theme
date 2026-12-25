@@ -197,6 +197,9 @@ size = 12.5
 [span.code]
 fill = fade(gray.100, 12%)
 
+[span.codeBlock]
+fill = fade(gray.100, 6%)
+
 [span.marked]
 fill = #f5c51855
 
