@@ -263,6 +263,17 @@ font = mono
 size = 12.5
 features = noContextual | noLigatures
 
+[span.code]
+fill = fade(gray.100, 12%)
+
+[span.marked]
+fill = #f5c51855
+
+# Tags on the Text areas page.
+[span.tag]
+text = blue.400
+fill = fade(blue.500, 20%)
+
 [tree]
 arrow = gray.400
 arrowHover = gray.100

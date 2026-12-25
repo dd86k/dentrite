@@ -152,6 +152,11 @@ Node iniEditor(TextDocument doc)
 }
 ```
 
+A span can also name a style, `TextSpan(0, 4, Token.plain, "code")`, whose
+background and text color come from the theme's `[span.code]` section. `code`
+and `marked` are built in. Other names are variants the app adds, see
+[chapter 8](08-themes.md).
+
 ## Accessibility
 
 Widgets describe themselves to screen readers (enable with

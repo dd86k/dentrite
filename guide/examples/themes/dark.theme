@@ -194,6 +194,12 @@ gutterCurrent = gray.300
 font = mono
 size = 12.5
 
+[span.code]
+fill = fade(gray.100, 12%)
+
+[span.marked]
+fill = #f5c51855
+
 [tree]
 arrow = gray.400
 arrowHover = gray.100

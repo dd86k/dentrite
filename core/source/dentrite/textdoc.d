@@ -102,12 +102,13 @@ enum Token : ubyte
     attribute, /// attribute or annotation
 }
 
-/// Bytes `from .. to` of a line in a token kind.
+/// Bytes `from .. to` of a line in a token kind, a named style or both.
 struct TextSpan
 {
-    size_t from; /// first byte
-    size_t to;   /// one past the last byte
-    Token token; /// kind, for the color
+    size_t from;  /// first byte
+    size_t to;    /// one past the last byte
+    Token token;  /// kind, for the color
+    string style; /// `SpanStyle` variant, such as `code`, or null
 }
 
 /// Spans of `line`, bytes in none are plain. `state` comes in as the state the line above ended in, 0 on the

@@ -80,6 +80,40 @@ struct TextAreaStyle
     }
 }
 
+/// Look of the spans that name it in `TextSpan.style`. An app adds names with `Variants!(SpanStyle, "tag")` and a
+/// `[span.tag]` section in its theme.
+struct SpanStyle
+{
+    enum section = "span"; /// section name in theme files
+
+    /// Variants theme files can style as `[section.variant]`.
+    enum Variants
+    {
+        code,   /// code inside prose
+        marked, /// highlighter pen
+    }
+
+    Color fill;       /// background, none when transparent
+    Color text;       /// text color, the one of the token when transparent
+    float radius = 3; /// corner radius of the background
+
+    /// Look of `variant` without a theme.
+    static void applyVariant(ref SpanStyle s, string variant)
+    {
+        switch (variant)
+        {
+        case "code":
+            s.fill = Color(0xff, 0xff, 0xff, 0x1a);
+            break;
+        case "marked":
+            s.fill = Color(0xf5, 0xc5, 0x18, 0x55);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
 /// Color of `t` in `s`, the text color for plain.
 private Color tokenColor(Token t, const ref TextAreaStyle s)
 {
@@ -113,8 +147,8 @@ private Color severityColor(Severity v, const ref TextAreaStyle s)
     }
 }
 
-/// Token of byte `b` in tidy spans `sp`, plain outside them.
-private Token tokenAt(const(TextSpan)[] sp, size_t b)
+/// Span of byte `b` in tidy spans `sp`, a plain one outside them.
+private const(TextSpan) spanAt(const(TextSpan)[] sp, size_t b)
 {
     size_t lo;
     size_t hi = sp.length;
@@ -130,7 +164,7 @@ private Token tokenAt(const(TextSpan)[] sp, size_t b)
             hi = mid;
         }
     }
-    return lo > 0 && b < sp[lo - 1].to ? sp[lo - 1].token : Token.plain;
+    return lo > 0 && b < sp[lo - 1].to ? sp[lo - 1] : TextSpan.init;
 }
 
 /// Position no caret reaches.
@@ -876,11 +910,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 Row row = rows[k];
                 float y = tr.y + row.y - sy;
+                const(TextSpan)[] sp = enabled ? doc.spans(row.line) : null;
+                paintFills(ctx, k, sp, Point(x0, y));
                 if (focused && a != b)
                 {
                     paintSelection(ctx, k, a, b, Point(x0, y), s);
                 }
-                const(TextSpan)[] sp = enabled ? doc.spans(row.line) : null;
                 if (sp.length == 0)
                 {
                     ctx.list.text(runs[row.line], Point(x0, y + row.asc), enabled ? s.text : s.textDisabled, row.first,
@@ -1087,6 +1122,37 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return TextPos(p.line, p.col + composing.length);
     }
 
+    /// Backgrounds of spans `sp` on row `k`, whose top left is `at`. Touching spans of one style share theirs.
+    private void paintFills(ref PaintContext ctx, size_t k, const(TextSpan)[] sp, Point at)
+    {
+        Row row = rows[k];
+        size_t i;
+        while (i < sp.length)
+        {
+            string name = sp[i].style;
+            size_t from = sp[i].from;
+            size_t to = sp[i].to;
+            for (++i; i < sp.length && sp[i].style == name && sp[i].from == to; ++i)
+            {
+                to = sp[i].to;
+            }
+            if (name.length == 0)
+            {
+                continue;
+            }
+            SpanStyle look = ctx.style!SpanStyle(name);
+            // by the last byte, so input method text right after the span stays out of it
+            size_t a = max(shownPos(TextPos(row.line, from)).col, row.start);
+            size_t b = min(shownPos(TextPos(row.line, to - 1)).col + 1, row.end);
+            if (look.fill.a > 0 && a < b)
+            {
+                float xa = round(xOf(TextPos(row.line, a), k));
+                float xb = round(xOf(TextPos(row.line, b), k));
+                ctx.list.rect(Rect(at.x + xa, at.y, xb - xa, row.h), look.fill, look.radius);
+            }
+        }
+    }
+
     /// Glyphs of row `k` in the colors of spans `sp` of its line, the first glyph at `at` on the baseline.
     private void paintTokens(ref PaintContext ctx, size_t k, const(TextSpan)[] sp, Point at,
         const ref TextAreaStyle s)
@@ -1094,10 +1160,25 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         Row row = rows[k];
         ShapedRun run = runs[row.line];
         float ppp = ctx.text.ppp;
+        string lookName; // style `look` is of
+        SpanStyle look;
         /// Color of glyph `g`.
         Color colorOf(size_t g)
         {
-            return tokenColor(tokenAt(sp, sourceByte(row.line, run.clusters[g])), s);
+            const(TextSpan) at = spanAt(sp, sourceByte(row.line, run.clusters[g]));
+            if (at.style.length > 0)
+            {
+                if (at.style != lookName)
+                {
+                    lookName = at.style;
+                    look = ctx.style!SpanStyle(lookName);
+                }
+                if (look.text.a > 0)
+                {
+                    return look.text;
+                }
+            }
+            return tokenColor(at.token, s);
         }
 
         /// Draws glyphs `from .. to` in `c`.
@@ -2112,7 +2193,7 @@ private char openerOf(char c)
 /// True if byte `b` is in a string or comment of spans `sp`.
 private bool notCode(const(TextSpan)[] sp, size_t b)
 {
-    Token t = tokenAt(sp, b);
+    Token t = spanAt(sp, b).token;
     return t == Token.str || t == Token.comment;
 }
 
@@ -2963,4 +3044,100 @@ unittest
     assert(a.scrollY == a.rows[7].y, "a row taller than the view shows its top");
     h.injectKey(Key.pageDown);
     assert(a.caret.line == 8, "paging moves past it");
+}
+
+// Named span styles: backgrounds under the selection and the text, one for touching spans, one per wrapped row,
+// colors from the theme over the token's, and none while disabled.
+unittest
+{
+    import dentrite.containers : CrossAlign, column, sized;
+    import dentrite.draw : DrawCmd, DrawList, Op;
+    import dentrite.host : Host;
+    import dentrite.theme : Theme, Variants;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    Theme theme = new Theme("[span.code]\nfill = #010203\n[span.tag]\ntext = #040506\n", "t.theme");
+    theme.check!(SpanStyle, Variants!(SpanStyle, "tag"))();
+    h.tree.theme = theme;
+    h.tree.restyle();
+
+    /// `ab` as touching code spans, `cd` as a tag, all of a line starting with x as code.
+    TextSpan[] lex(string l, ref uint state)
+    {
+        if (l[0] == 'x')
+        {
+            return [TextSpan(0, l.length, Token.plain, "code")];
+        }
+        return [TextSpan(0, 1, Token.keyword, "code"), TextSpan(1, 2, Token.str, "code"),
+            TextSpan(3, 5, Token.keyword, "tag")];
+    }
+
+    TextArea a = textArea(new TextDocument("ab cd ef\nxxxx xxxx xxxx xxxx xxxx xxxx"), wrap: true, highlighter: &lex);
+    h.setRoot(column(cross: CrossAlign.start)(sized(w: 100, h: 200)(a)));
+    h.frame();
+    h.setFocus(a);
+    a.select(TextPos(0, 0), TextPos(0, 8));
+    h.frame();
+
+    TextAreaStyle s;
+    Color code = Color(1, 2, 3, 0xff);
+    DrawList list;
+    PaintContext ctx = PaintContext(&list, Rect(0, 0, 400, 300), h.tree);
+    /// Commands of a fresh paint.
+    DrawCmd[] painted()
+    {
+        list.clear();
+        a.paint(ctx, a.bounds.pos);
+        return list.cmds;
+    }
+
+    size_t[] fills;
+    size_t selected;
+    DrawCmd[] texts;
+    DrawCmd[] cmds = painted();
+    foreach (size_t i, ref DrawCmd c; cmds)
+    {
+        if (c.op == Op.text)
+        {
+            texts ~= c;
+        }
+        else if (c.op == Op.rect && c.fill == code)
+        {
+            fills ~= i;
+        }
+        else if (c.op == Op.rect && c.fill == s.selection)
+        {
+            selected = i;
+        }
+    }
+    assert(a.rows.length > 2 && fills.length == a.rows.length, "one for the touching spans, one per wrapped row");
+    assert(selected > fills[0], "the selection covers the background");
+    assert(cmds[fills[0]].r.w == round(a.xOf(TextPos(0, 2), 0)) && cmds[fills[0]].r.h == a.rows[0].h);
+    assert(texts[0].fill == s.keyword && texts[1].fill == s.str, "no text color keeps the token's");
+    assert(texts[3].fill == Color(4, 5, 6, 0xff), "the style's color over the token's");
+
+    float fillW = cmds[fills[0]].r.w;
+    a.select(TextPos(0, 2), TextPos(0, 2));
+    a.compose("zz", 0, 2);
+    h.frame();
+    foreach (ref DrawCmd c; painted())
+    {
+        if (c.op == Op.rect && c.fill == code)
+        {
+            assert(c.r.w == fillW, "input method text after the span stays out");
+            break;
+        }
+    }
+    a.compose(null, 0, 0);
+    a.setEnabled(false);
+    h.frame();
+    foreach (ref DrawCmd c; painted())
+    {
+        assert(c.op != Op.rect || c.fill != code, "none while disabled");
+    }
 }

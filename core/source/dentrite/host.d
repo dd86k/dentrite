@@ -42,7 +42,7 @@ import dentrite.widgets.splitpane : DividerStyle;
 import dentrite.widgets.splitview : SplitViewStyle;
 import dentrite.widgets.table : TableStyle;
 import dentrite.widgets.tabs : TabsStyle;
-import dentrite.widgets.textarea : TextAreaStyle;
+import dentrite.widgets.textarea : SpanStyle, TextAreaStyle;
 import dentrite.widgets.textbox : TextBoxStyle;
 import dentrite.widgets.tooltip : TooltipStyle, Tooltips;
 import dentrite.widgets.tree : TreeStyle;
@@ -64,7 +64,7 @@ struct WindowStyle
 alias LibraryStyles = AliasSeq!(WindowStyle, TextStyle, ButtonStyle, CheckboxStyle, TextBoxStyle, ListStyle,
     PanelStyle, ScrollStyle, SeparatorStyle, DockStyle, PopupStyle, MenuStyle, MenuBarStyle, ComboBoxStyle,
     TooltipStyle, RadioStyle, SliderStyle, ProgressStyle, TabsStyle, SpinBoxStyle, TreeStyle, TableStyle,
-    DialogStyle, TextAreaStyle, IslandStyle, SplitViewStyle, HandleStyle, LinkStyle, DividerStyle);
+    DialogStyle, TextAreaStyle, SpanStyle, IslandStyle, SplitViewStyle, HandleStyle, LinkStyle, DividerStyle);
 
 /// Theme `App.touchSized` puts over the app's by default: controls about 40 pixels tall, bigger boxes and knobs.
 enum string touchTheme = `

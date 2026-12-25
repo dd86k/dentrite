@@ -61,9 +61,11 @@ Known gaps, by area.
 - OpenType features apply to a whole label, text box or text area, not a
   range. Other widgets shape with the font defaults. Variable font axes stay at
   their defaults.
-- Highlighting sets the color only, not the weight or slant. Text boxes have
-  no highlighting or marks. Mark messages show only as tooltips, which a
-  keyboard can not reach, and screen readers get neither tokens nor marks.
+- Highlighting sets the text color and background, not the size, weight or
+  slant. A background covers its text only, not the full width of a line.
+  Text boxes have no highlighting or marks. Mark messages show only as
+  tooltips, which a keyboard can not reach, and screen readers get neither
+  tokens nor marks.
 - Without fontconfig (Windows, macOS, Linux without it), fallbacks come
   from a fixed path list, and `findFont` reads the font folders and maps
   generic names to a fixed family list. It skips named instances of
@@ -133,10 +135,10 @@ Known gaps, by area.
 - Tables need a bounded height.
 - Virtual list: a width or theme change measures rows again, from the one at
   the top of the view.
-- Text areas: plain text, no colors, tabs become spaces. Bound to a string
-  signal, every edit joins the whole text into it, a `TextDocument` does not.
-  An edit shapes only the lines it touched, but rows are cut again for every
-  line, fine for thousands of lines, not huge files.
+- Text areas: tabs become spaces. Bound to a string signal, every edit joins
+  the whole text into it, a `TextDocument` does not. An edit shapes only the
+  lines it touched, but rows are cut again for every line, fine for thousands
+  of lines, not huge files.
 - Sliders: horizontal only, no tick marks.
 - Split panes: two panes each, nest them for more. Touch reaches the divider
   from `ScrollStyle.touchReach` past its grab band.

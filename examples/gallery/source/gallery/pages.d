@@ -60,7 +60,7 @@ alias GalleryStyles = AliasSeq!(LibraryStyles, Variants!(ButtonStyle, "large"),
     Variants!(PanelStyle, "bubble", "bubbleMine"),
     Variants!(TextStyle, "bubbleMine", "bubbleTime", "name0", "name1", "name2", "name3"),
     Variants!(TextStyle, "tabular", "fractions", "superscript", "slashedZero", "ss01", "noContextual"),
-    Variants!(TextAreaStyle, "codePlain"));
+    Variants!(TextAreaStyle, "codePlain"), Variants!(SpanStyle, "tag"));
 
 /// Gallery page: sidebar title, one line about it, and its content.
 struct Page
@@ -1508,6 +1508,8 @@ Node textAreasPage()
 {
     Signal!string notes = signal("Text areas hold several lines. This one wraps long lines at spaces and grows "
         ~ "with its text, since the page gives it no height.\n\nTry Ctrl+Z after typing.");
+    Signal!string prose = signal("Run `dub test` before a push. ==Do not skip it==, CI takes longer to say the same. "
+        ~ "Filed under #build and #habits.");
     Signal!string code = signal(sampleCode);
     Signal!string log = signal(sampleLog);
     Signal!string draft = signal("Tick the box to edit this text.");
@@ -1527,6 +1529,8 @@ Node textAreasPage()
             narrow(480, textArea(notes, placeholder: "Notes", wrap: true)),
             label(() => format("%d lines, %d characters", notes.get.count('\n') + 1, notes.get.length), "muted"),
         )),
+        section("Named span styles: code, marked and a tag style of the gallery theme",
+            narrow(480, textArea(prose, wrap: true, highlighter: toDelegate(&lexNote)))),
         section("Code: highlighting, marks with tooltips, line numbers, Tab indents with spaces",
             column(gap: 8, cross: CrossAlign.start)(
                 checkbox(ligatures, "Ligatures", tooltip: "Code ligatures such as => and == in the mono font"),
@@ -1636,6 +1640,21 @@ TextSpan[] lexD(string l, ref uint state)
             continue;
         }
         ++i;
+    }
+    return o;
+}
+
+/// Spans of a line of prose: code in backticks, marked text between `==` and `#tags`.
+TextSpan[] lexNote(string l, ref uint state)
+{
+    import std.regex : ctRegex, matchAll;
+
+    TextSpan[] o;
+    foreach (m; l.matchAll(ctRegex!"`[^`]+`|==[^=]+==|#[a-z]+"))
+    {
+        size_t from = m.pre.length;
+        string name = m.hit[0] == '`' ? "code" : m.hit[0] == '=' ? "marked" : "tag";
+        o ~= TextSpan(from, from + m.hit.length, Token.plain, name);
     }
     return o;
 }
