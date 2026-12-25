@@ -114,6 +114,8 @@ struct SpanStyle
     bool italic;      /// in the italic face of the font
     bool underline;   /// line under the text
     bool strike;      /// line through the text
+    float above = 0;  /// space over a block of whole lines, outside the background, none at the top of the text
+    float below = 0;  /// space under it, the larger one counts between two blocks
 
     /// Look of `variant` without a theme.
     static void applyVariant(ref SpanStyle s, string variant)
@@ -127,6 +129,8 @@ struct SpanStyle
         case "codeBlock":
             s.fill = Color(0xff, 0xff, 0xff, 0x0d);
             s.mono = true;
+            s.above = 4;
+            s.below = 4;
             break;
         case "strong":
             s.strong = true;
@@ -148,14 +152,20 @@ struct SpanStyle
         case "heading1":
             s.strong = true;
             s.scale = 1.6;
+            s.above = 12;
+            s.below = 4;
             break;
         case "heading2":
             s.strong = true;
             s.scale = 1.35;
+            s.above = 10;
+            s.below = 3;
             break;
         case "heading3":
             s.strong = true;
             s.scale = 1.15;
+            s.above = 8;
+            s.below = 2;
             break;
         case "marked":
             s.fill = Color(0xf5, 0xc5, 0x18, 0x55);
@@ -228,6 +238,8 @@ private struct LineShape
     FontSpan[] parts;        /// bytes as shown in a font or size of their own
     FontKind font;           /// slot of the rest
     float size = 0;          /// size of the rest
+    float above = 0;         /// space the line style wants over its block
+    float below = 0;         /// space it wants under it
 
     /// Size of the text at byte `b` as shown.
     float sizeAt(size_t b) const
@@ -267,6 +279,7 @@ private struct Row
     float y = 0;  /// top, logical, from the top of the text
     float h = 0;  /// height, logical
     float asc = 0; /// top to baseline, logical
+    float gap = 0; /// space over the top, logical, left out of `h`
 
     /// Bottom, logical, from the top of the text.
     float bottom() const
@@ -722,6 +735,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         l.style = name;
         TextSystem t = tree.text;
         SpanStyle whole = look(name);
+        l.above = whole.above;
+        l.below = whole.below;
         /// Slot of spans that look like `p` on this line.
         FontKind slotOf(ref const SpanStyle p)
         {
@@ -810,6 +825,11 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         foreach (size_t i; 0 .. lines.length)
         {
             shapeLine(i, s);
+            float gap = 0;
+            if (i > 0 && shapes[i].style != shapes[i - 1].style)
+            {
+                gap = round(max(0f, shapes[i - 1].below, shapes[i].above) * t.ppp) / t.ppp;
+            }
             ShapedRun r = shapes[i].run;
             size_t length = r.text.length;
             wide = max(wide, r.width);
@@ -817,6 +837,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             if (wrap == false)
             {
                 add(Row(i, 0, r.glyphs.length, 0, length), shapes[i]);
+                rows[firstRow[i]].gap = gap;
                 continue;
             }
             Line[] ls = .wrap(r, wrapW);
@@ -826,17 +847,19 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 size_t end = k + 1 < ls.length ? r.clusters[l.last] : length;
                 add(Row(i, l.first, l.last, start, end, l.x0), shapes[i]);
             }
+            rows[firstRow[i]].gap = gap;
         }
         widest = wide / t.ppp;
         placeRows();
     }
 
-    /// Stacks the rows by their heights.
+    /// Stacks the rows by their heights and gaps.
     private void placeRows()
     {
         double y = 0; // float sums drift over thousands of rows
         foreach (ref Row row; rows)
         {
+            y += row.gap;
             row.y = y;
             y += row.h;
         }
@@ -849,7 +872,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return rows.length > 0 ? rows[$ - 1].bottom : 0;
     }
 
-    /// Row at logical `y` from the top of the text, the first or last one outside it.
+    /// Row at logical `y` from the top of the text, the one above in a gap, the first or last one outside the text.
     private size_t rowAt(float y)
     {
         size_t lo;
@@ -1237,7 +1260,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     }
 
     /// Selection highlight from `a` to `b` on row `k`, whose top left is `at`. A row whose line break is selected
-    /// gets a little extra width.
+    /// gets a little extra width, and one selected from above covers its gap.
     private void paintSelection(ref PaintContext ctx, size_t k, TextPos a, TextPos b, Point at,
         const ref TextAreaStyle s)
     {
@@ -1256,7 +1279,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         float xb = xOf(sb, k);
         if (xb - xa + extra > 0)
         {
-            ctx.list.rect(Rect(at.x + round(xa), at.y, round(xb - xa) + extra, row.h), s.selection);
+            float gap = a < rs ? row.gap : 0;
+            ctx.list.rect(Rect(at.x + round(xa), at.y - gap, round(xb - xa) + extra, row.h + gap), s.selection);
         }
     }
 
@@ -1560,11 +1584,11 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             return tooltip;
         }
         float y = p.y - tr.y + round(scrollY);
-        if (y >= rowsHeight)
+        size_t r = rowAt(y);
+        if (y >= rows[r].bottom)
         {
             return tooltip;
         }
-        size_t r = rowAt(y);
         float x = p.x - tr.x + round(scrollX);
         string[][Severity.max + 1] by;
         foreach (ref const TextMark m; marksOn(rows[r].line, rows[r].line))
@@ -3433,7 +3457,7 @@ unittest
     h.frame();
     TextAreaStyle s;
     TextSystem t = h.tree.text;
-    assert(a.rows[0].h == t.lineHeight(FontKind.uiStrong, s.size * 2) && a.rows[1].y == a.rows[0].h);
+    assert(a.rows[0].h == t.lineHeight(FontKind.uiStrong, s.size * 2) && a.rows[1].y == a.rows[0].h + 4);
     assert(a.rows[0].asc == t.ascent(FontKind.uiStrong, s.size * 2));
     assert(a.rows[1].h == t.lineHeight(s.font, s.size), "an italic word does not change the height");
     assert(a.rows[3].h == t.lineHeight(FontKind.mono, s.size), "an empty line takes its style");
@@ -3504,4 +3528,70 @@ unittest
     a.compose("zz", 0, 2);
     h.frame();
     assert(a.shapes[0].run.text[0 .. 5] == "#zzab" && a.shapes[0].run.font.px == s.size * 2);
+}
+
+// Space around blocks of whole lines: none over the first or inside a block, the larger one between two, covered by
+// a selection running through it, and clicks in it reach the row above.
+unittest
+{
+    import dentrite.containers : CrossAlign, column, sized;
+    import dentrite.draw : DrawCmd, DrawList, Op;
+    import dentrite.host : Host;
+    import dentrite.theme : Theme;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 400);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.tree.theme = new Theme("[span.heading1]\nabove = 20\nbelow = 6\n[span.codeBlock]\nabove = 9\nbelow = 5\n"
+        ~ "fill = #010203\n", "t.theme");
+    h.tree.restyle();
+    /// Lines starting with # as headings, with | as code.
+    TextSpan[] lex(string l, ref uint state)
+    {
+        return l[0] == '#' ? [TextSpan.wholeLine("heading1")] : l[0] == '|' ? [TextSpan.wholeLine("codeBlock")] : null;
+    }
+
+    TextArea a = textArea(new TextDocument("#a\n|b\n|c\nd\n#e e e e e e e e e e e e e e\nf"), wrap: true,
+        highlighter: &lex);
+    h.setRoot(column(cross: CrossAlign.start)(sized(w: 120, h: 300)(a)));
+    h.frame();
+    size_t e = a.firstRow[4];
+    size_t f = a.firstRow[5];
+    assert(a.rows[0].y == 0 && a.rows[1].gap == 9, "the larger of 6 and 9");
+    assert(a.rows[1].y == a.rows[0].bottom + 9 && a.rows[2].y == a.rows[1].bottom, "none inside a block");
+    assert(a.rows[3].gap == 5 && a.rows[e].gap == 20 && a.rows[f].gap == 6);
+    assert(f > e + 1 && a.rows[e + 1].gap == 0, "none between the rows of a line");
+    assert(a.rowsHeight == a.rows[f].bottom && a.rowAt(a.rows[e].y - 1) == e - 1);
+
+    h.setFocus(a);
+    a.select(TextPos(0, 0), TextPos(3, 1));
+    h.frame();
+    TextAreaStyle s;
+    Rect tr = a.textRect(a.bounds.pos, s);
+    DrawList list;
+    PaintContext ctx = PaintContext(&list, Rect(0, 0, 400, 400), h.tree);
+    a.paint(ctx, a.bounds.pos);
+    float y = tr.y;
+    size_t blocks;
+    foreach (ref DrawCmd c; list.cmds)
+    {
+        if (c.op == Op.rect && c.fill == s.selection)
+        {
+            assert(c.r.y == y, "no stripes");
+            y = c.r.bottom;
+        }
+        else if (c.op == Op.rect && c.fill == Color(1, 2, 3, 0xff))
+        {
+            ++blocks;
+            assert(c.r.y == tr.y + a.rows[1].y && c.r.bottom == tr.y + a.rows[2].bottom, "the space stays outside");
+        }
+    }
+    assert(blocks == 1 && y == tr.y + a.rows[3].bottom);
+
+    h.injectKey(Key.end);
+    h.injectKey(Key.down);
+    assert(a.caret.line == 4, "over the gap in one step");
 }

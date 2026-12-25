@@ -157,7 +157,8 @@ theme's `[span.code]` section. A style sets a background, a text color, an
 underline or a strike, and the font: `scale`, `mono`, `strong` and `italic`.
 `TextSpan.wholeLine(name)` styles the line under its other spans, so emphasis in
 a heading is as large as the heading. Its background fills the width of the text
-area, on empty lines too:
+area, on empty lines too, and `above` and `below` keep space around it. Lines of
+one style that touch are one block:
 
 <!-- src="examples/source/guide/widgets.d" from="TextSpan[] lexNote(" -->
 ```d

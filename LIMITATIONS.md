@@ -63,7 +63,8 @@ Known gaps, by area.
   their defaults.
 - Highlighting: spans of a line do not overlap, so nested styles need a
   style of their own. Span styles pick `mono` or the area's font, not a slot
-  from `addFont`. No spacing around lines or blocks. Text boxes have no
+  from `addFont`. Lines of one style that touch are one block, so
+  two such headings in a row get no space between them. Text boxes have no
   highlighting or marks. Mark messages show only as tooltips, which a
   keyboard can not reach, and screen readers get neither tokens, span styles
   nor marks.
