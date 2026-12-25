@@ -147,7 +147,8 @@ Known gaps, by area.
 - Sliders: horizontal only, no tick marks.
 - Split panes: two panes each, nest them for more. Touch reaches the divider
   from `ScrollStyle.touchReach` past its grab band.
-- Tab bars: no tab dragging, within a bar or between bars. Shortened titles
+- Tab bars: no dragging between bars, use a dock for that. Moving a tab within
+  its bar takes a mouse, a pen or the keyboard, not touch. Shortened titles
   are cut at a code point, which can split a character built from several.
 - Spin boxes: plain decimals only, no units, separators or hex.
 - Tooltips: text only.

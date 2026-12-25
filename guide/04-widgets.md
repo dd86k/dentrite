@@ -65,6 +65,10 @@ app.
 Lists, trees and tables are in [chapter 5](05-collections.md); menus,
 dialogs and tooltips in [chapter 6](06-commands.md).
 
+`onMove:` on a `tabBar` lets a drag or Ctrl+Shift+PgUp and PgDn move a tab.
+Like `onClose:`, it only reports: reorder your list so tab `from` ends up at
+`to`, and set the index signal to `to`.
+
 ## Setters
 
 Builders return the node, and each node has setters for what changes after

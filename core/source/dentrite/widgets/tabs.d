@@ -46,6 +46,9 @@ struct TabsStyle
     Color track = Color(0xff, 0xff, 0xff, 0x20);       /// unfilled part of a tab's progress line
     Color progress = Color(0x4c, 0x8d, 0xf6, 0xff);    /// done part of a tab's progress line and its busy segment
     float progressHeight = 2; /// thickness of a tab's progress line, along its top edge
+    Color drop = Color(0x4c, 0x8d, 0xf6, 0xff); /// marker showing where a dragged tab lands
+    float dragStart = 4;      /// pointer travel that turns a press into a drag, with `TabBar.onMove`
+    float dragScroll = 500;   /// scroll speed while a tab is held at a cut edge, in pixels per second
     FontKind font = FontKind.ui; /// title font
     float size = 13;        /// title size
 }
@@ -312,6 +315,9 @@ package(dentrite) struct TabStrip
     }
 }
 
+/// Milliseconds between scroll steps while a tab is held at a cut edge.
+private enum int dragTick = 16;
+
 /// Strip of tab titles bound to the index of the chosen tab. Build it with `tabBar`, or get one inside `tabs`.
 ///
 /// A press chooses a tab, arrows and Home and End move the choice, the wheel scrolls a strip wider than its
@@ -319,10 +325,15 @@ package(dentrite) struct TabStrip
 /// set, tabs show a close button under the pointer or when chosen and unmodified, and a middle click closes too.
 /// Closing only calls `onClose`, which updates titles and index. Disabled tabs show dimmed, and presses, keys and
 /// screen readers skip them. Disabling the chosen tab leaves it chosen, so move the choice first.
+/// With `onMove` set, a mouse or pen drag moves a tab, Escape cancels it, and Ctrl+Shift+PgUp and PgDn move the chosen
+/// tab. Like closing, moving only calls `onMove`. Disabled tabs stay put but others can move past them.
 /// `setTabs` or the `TabInfo` form of `tabBar` adds tooltips and marks, and the `maxTitle` style shortens long titles.
 final class TabBar : Node, AccessParts
 {
     void delegate(size_t index) onClose; /// runs to close tab `index`, null for tabs without a close button
+    /// Runs to move tab `from` so it ends up at index `to`, null for tabs that stay put. The moved tab is the chosen
+    /// one, so set the index to `to`.
+    void delegate(size_t from, size_t to) onMove;
     bool stacked;                          /// icon above the title instead of before it, set before the first layout
     private Signal!size_t current; /// index of the chosen tab
     private TabInfo[] tabs;        /// title, icon, tooltip and marks of each tab
@@ -334,6 +345,10 @@ final class TabBar : Node, AccessParts
     private ptrdiff_t hot = -1;    /// tab under the pointer, or -1
     private bool hotClose;         /// pointer over the close button of `hot`
     private ptrdiff_t pressedClose = -1; /// tab whose close button or middle button was pressed, or -1
+    private ptrdiff_t grabbed = -1; /// tab pressed that a drag would move, or -1
+    private bool dragging;         /// `grabbed` is being dragged
+    private float grabX = 0;       /// window x of the press on `grabbed`
+    private float dragX = 0;       /// window x of the pointer while dragging
 
     /// Strip over `current`. The binding effect belongs to the current owner.
     this(Signal!size_t current)
@@ -364,6 +379,10 @@ final class TabBar : Node, AccessParts
         {
             return;
         }
+        if (grabbed >= 0 && (titles.length != tabs.length || titles[grabbed] != tabs[grabbed].title))
+        {
+            endDrag();
+        }
         tabs.length = titles.length;
         foreach (size_t i, string t; titles)
         {
@@ -377,6 +396,10 @@ final class TabBar : Node, AccessParts
     /// Replaces titles, icons, tooltips and marks. Icons from `setIcons` win over the ones here.
     void setTabs(TabInfo[] tabs)
     {
+        if (grabbed >= 0 && (tabs.length != this.tabs.length || tabs[grabbed].title != this.tabs[grabbed].title))
+        {
+            endDrag();
+        }
         bool layout = tabs.length != this.tabs.length;
         if (layout)
         {
@@ -417,6 +440,10 @@ final class TabBar : Node, AccessParts
             if (hot >= 0 && enabledAt(hot) == false)
             {
                 hot = -1;
+            }
+            if (grabbed >= 0 && enabledAt(grabbed) == false)
+            {
+                endDrag();
             }
             markNeedsPaint();
         }
@@ -607,7 +634,83 @@ final class TabBar : Node, AccessParts
         return -1;
     }
 
-    /// Hover tracking, a press chooses a tab or arms its close button, a release on the armed button closes.
+    /// Index the dragged tab lands at when dropped at the pointer.
+    private size_t dropSlot()
+    {
+        size_t slot = 0;
+        foreach (size_t i; 0 .. min(tabs.length, widths.length))
+        {
+            Rect r = tabRect(i);
+            if (i != grabbed && r.x + r.w / 2 < dragX)
+            {
+                ++slot;
+            }
+        }
+        return slot;
+    }
+
+    /// Forgets the pressed or dragged tab, leaving it in place.
+    private void endDrag()
+    {
+        grabbed = -1;
+        dragging = false;
+        if (tree !is null)
+        {
+            tree.cancelCall(this);
+        }
+        markNeedsPaint();
+    }
+
+    /// Asks for `dragScroll` while a drag is at an edge with more tabs past it, drops it otherwise.
+    private void scheduleDragScroll()
+    {
+        if (tree is null)
+        {
+            return;
+        }
+        if (dragging == false || dragWay == 0)
+        {
+            tree.cancelCall(this);
+            return;
+        }
+        // moves must not push the next step back
+        if (tree.hasCall(this) == false)
+        {
+            tree.callAt(this, MonoTime.currTime + dragTick.msecs, &dragScroll);
+        }
+    }
+
+    /// Way a drag held at a cut edge scrolls: -1 left, 1 right, 0 for none.
+    private int dragWay()
+    {
+        float reach = tree.style!TabsStyle().fade;
+        Rect b = bounds;
+        if (dragX < b.x + reach && strip.scrollX > 0)
+        {
+            return -1;
+        }
+        return dragX > b.right - reach && strip.scrollX < total - size.w ? 1 : 0;
+    }
+
+    /// Scrolls a drag held at a cut edge one step on.
+    private void dragScroll()
+    {
+        if (dragging)
+        {
+            strip.wheel(dragWay * tree.style!TabsStyle().dragScroll * dragTick / 1000, widths, size.w);
+            markNeedsPaint();
+            scheduleDragScroll();
+        }
+    }
+
+    /// Drops a drag when the strip leaves the window.
+    override void onDetach()
+    {
+        endDrag();
+    }
+
+    /// Hover tracking, a press chooses a tab or arms its close button, a release on the armed button closes. A drag
+    /// moves the pressed tab.
     override bool onPointer(ref const PointerEvent e)
     {
         bool overClose;
@@ -617,6 +720,15 @@ final class TabBar : Node, AccessParts
         case PointerKind.enter:
         case PointerKind.move:
         case PointerKind.leave:
+            if (e.kind == PointerKind.move && grabbed >= 0
+                && (dragging || abs(e.pos.x - grabX) >= tree.style!TabsStyle().dragStart))
+            {
+                dragging = true;
+                dragX = e.pos.x;
+                scheduleDragScroll();
+                markNeedsPaint();
+                return true;
+            }
             if (e.kind == PointerKind.leave || (at >= 0 && enabledAt(at) == false))
             {
                 at = -1;
@@ -630,6 +742,10 @@ final class TabBar : Node, AccessParts
             }
             return true;
         case PointerKind.down:
+            if (grabbed >= 0 && e.button != 1)
+            {
+                return true;
+            }
             if (at < 0)
             {
                 return false;
@@ -641,6 +757,12 @@ final class TabBar : Node, AccessParts
             if (e.button == 1 && overClose == false)
             {
                 current.set(at);
+                if (onMove !is null && e.source != PointerSource.touch)
+                {
+                    grabbed = at;
+                    dragging = false;
+                    grabX = e.pos.x;
+                }
             }
             else if (onClose !is null && (e.button == 2 || (e.button == 1 && overClose)))
             {
@@ -648,6 +770,17 @@ final class TabBar : Node, AccessParts
             }
             return true;
         case PointerKind.up:
+            if (grabbed >= 0)
+            {
+                size_t from = grabbed;
+                size_t to = dragging && e.button == 1 ? dropSlot : from;
+                endDrag();
+                if (to != from && onMove !is null)
+                {
+                    onMove(from, to);
+                }
+                return true;
+            }
             ptrdiff_t armed = pressedClose;
             pressedClose = -1;
             if (armed >= 0 && armed == at && (overClose || e.button == 2))
@@ -657,6 +790,7 @@ final class TabBar : Node, AccessParts
             return true;
         case PointerKind.cancel:
             pressedClose = -1;
+            endDrag();
             return true;
         default:
             return false;
@@ -674,12 +808,34 @@ final class TabBar : Node, AccessParts
         return true;
     }
 
-    /// Left and Right choose the neighbor enabled tab, Home and End the first and last enabled ones.
+    /// Moves the chosen tab by `step` (1 or -1), if it is enabled and not at that end.
+    private void shift(ptrdiff_t step)
+    {
+        ptrdiff_t to = cast(ptrdiff_t) shown + step;
+        if (shown < tabs.length && enabledAt(shown) && to >= 0 && to < tabs.length)
+        {
+            endDrag();
+            onMove(shown, to);
+        }
+    }
+
+    /// Left and Right choose the neighbor enabled tab, Home and End the first and last enabled ones. With `onMove`,
+    /// Ctrl+Shift+PgUp and PgDn move the chosen tab. Escape cancels a drag.
     override bool onKey(ref const KeyEvent e)
     {
         if (tabs.length == 0)
         {
             return false;
+        }
+        if (dragging && e.key == Key.escape)
+        {
+            endDrag();
+            return true;
+        }
+        if (onMove !is null && e.mods == (Mod.ctrl | Mod.shift) && (e.key == Key.pageUp || e.key == Key.pageDown))
+        {
+            shift(e.key == Key.pageUp ? -1 : 1);
+            return true;
         }
         ptrdiff_t last = tabs.length - 1;
         ptrdiff_t at = min(shown, last);
@@ -714,8 +870,8 @@ final class TabBar : Node, AccessParts
         markNeedsPaint();
     }
 
-    /// Strip, tabs with icons, titles, marks, progress lines and close buttons, the mark under the chosen tab and the
-    /// focus ring. Repaints next frame while a tab is busy.
+    /// Strip, tabs with icons, titles, marks, progress lines and close buttons, the mark under the chosen tab, the
+    /// focus ring and the drop line of a drag. Repaints next frame while a tab is busy.
     override void paint(ref PaintContext ctx, Point origin)
     {
         TabsStyle s = ctx.style!TabsStyle();
@@ -752,7 +908,7 @@ final class TabBar : Node, AccessParts
                     continue;
                 }
                 bool active = i == shown;
-                bool over_ = i == hot;
+                bool over_ = i == (dragging ? grabbed : hot);
                 if (active && s.tabActive.a > 0)
                 {
                     ctx.list.rect(r, s.tabActive);
@@ -798,6 +954,17 @@ final class TabBar : Node, AccessParts
                     }
                 }
             }
+            if (dragging)
+            {
+                size_t slot = dropSlot;
+                if (slot != grabbed)
+                {
+                    Rect r = tabRect(slot);
+                    // inside the strip at both ends
+                    float lineX = clamp((slot > grabbed ? r.right : r.x) - 1, b.x, max(b.x, b.right - 2));
+                    ctx.list.rect(Rect(lineX, b.y, 2, b.h), s.drop);
+                }
+            }
         });
         if (busy && tree.services !is null)
         {
@@ -808,12 +975,15 @@ final class TabBar : Node, AccessParts
 
 /// Tab strip over `titles` choosing `current`: `tabBar(() => files.get.map!(f => f.name).array, open)`.
 /// `onClose` adds close buttons, `icons` go before the titles, or above them with `stacked`. `enabled` says
-/// whether tab `index` can be chosen, null for all. The effects belong to the current owner.
+/// whether tab `index` can be chosen, null for all. `onMove` lets tabs be dragged to another place, see
+/// `TabBar.onMove`. The effects belong to the current owner.
 TabBar tabBar(string[] delegate() titles, Signal!size_t current, void delegate(size_t index) onClose = null,
-    Icon[] icons = null, bool stacked = false, bool delegate(size_t index) enabled = null)
+    Icon[] icons = null, bool stacked = false, bool delegate(size_t index) enabled = null,
+    void delegate(size_t from, size_t to) onMove = null)
 {
     TabBar b = new TabBar(current);
     b.onClose = onClose;
+    b.onMove = onMove;
     b.setIcons(icons);
     b.stacked = stacked;
     effect(() {
@@ -827,12 +997,15 @@ TabBar tabBar(string[] delegate() titles, Signal!size_t current, void delegate(s
 /// Tab strip over `tabs` with icons, tooltips and marks choosing `current`:
 /// `tabBar(() => files.get.map!(f => TabInfo(f.name, tooltip: f.path, modified: f.dirty)).array, open)`. `onClose`
 /// adds close buttons, `stacked` puts icons above the titles. `enabled` says whether tab `index` can be chosen,
-/// null for all. The effect belongs to the current owner.
+/// null for all. `onMove` lets tabs be dragged to another place, see `TabBar.onMove`. The effect belongs to the
+/// current owner.
 TabBar tabBar(TabInfo[] delegate() tabs, Signal!size_t current, void delegate(size_t index) onClose = null,
-    bool stacked = false, bool delegate(size_t index) enabled = null)
+    bool stacked = false, bool delegate(size_t index) enabled = null,
+    void delegate(size_t from, size_t to) onMove = null)
 {
     TabBar b = new TabBar(current);
     b.onClose = onClose;
+    b.onMove = onMove;
     b.stacked = stacked;
     effect(() {
         TabInfo[] t = tabs();
@@ -1092,6 +1265,135 @@ unittest
     h.setFocus(bar);
     h.injectKey(Key.end, 0);
     assert(cur.peek == 1, "End stops at the last enabled tab");
+}
+
+// A drag moves a tab past others, disabled ones too. A small move, Escape, touch, or the tab going away do not, and
+// Ctrl+Shift+PgUp and PgDn move the chosen tab.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 100);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!size_t cur = signal(size_t(0));
+    Signal!(string[]) files = signal(["a.d", "b.d", "c.d", "d.d"]);
+    int moves;
+    void move(size_t from, size_t to)
+    {
+        ++moves;
+        string[] f = files.peek.dup;
+        string name = f[from];
+        f = f[0 .. from] ~ f[from + 1 .. $];
+        files.set(f[0 .. to] ~ name ~ f[to .. $]);
+        cur.set(to);
+    }
+
+    TabBar bar = tabBar(() => files.get, cur, enabled: (size_t i) => files.get[i] != "b.d", onMove: &move);
+    h.setRoot(column()(bar));
+    h.frame();
+    /// Presses tab `i` and moves to `to` without a release.
+    void drag(size_t i, Point to, PointerSource from = PointerSource.mouse)
+    {
+        h.inject(PointerKind.move, mid(bar.tabRect(i)), 1, 1, 0, from);
+        h.inject(PointerKind.down, mid(bar.tabRect(i)), 1, 1, 0, from);
+        h.inject(PointerKind.move, to, 1, 1, 0, from);
+        h.frame();
+    }
+
+    /// Point just past the middle of tab `i`, on the side `dx`.
+    Point past(size_t i, float dx)
+    {
+        return mid(bar.tabRect(i)) + Point(dx, 0);
+    }
+
+    Point p = past(2, 1);
+    drag(0, p);
+    assert(moves == 0, "nothing moves before the release");
+    h.inject(PointerKind.up, p);
+    h.frame();
+    assert(files.peek == ["b.d", "c.d", "a.d", "d.d"] && cur.peek == 2);
+
+    p = Point(-50, 5);
+    drag(3, p);
+    h.inject(PointerKind.up, p);
+    h.frame();
+    assert(files.peek == ["d.d", "b.d", "c.d", "a.d"] && cur.peek == 0, "past the left end");
+
+    moves = 0;
+    p = past(2, 3);
+    drag(2, p);
+    h.inject(PointerKind.up, p);
+    assert(cur.peek == 2 && bar.dragging == false, "a press with a small move only chooses");
+    p = past(3, 1);
+    drag(1, p);
+    h.inject(PointerKind.up, p);
+    assert(cur.peek == 2, "a disabled tab stays put");
+    drag(0, p);
+    h.injectKey(Key.escape);
+    h.inject(PointerKind.up, p);
+    drag(0, p, PointerSource.touch);
+    h.inject(PointerKind.up, p, 1, 1, 0, PointerSource.touch);
+    drag(0, p);
+    files.set(["b.d", "c.d", "a.d"]);
+    h.frame();
+    h.inject(PointerKind.up, p);
+    assert(moves == 0 && files.peek == ["b.d", "c.d", "a.d"]);
+
+    cur.set(1);
+    h.frame();
+    h.setFocus(bar);
+    h.injectKey(Key.pageDown, Mod.ctrl | Mod.shift);
+    h.frame();
+    assert(files.peek == ["b.d", "a.d", "c.d"] && cur.peek == 2);
+    h.injectKey(Key.pageDown, Mod.ctrl | Mod.shift);
+    assert(moves == 1, "already last");
+    h.injectKey(Key.pageUp, Mod.ctrl | Mod.shift);
+    h.injectKey(Key.pageUp, Mod.ctrl | Mod.shift);
+    h.frame();
+    assert(files.peek == ["c.d", "b.d", "a.d"] && cur.peek == 0);
+}
+
+// A drag held at a cut edge scrolls the strip, and stops when it ends.
+unittest
+{
+    import dentrite.containers : column, row, sized;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 100);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!size_t cur = signal(size_t(0));
+    size_t[2] moved;
+    TabBar bar = tabBar(() => ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"], cur,
+        onMove: (size_t from, size_t to) { moved = [from, to]; });
+    h.setRoot(column()(row()(sized(w: 150)(bar))));
+    h.frame();
+    Point at = mid(bar.tabRect(0));
+    h.inject(PointerKind.move, at);
+    h.inject(PointerKind.down, at);
+    h.inject(PointerKind.move, Point(200, at.y));
+    assert(h.tree.hasCall(bar));
+    foreach (int i; 0 .. 200)
+    {
+        bar.dragScroll();
+    }
+    h.frame();
+    assert(bar.tabRect(5).right == 150 && bar.dragWay == 0, "scrolled to the right end");
+    h.inject(PointerKind.up, Point(200, at.y));
+    assert(moved == [0, 5] && h.tree.hasCall(bar) == false);
+    float x = bar.strip.scrollX;
+    bar.dragScroll();
+    assert(bar.strip.scrollX == x);
 }
 
 // Icons widen a tab by the icon and its gap, and tabs without one keep the title width.

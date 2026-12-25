@@ -1406,7 +1406,7 @@ Node spinBoxesPage()
     );
 }
 
-/// Tabs: a view over fixed pages, a bar with closable tabs, and a bar wider than its space.
+/// Tabs: a view over fixed pages, a bar with tabs that close and move, and a bar wider than its space.
 Node tabsPage()
 {
     Signal!size_t settings = signal(size_t(0));
@@ -1434,6 +1434,17 @@ Node tabsPage()
             {
                 open.set(open.peek > 0 ? open.peek - 1 : 0);
             }
+        });
+    }
+
+    void move(size_t from, size_t to)
+    {
+        string[] f = files.peek.dup;
+        string name = f[from];
+        f = f[0 .. from] ~ f[from + 1 .. $];
+        batch(() {
+            files.set(f[0 .. to] ~ name ~ f[to .. $]);
+            open.set(to);
         });
     }
 
@@ -1478,8 +1489,8 @@ Node tabsPage()
             tab("Stop", pad(all: 12)(label("A tab without an icon keeps the row.")), Icon.stop),
             tab("Notes", pad(all: 12)(label("Text only.")), Icon.none),
         ))),
-        section("Closable tabs, the bar alone", column(gap: 8, cross: CrossAlign.start)(
-            narrow(480, tabBar(&files.get, open, &close)),
+        section("Tabs that close and move, the bar alone", column(gap: 8, cross: CrossAlign.start)(
+            narrow(480, tabBar(&files.get, open, &close, onMove: &move)),
             line(
                 button("New file", onClick: &add, icon: Icon.plus, variant: "toolbar"),
                 label(() => open.get < files.get.length ? "Editing " ~ files.get[open.get] : "No file open",
@@ -1499,7 +1510,8 @@ Node tabsPage()
                 ~ "scrolls into view.", "muted", wrap: true),
         )),
         section("Keys", label("Left and Right choose the neighbor tab, Home and End the first and last. A middle "
-            ~ "click closes a closable tab.", "muted", wrap: true)),
+            ~ "click closes a closable tab. Drag a tab to move it, Escape cancels, or use Ctrl+Shift+PgUp and "
+            ~ "PgDn.", "muted", wrap: true)),
     );
 }
 
