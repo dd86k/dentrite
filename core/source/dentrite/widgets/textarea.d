@@ -17,7 +17,7 @@ import std.algorithm.comparison : clamp, max, min;
 import std.array : join, replaceInPlace, replicate;
 import std.ascii : isAlphaNum;
 import std.conv : to;
-import std.math : abs, ceil, floor, isInfinity, isNaN, round;
+import std.math : abs, isInfinity, isNaN, round;
 import std.string : stripRight;
 import std.utf : stride, strideBack;
 
@@ -145,6 +145,15 @@ private struct Row
     size_t start; /// first caret byte offset on this row
     size_t end;   /// last caret byte offset on this row
     float x0 = 0; /// physical run x of the first glyph
+    float y = 0;  /// top, logical, from the top of the text
+    float h = 0;  /// height, logical
+    float asc = 0; /// top to baseline, logical
+
+    /// Bottom, logical, from the top of the text.
+    float bottom() const
+    {
+        return y + h;
+    }
 }
 
 /// What the lines for screen readers were made from, see `TextArea.accessLines`.
@@ -153,7 +162,7 @@ private struct LinesKey
     Rect text;       /// text rect in window coordinates
     float scrollX;   /// sideways scroll, rounded
     float scrollY;   /// vertical scroll, rounded
-    size_t rows;     /// `TextArea.rowsMade` they belong to
+    size_t placed;   /// `TextArea.rowsPlaced` they belong to
 }
 
 /// True if `e` is a key that types text, so shortcuts without Ctrl, Alt or Super do not fire while typing.
@@ -200,7 +209,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private string composing;       /// input method text shown at the caret, not in the lines yet
     private size_t composeFrom;     /// start of the part being converted, bytes into `composing`
     private size_t composeTo;       /// end of that part, and the caret
-    private size_t rowsMade;        /// times the rows were made
+    private size_t rowsPlaced;      /// times the rows were placed
     private AccessLine[] lineCache; /// rows as lines for screen readers, see `accessLines`
     private LinesKey linesKey;      /// what `lineCache` was made from
     private SelectionHandles handles; /// touch selection handles, made on first use
@@ -433,12 +442,11 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             return null;
         }
         TextAreaStyle s = style();
-        LinesKey k = LinesKey(textRect(bounds.pos, s), round(scrollX), round(scrollY), rowsMade);
+        LinesKey k = LinesKey(textRect(bounds.pos, s), round(scrollX), round(scrollY), rowsPlaced);
         if (k == linesKey && lineCache !is null)
         {
             return lineCache;
         }
-        float lh = lineHeight();
         float ppp = tree.text.ppp;
         AccessLine[] made;
         size_t lineStart;
@@ -455,7 +463,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 edges ~= edges[$ - 1];
                 ++to;
             }
-            Rect box = Rect(k.text.x - k.scrollX, k.text.y + r * lh - k.scrollY, edges[$ - 1], lh);
+            Rect box = Rect(k.text.x - k.scrollX, k.text.y + row.y - k.scrollY, edges[$ - 1], row.h);
             made ~= AccessLine(lineStart + row.start, to, box, edges);
         }
         linesKey = k;
@@ -583,10 +591,11 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
         rowsStale = false;
         rowsWidth = wrapW;
-        ++rowsMade;
         rows.length = 0;
         rows.assumeSafeAppend();
         firstRow.length = lines.length;
+        float lh = t.lineHeight(s.font, s.size);
+        float asc = t.ascent(s.font, s.size);
         float wide = 0;
         foreach (size_t i; 0 .. lines.length)
         {
@@ -600,7 +609,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             firstRow[i] = rows.length;
             if (wrap == false)
             {
-                rows ~= Row(i, 0, r.glyphs.length, 0, line.length, 0);
+                rows ~= Row(i, 0, r.glyphs.length, 0, line.length, 0, 0, lh, asc);
                 continue;
             }
             Line[] ls = .wrap(r, wrapW);
@@ -608,10 +617,49 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 size_t start = k == 0 ? 0 : r.clusters[l.first];
                 size_t end = k + 1 < ls.length ? r.clusters[l.last] : line.length;
-                rows ~= Row(i, l.first, l.last, start, end, l.x0);
+                rows ~= Row(i, l.first, l.last, start, end, l.x0, 0, lh, asc);
             }
         }
         widest = wide / t.ppp;
+        placeRows();
+    }
+
+    /// Stacks the rows by their heights.
+    private void placeRows()
+    {
+        double y = 0; // float sums drift over thousands of rows
+        foreach (ref Row row; rows)
+        {
+            row.y = y;
+            y += row.h;
+        }
+        ++rowsPlaced;
+    }
+
+    /// Height of all rows, logical.
+    private float rowsHeight()
+    {
+        return rows.length > 0 ? rows[$ - 1].bottom : 0;
+    }
+
+    /// Row at logical `y` from the top of the text, the first or last one outside it.
+    private size_t rowAt(float y)
+    {
+        size_t lo;
+        size_t hi = rows.length;
+        while (lo < hi)
+        {
+            size_t mid = (lo + hi) / 2;
+            if (rows[mid].y <= y)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        return lo > 0 ? lo - 1 : 0;
     }
 
     /// Line `i` as shown, with the input method text at the caret.
@@ -637,8 +685,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         float w = isInfinity(c.maxW) ? max(c.minW, s.minWidth) : c.maxW;
         size.w = w;
         makeRows(max(0f, w - gutterWidth(s) - s.padX * 2));
-        float lh = tree.text.lineHeight(s.font, s.size);
-        float h = isInfinity(c.maxH) ? max(rows.length, s.minLines) * lh + s.padY * 2 : c.maxH;
+        float h = isInfinity(c.maxH) ? max(rowsHeight, s.minLines * lineHeight) + s.padY * 2 : c.maxH;
         return c.constrain(Size(w, h));
     }
 
@@ -681,7 +728,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return TextPos(row.line, row.end);
     }
 
-    /// Line height for the style.
+    /// Height of a plain row for the style.
     private float lineHeight()
     {
         TextAreaStyle s = style();
@@ -693,16 +740,14 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     {
         TextAreaStyle s = style();
         Rect tr = textRect(bounds.pos, s);
-        float lh = lineHeight();
-        ptrdiff_t r = cast(ptrdiff_t) floor((p.y - tr.y + round(scrollY)) / lh);
-        return posAt(clamp(r, 0, cast(ptrdiff_t) rows.length - 1), p.x - tr.x + round(scrollX), past);
+        return posAt(rowAt(p.y - tr.y + round(scrollY)), p.x - tr.x + round(scrollX), past);
     }
 
     /// Largest vertical scroll for a text area `viewH` tall. With a sideways bar the last row can scroll above
     /// it.
     private float maxScrollY(float viewH)
     {
-        float content = rows.length * lineHeight();
+        float content = rowsHeight;
         if (content > viewH && scrollsSideways)
         {
             content += tree.style!ScrollStyle().width + 2;
@@ -739,7 +784,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private Rect thumb(Point origin, const ref ScrollStyle ss, const ref TextAreaStyle s)
     {
         float viewH = size.h - s.padY * 2;
-        float contentH = rows.length * lineHeight();
+        float contentH = rowsHeight;
         if (contentH <= viewH || viewH <= 0)
         {
             return Rect.init;
@@ -754,7 +799,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     /// the vertical bar.
     private float[2] sideTrack(Point origin, const ref ScrollStyle ss, const ref TextAreaStyle s)
     {
-        bool vertical = rows.length * lineHeight() > size.h - s.padY * 2;
+        bool vertical = rowsHeight > size.h - s.padY * 2;
         float x0 = origin.x + gutterWidth(s) + 2;
         return [x0, max(0f, origin.x + size.w - 2 - (vertical ? ss.width + 2 : 0) - x0)];
     }
@@ -786,15 +831,14 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             ctx.list.rect(Rect(r.x + 1, r.y + 1, g - 1, r.h - 2), s.gutter);
         }
         Rect tr = textRect(origin, s);
-        float lh = t.lineHeight(s.font, s.size);
-        float asc = t.ascent(s.font, s.size);
         if (reveal && rows.length > 0)
         {
             reveal = false;
             TextPos sc = shownCaret();
             size_t cr = rowOf(sc);
             float bar = scrollsSideways ? ctx.style!ScrollStyle().width + 2 : 0;
-            scrollY = clamp(scrollY, cr * lh + lh - (tr.h - bar), cr * lh);
+            // a row taller than the view shows its top
+            scrollY = clamp(scrollY, min(rows[cr].y, rows[cr].bottom - (tr.h - bar)), rows[cr].y);
             if (wrap == false)
             {
                 float cx = xOf(sc, cr);
@@ -812,8 +856,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         scrollX = clamp(scrollX, 0, maxScrollX);
         float sy = round(scrollY);
         float x0 = tr.x - round(scrollX);
-        size_t firstVis = min(rows.length, cast(size_t) floor(sy / lh));
-        size_t lastVis = min(rows.length, cast(size_t) ceil((sy + tr.h) / lh) + 1);
+        size_t firstVis = rowAt(sy);
+        size_t lastVis = min(rows.length, rowAt(sy + tr.h) + 2);
         TextPos a = min(caret, anchor);
         TextPos b = max(caret, anchor);
         TextPos sc = shownCaret();
@@ -825,31 +869,32 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         ctx.clipped(clip, {
             if (lines.length == 1 && lines[0].length == 0 && placeholder.length > 0)
             {
-                ctx.list.text(t.shape(s.font, s.size, placeholder, s.features), Point(tr.x, tr.y + asc), s.placeholder);
+                ctx.list.text(t.shape(s.font, s.size, placeholder, s.features),
+                    Point(tr.x, tr.y + t.ascent(s.font, s.size)), s.placeholder);
             }
             foreach (size_t k; firstVis .. lastVis)
             {
                 Row row = rows[k];
-                float y = tr.y + k * lh - sy;
+                float y = tr.y + row.y - sy;
                 if (focused && a != b)
                 {
-                    paintSelection(ctx, k, a, b, Rect(x0, y, 0, lh), lh, s);
+                    paintSelection(ctx, k, a, b, Point(x0, y), s);
                 }
                 const(TextSpan)[] sp = enabled ? doc.spans(row.line) : null;
                 if (sp.length == 0)
                 {
-                    ctx.list.text(runs[row.line], Point(x0, y + asc), enabled ? s.text : s.textDisabled, row.first,
+                    ctx.list.text(runs[row.line], Point(x0, y + row.asc), enabled ? s.text : s.textDisabled, row.first,
                         row.last);
                 }
                 else
                 {
-                    paintTokens(ctx, k, sp, Point(x0, y + asc), s);
+                    paintTokens(ctx, k, sp, Point(x0, y + row.asc), s);
                 }
-                paintMarks(ctx, k, shown, Point(x0, y), lh, s);
+                paintMarks(ctx, k, shown, Point(x0, y), s);
                 if (composing.length > 0 && row.line == caret.line)
                 {
-                    underline(ctx, k, caret, end, x0, y + lh - 1, 1, s.text);
-                    underline(ctx, k, ca, sc, x0, y + lh - 2, 2, s.text);
+                    underline(ctx, k, caret, end, x0, y + row.h - 1, 1, s.text);
+                    underline(ctx, k, ca, sc, x0, y + row.h - 2, 2, s.text);
                 }
             }
             if (focused && tree.services !is null && rows.length > 0)
@@ -858,7 +903,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 long ms = (now - blinkStart).total!"msecs";
                 if (ms % 1000 < 530)
                 {
-                    ctx.list.rect(Rect(x0 + round(xOf(sc, caretRow)), tr.y + caretRow * lh - sy, 1, lh), s.caret);
+                    Row row = rows[caretRow];
+                    ctx.list.rect(Rect(x0 + round(xOf(sc, caretRow)), tr.y + row.y - sy, 1, row.h), s.caret);
                 }
                 markNeedsPaintAt(now + msecs(530 - ms % 530));
             }
@@ -868,14 +914,15 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             ctx.clipped(Rect(r.x, r.y + 1, g, r.h - 2), {
                 foreach (size_t k; firstVis .. lastVis)
                 {
-                    if (firstRow[rows[k].line] != k)
+                    Row row = rows[k];
+                    if (firstRow[row.line] != k)
                     {
                         continue;
                     }
-                    ShapedRun n = t.shape(s.font, s.size, (rows[k].line + 1).to!string, Features.tabular);
-                    float y = tr.y + k * lh - sy + asc;
+                    ShapedRun n = t.shape(s.font, s.size, (row.line + 1).to!string, Features.tabular);
+                    float y = tr.y + row.y - sy + row.asc;
                     ctx.list.text(n, Point(r.x + g - s.gutterPad - n.width / t.ppp, y),
-                        rows[k].line == caret.line && focused ? s.gutterCurrent : s.gutterText);
+                        row.line == caret.line && focused ? s.gutterCurrent : s.gutterText);
                 }
             });
         }
@@ -911,8 +958,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         TextAreaStyle s = style();
         Rect tr = textRect(bounds.pos, s);
         size_t r = rowOf(p);
-        float lh = lineHeight();
-        return Rect(tr.x - round(scrollX) + round(xOf(p, r)), tr.y + r * lh - round(scrollY), 1, lh);
+        return Rect(tr.x - round(scrollX) + round(xOf(p, r)), tr.y + rows[r].y - round(scrollY), 1, rows[r].h);
     }
 
     /// Selects the word under `p` with handles to change it. A context menu around it still opens.
@@ -982,9 +1028,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
     }
 
-    /// Selection highlight from `a` to `b` on row `k`, at `at` with the row's left edge. A row whose line break
-    /// is selected gets a little extra width.
-    private void paintSelection(ref PaintContext ctx, size_t k, TextPos a, TextPos b, Rect at, float lh,
+    /// Selection highlight from `a` to `b` on row `k`, whose top left is `at`. A row whose line break is selected
+    /// gets a little extra width.
+    private void paintSelection(ref PaintContext ctx, size_t k, TextPos a, TextPos b, Point at,
         const ref TextAreaStyle s)
     {
         Row row = rows[k];
@@ -997,12 +1043,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         TextPos sa = max(a, rs);
         TextPos sb = min(b, re);
         bool lastOfLine = k + 1 >= rows.length || rows[k + 1].line != row.line;
-        float extra = b > re && lastOfLine ? round(lh * 0.35f) : 0;
+        float extra = b > re && lastOfLine ? round(row.h * 0.35f) : 0;
         float xa = xOf(sa, k);
         float xb = xOf(sb, k);
         if (xb - xa + extra > 0)
         {
-            ctx.list.rect(Rect(at.x + round(xa), at.y, round(xb - xa) + extra, lh), s.selection);
+            ctx.list.rect(Rect(at.x + round(xa), at.y, round(xb - xa) + extra, row.h), s.selection);
         }
     }
 
@@ -1098,8 +1144,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     }
 
     /// Logical x of mark `m` on row `k` from the row start in `xs`, false if it is not on the row. A point mark
-    /// covers the character after it, or half a line height at a line end.
-    private bool markSpan(ref const TextMark m, size_t k, float lh, out float[2] xs)
+    /// covers the character after it, or half the row height at a line end.
+    private bool markSpan(ref const TextMark m, size_t k, out float[2] xs)
     {
         Row row = rows[k];
         TextPos rs = TextPos(row.line, row.start);
@@ -1114,7 +1160,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             }
             xs[0] = xOf(a, k);
             xs[1] = a.col < re.col ? xOf(TextPos(a.line, a.col + stride(shownLine(a.line), a.col)), k)
-                : xs[0] + round(lh / 2);
+                : xs[0] + round(row.h / 2);
             return true;
         }
         a = max(a, rs);
@@ -1129,16 +1175,16 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     }
 
     /// Underlines of marks `ms` on row `k`, whose top left is `at`, errors on top.
-    private void paintMarks(ref PaintContext ctx, size_t k, const(TextMark)[] ms, Point at, float lh,
+    private void paintMarks(ref PaintContext ctx, size_t k, const(TextMark)[] ms, Point at,
         const ref TextAreaStyle s)
     {
-        float y = at.y + lh - 2;
+        float y = at.y + rows[k].h - 2;
         static foreach (string name; __traits(allMembers, Severity))
         {
             foreach (ref const TextMark m; ms)
             {
                 float[2] xs;
-                if (m.severity == __traits(getMember, Severity, name) && markSpan(m, k, lh, xs))
+                if (m.severity == __traits(getMember, Severity, name) && markSpan(m, k, xs))
                 {
                     squiggle(ctx, at.x + round(xs[0]), at.x + round(xs[1]), y, m.severity,
                         severityColor(m.severity, s));
@@ -1190,18 +1236,18 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             return tooltip;
         }
-        float lh = lineHeight();
-        ptrdiff_t r = cast(ptrdiff_t) floor((p.y - tr.y + round(scrollY)) / lh);
-        if (r < 0 || r >= rows.length)
+        float y = p.y - tr.y + round(scrollY);
+        if (y >= rowsHeight)
         {
             return tooltip;
         }
+        size_t r = rowAt(y);
         float x = p.x - tr.x + round(scrollX);
         string[][Severity.max + 1] by;
         foreach (ref const TextMark m; marksOn(rows[r].line, rows[r].line))
         {
             float[2] xs;
-            if (m.message.length > 0 && markSpan(m, r, lh, xs) && x >= xs[0] && x < xs[1])
+            if (m.message.length > 0 && markSpan(m, r, xs) && x >= xs[0] && x < xs[1])
             {
                 by[m.severity] ~= m.message;
             }
@@ -1257,8 +1303,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         Rect tr = textRect(bounds.pos, s);
         TextPos p = shownCaret();
         size_t r = rowOf(p);
-        float lh = lineHeight();
-        return Rect(tr.x - round(scrollX) + round(xOf(p, r)), tr.y + r * lh - round(scrollY), 1, lh);
+        return Rect(tr.x - round(scrollX) + round(xOf(p, r)), tr.y + rows[r].y - round(scrollY), 1, rows[r].h);
     }
 
     /// Restarts the blink so the caret shows right after a change.
@@ -1585,11 +1630,29 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return posAt(to, goalX, past);
     }
 
-    /// Rows in a page, less one kept for context.
-    private ptrdiff_t pageRows()
+    /// Rows from row `r` to the furthest one that fits in the view with it, at least one, negative for up.
+    /// `dist` is how far that scrolls. Past the ends it counts plain rows.
+    private ptrdiff_t pageRows(size_t r, bool down, out float dist)
     {
         TextAreaStyle s = style();
-        return max(1, cast(ptrdiff_t) floor((size.h - s.padY * 2) / lineHeight()) - 1);
+        float viewH = size.h - s.padY * 2;
+        float lh = lineHeight();
+        /// Top of row `k`.
+        float topOf(ptrdiff_t k)
+        {
+            ptrdiff_t past = k - cast(ptrdiff_t) rows.length;
+            return k < 0 ? k * lh : past >= 0 ? rowsHeight + past * lh : rows[k].y;
+        }
+
+        ptrdiff_t at = r;
+        ptrdiff_t n = 1;
+        while ((down ? topOf(at + n + 2) - topOf(at) : topOf(at + 1) - topOf(at - n - 1)) <= viewH)
+        {
+            ++n;
+        }
+        n = down ? n : -n;
+        dist = topOf(at + n) - topOf(at);
+        return n;
     }
 
     /// Break the line at `lo .. hi` and keep its indent. With `tabSpaces` set, a line ending in an opening bracket
@@ -1835,8 +1898,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             break;
         case Key.pageUp:
         case Key.pageDown:
-            ptrdiff_t n = e.key == Key.pageUp ? -pageRows() : pageRows();
-            scrollY += n * lineHeight();
+            float dist;
+            ptrdiff_t n = pageRows(rowOf(caret), e.key == Key.pageDown, dist);
+            scrollY += dist;
             move(rowsAway(caret, n, past), shift, true, past);
             break;
         case Key.home:
@@ -2833,4 +2897,70 @@ unittest
     assert(a.tooltipAt(Point(tr.x + a.xOf(TextPos(0, 10), 0) + 1, onA.y)) == "unused");
     assert(a.tooltipAt(Point(tr.x + a.xOf(TextPos(1, 1), 1) + 2, tr.y + lh * 1.5f)) == "missing ;");
     assert(a.tooltipAt(Point(tr.x + 1, onA.y)) is null);
+}
+
+// Rows of different heights: painting, clicks, the caret box, scrolling to the caret, paging and the total height.
+unittest
+{
+    import dentrite.containers : CrossAlign, column, sized;
+    import dentrite.draw : DrawCmd, DrawList, Op;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextArea a = textArea(signal("0\n1\n2\n3\n4\n5\n6\n7\n8\n9"));
+    TextAreaStyle s;
+    h.setRoot(column(cross: CrossAlign.start)(sized(w: 200, h: 100 + s.padY * 2)(a)));
+    h.frame();
+    foreach (size_t i, ref Row row; a.rows)
+    {
+        row.h = i == 1 ? 50 : i == 7 ? 150 : 20;
+        row.asc = row.h - 5;
+    }
+    a.placeRows();
+    assert(a.rows[1].y == 20 && a.rows[2].y == 70 && a.rowsHeight == 360 && a.maxScrollY(100) == 260);
+    assert(a.rowAt(-5) == 0 && a.rowAt(19) == 0 && a.rowAt(20) == 1 && a.rowAt(69) == 1 && a.rowAt(70) == 2);
+    assert(a.rowAt(1000) == 9);
+
+    h.setFocus(a);
+    Rect tr = a.textRect(a.bounds.pos, s);
+    Point low = Point(tr.x + 1, tr.y + 65);
+    h.inject(PointerKind.down, low);
+    h.inject(PointerKind.up, low);
+    assert(a.caret == TextPos(1, 0), "a click low on the tall row");
+    Rect cr = a.caretRect;
+    assert(cr.y == tr.y + 20 && cr.h == 50, "the caret is as tall as its row");
+
+    DrawList list;
+    PaintContext ctx = PaintContext(&list, Rect(0, 0, 400, 300), h.tree);
+    a.paint(ctx, a.bounds.pos);
+    float[] baselines;
+    foreach (ref DrawCmd c; list.cmds)
+    {
+        if (c.op == Op.text)
+        {
+            baselines ~= c.origin.y - tr.y;
+        }
+    }
+    assert(baselines[0 .. 3] == [15, 65, 85], "each row on its own baseline");
+
+    h.injectKey(Key.pageDown);
+    h.frame();
+    assert(a.caret.line == 3 && a.scrollY == 70, "a page is the rows that fit, less one");
+    h.injectKey(Key.pageUp);
+    h.frame();
+    assert(a.caret.line == 1 && a.scrollY == 0, "and back");
+    a.select(TextPos(6, 0), TextPos(6, 0));
+    h.frame();
+    assert(a.scrollY == 70, "scrolled until the row's bottom shows");
+    h.injectKey(Key.down);
+    h.frame();
+    assert(a.scrollY == a.rows[7].y, "a row taller than the view shows its top");
+    h.injectKey(Key.pageDown);
+    assert(a.caret.line == 8, "paging moves past it");
 }
