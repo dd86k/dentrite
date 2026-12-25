@@ -1308,7 +1308,30 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             return;
         }
         // wait for the layout or paint that catches up with the last change
-        if (rowsStale || reveal || selectTo(dragAt))
+        if (rowsStale || reveal)
+        {
+            scheduleDragScroll();
+            return;
+        }
+        Point held = dragAt;
+        Point aim = held;
+        if (wrap == false)
+        {
+            TextAreaStyle s = style();
+            Rect view = textRect(bounds.pos, s);
+            // just past a side the nearest position is still the one in view
+            if (held.x < view.x)
+            {
+                aim.x = min(held.x, view.x - s.size);
+            }
+            else if (held.x > view.right)
+            {
+                aim.x = max(held.x, view.right + s.size);
+            }
+        }
+        bool moved = selectTo(aim);
+        dragAt = held;
+        if (moved)
         {
             scheduleDragScroll();
         }
@@ -3274,6 +3297,16 @@ unittest
     frames(200);
     assert(a.caret == TextPos.init && a.scrollX == 0 && a.scrollY == 0 && h.tree.hasCall(a) == false,
         "and back to the start");
+
+    a.select(TextPos(39, 20), TextPos(39, 20));
+    h.frame();
+    TextAreaStyle s = a.style();
+    Rect view = a.textRect(a.bounds.pos, s);
+    h.inject(PointerKind.move, Point(view.right + 1, view.bottom - 15));
+    frames(200);
+    assert(a.caret == TextPos(39, 200) && a.scrollX > 0, "a pixel past the side is enough");
+    h.inject(PointerKind.move, a.bounds.pos - Point(20, 20));
+    frames(200);
 
     h.inject(PointerKind.move, Point(inside.x, a.bounds.bottom + 5));
     assert(h.tree.hasCall(a));

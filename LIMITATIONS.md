@@ -125,8 +125,6 @@ Known gaps, by area.
 - Touch selection handles are for retained text boxes and text areas, not
   island text boxes. They follow the text one frame late. There is no cut,
   copy or paste bar, give the field a context menu for those.
-- Text boxes: a drag selection held still past the edge does not scroll on, by
-  touch handle or mouse. Text areas do.
 - Drag scrolling covers scroll views, tables and text areas. Tab strips and
   island scroll areas take the wheel only.
 - No overscroll bounce. A drag goes to the innermost view that can scroll

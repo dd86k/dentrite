@@ -36,6 +36,7 @@ struct TextBoxStyle
     float padX = 6;       /// horizontal padding
     float padY = 4;       /// vertical padding
     float minWidth = 80;  /// width when the parent leaves the width open
+    float dragScroll = 50; /// milliseconds per step while a drag selection is held past the view
     FontKind font = FontKind.ui; /// text font
     float size = 13;      /// text size
     Features features;    /// OpenType features
@@ -59,7 +60,9 @@ struct LineEdit
     float scrollX = 0;    /// horizontal scroll of the text, keeping the caret visible
     float caretX = 0;     /// caret x from the text start as last painted, in logical pixels
     MonoTime blinkStart;  /// when the caret blink last restarted, shown from then
+    bool showAnchor;      /// the scroll keeps the anchor visible instead, after its handle moved
     bool dragging;        /// selecting with the pointer
+    MonoTime stepAt = MonoTime.max; /// when an island drag held past the view steps on, max for never
     bool password;        /// shows a dot per character, keeps the text off the clipboard and hides compositions
     size_t maxLength;     /// code points editing may bring the text up to, 0 for no limit
 
@@ -203,6 +206,7 @@ struct LineEdit
             caret = text.length;
         }
         dragging = clicks < 2;
+        stepAt = MonoTime.max;
     }
 
     /// Moves the caret to `to`, extending the selection when `extend`.
@@ -377,6 +381,22 @@ size_t indexAtX(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSyst
     return e.fromShown(t.shape(s.font, s.size, e.shown, s.features).indexAt(local * t.ppp));
 }
 
+/// True if a drag held at window x `wx`, with its end at byte `i`, is past the view and has text left to scroll to.
+private bool scrollsOn(ref const LineEdit e, Rect r, const ref TextBoxStyle s, float trailing, float wx, size_t i)
+{
+    return (wx < r.x + s.padX && i > 0) || (wx > r.right - s.padX - trailing && i < e.text.length);
+}
+
+/// Byte offset a drag held past the view at window x `wx` steps to: the text there, at least a character on.
+private size_t stepIndex(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSystem t, float trailing,
+    float wx)
+{
+    float left = r.x + s.padX;
+    // just past the edge the nearest offset is still the one in view
+    wx = wx < left ? min(wx, left - s.size) : max(wx, r.right - s.padX - trailing + s.size);
+    return indexAtX(e, r, s, t, wx);
+}
+
 /// Line of `e` for screen readers in a box at window rect `r`, with the scroll of the last paint.
 AccessLine[] accessLinesOf(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSystem t)
 {
@@ -401,7 +421,8 @@ bool caretBlink(MonoTime start, MonoTime now, out MonoTime next)
 }
 
 /// Paints a text box of `e` in `r`: box, selection, text, input method text, and the caret when `caretOn`.
-/// Scrolls `e` so the caret stays in view and records where it went. `trailing` is kept clear at the right.
+/// Scrolls `e` so the caret, or the anchor for `showAnchor`, stays in view and records where the caret went.
+/// `trailing` is kept clear at the right.
 /// Shared by the retained node and the island function.
 void paintTextBox(ref PaintContext ctx, Rect r, const ref TextBoxStyle s, ref LineEdit e, string placeholder,
     float trailing, bool focused, bool enabled, bool caretOn)
@@ -421,14 +442,15 @@ void paintTextBox(ref PaintContext ctx, Rect r, const ref TextBoxStyle s, ref Li
     ShapedRun run = t.shape(s.font, s.size, shown, s.features);
     float caretPx = run.caretX(composes ? a + e.composeTo : e.toShown(e.caret)) / t.ppp;
     e.caretX = caretPx;
+    float seenPx = e.showAnchor ? run.caretX(e.toShown(e.anchor)) / t.ppp : caretPx;
     float viewW = inner.w;
-    if (caretPx - e.scrollX > viewW - 1)
+    if (seenPx - e.scrollX > viewW - 1)
     {
-        e.scrollX = caretPx - viewW + 1;
+        e.scrollX = seenPx - viewW + 1;
     }
-    if (caretPx - e.scrollX < 0)
+    if (seenPx - e.scrollX < 0)
     {
-        e.scrollX = caretPx;
+        e.scrollX = seenPx;
     }
     e.scrollX = clamp(e.scrollX, 0, max(0f, run.width / t.ppp - viewW + 1));
     float x0 = inner.x - round(e.scrollX);
@@ -477,6 +499,9 @@ class TextBox : Node, Composer, HandleTarget
     float trailing = 0;   /// space at the right end kept clear of text, for a combo box arrow
     bool enabled = true;  /// takes focus and input
     private SelectionHandles handles; /// touch selection handles, made on first use
+    private bool handleHeld; /// selecting with a touch handle
+    private bool caretHeld;  /// the held drag moves the caret end, else the anchor end
+    private float dragX = 0; /// where the held drag aims, window x
 
     /// Creates a box over `value`. The binding effect belongs to the current owner.
     this(Signal!string value, string placeholder)
@@ -637,9 +662,29 @@ class TextBox : Node, Composer, HandleTarget
     /// Moves an end of the selection to the text under `p`, from a handle.
     void dragHandle(bool caretEnd, Point p)
     {
+        handleHeld = true;
+        caretHeld = caretEnd;
+        dragTo(p.x);
+    }
+
+    /// Stops scrolling for a handle let go.
+    void dropHandle()
+    {
+        endSelecting();
+    }
+
+    /// Moves the held end of the selection to the text under window x `x`, and on from there while past the view.
+    private void dragTo(float x)
+    {
+        dragX = x;
         TextBoxStyle s = tree.style!TextBoxStyle();
-        size_t i = indexAtX(line, bounds, s, tree.text, p.x);
-        if (caretEnd)
+        selectTo(indexAtX(line, bounds, s, tree.text, x), s);
+    }
+
+    /// Moves the held end of the selection to byte `i` and asks for `dragScroll` while there is text to scroll to.
+    private void selectTo(size_t i, const ref TextBoxStyle s)
+    {
+        if (caretHeld)
         {
             line.caret = i;
         }
@@ -648,11 +693,38 @@ class TextBox : Node, Composer, HandleTarget
             line.anchor = i;
         }
         touch();
+        line.showAnchor = caretHeld == false;
+        if (scrollsOn(line, bounds, s, trailing, dragX, i) == false)
+        {
+            tree.cancelCall(this);
+        }
+        // moves must not push the next step back
+        else if (tree.hasCall(this) == false)
+        {
+            tree.callAt(this, MonoTime.currTime + msecs(cast(long) s.dragScroll), &dragScroll);
+        }
     }
 
-    /// Nothing held between handle moves.
-    void dropHandle()
+    /// Steps a drag held past the view on, further the farther out it is, until the text ends.
+    private void dragScroll()
     {
+        if (enabled == false || (line.dragging == false && handleHeld == false))
+        {
+            return;
+        }
+        TextBoxStyle s = tree.style!TextBoxStyle();
+        selectTo(stepIndex(line, bounds, s, tree.text, trailing, dragX), s);
+    }
+
+    /// Lets go of a drag selection.
+    private void endSelecting()
+    {
+        if (tree !is null)
+        {
+            tree.cancelCall(this);
+        }
+        line.dragging = false;
+        handleHeld = false;
     }
 
     /// True while touch selection handles show.
@@ -683,6 +755,7 @@ class TextBox : Node, Composer, HandleTarget
     /// Drops the handles with the box.
     override void onDetach()
     {
+        endSelecting();
         hideHandles();
     }
 
@@ -700,9 +773,10 @@ class TextBox : Node, Composer, HandleTarget
         return caretRectOf(line, bounds, s, tree.text);
     }
 
-    /// Restarts the blink so the caret shows right after a change.
+    /// Restarts the blink and scrolls to the caret, so it shows right after a change.
     private void touch()
     {
+        line.showAnchor = false;
         if (tree !is null && tree.services !is null)
         {
             line.blinkStart = tree.services.now;
@@ -726,6 +800,7 @@ class TextBox : Node, Composer, HandleTarget
                 return false;
             }
             line.press(indexAtX(line, bounds, s, tree.text, e.pos.x), e.clicks, e.mods);
+            caretHeld = true;
             if (e.source != PointerSource.mouse && e.clicks == 2)
             {
                 showHandles();
@@ -739,13 +814,12 @@ class TextBox : Node, Composer, HandleTarget
         case PointerKind.move:
             if (line.dragging)
             {
-                line.caret = indexAtX(line, bounds, s, tree.text, e.pos.x);
-                touch();
+                dragTo(e.pos.x);
             }
             return line.dragging;
         case PointerKind.cancel:
         case PointerKind.up:
-            line.dragging = false;
+            endSelecting();
             return true;
         default:
             return false;
@@ -791,7 +865,7 @@ class TextBox : Node, Composer, HandleTarget
     /// Restarts the blink and repaints, and drops the handles when focus leaves.
     override void onFocus(bool gained)
     {
-        line.dragging = false;
+        endSelecting();
         line.composing = null;
         if (gained == false)
         {
@@ -940,6 +1014,23 @@ bool textBox(Ui ui, ref string value, string placeholder = null, bool enabled = 
     else if (p.held && ed.dragging)
     {
         size_t at = indexAtX(*ed, r, s, t, ui.mouse.x);
+        if (scrollsOn(*ed, r, s, 0, ui.mouse.x, at) == false)
+        {
+            ed.stepAt = MonoTime.max;
+        }
+        else
+        {
+            bool due = ui.now >= ed.stepAt;
+            if (due)
+            {
+                at = stepIndex(*ed, r, s, t, 0, ui.mouse.x);
+            }
+            if (due || ed.stepAt == MonoTime.max)
+            {
+                ed.stepAt = ui.now + msecs(cast(long) s.dragScroll);
+            }
+            ui.requestFrameAt(ed.stepAt);
+        }
         touched = at != ed.caret;
         ed.caret = at;
     }
@@ -1141,6 +1232,154 @@ unittest
     h.injectKey(Key.tab);
     h.frame();
     assert(p.textKind == TextKind.username, "its third a user name");
+}
+
+// A drag selection held past the view keeps scrolling without moves, even right at the edge, retained and in an
+// island, and stops at either end of the text, back inside the view and on release.
+unittest
+{
+    import dentrite.containers : column, sized;
+    import dentrite.host : Host;
+    import dentrite.island : Island, island;
+    import dentrite.signals : signal;
+    import dentrite.theme : Theme;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.tree.theme = new Theme("[textbox]\ndragScroll = 0\n", "test");
+    string words = "word ".replicate(40);
+    TextBox b = textBox(signal(words));
+    string text = words;
+    Island isl = island((Ui ui) { ui.textBox(text); });
+    b.trailing = 20;
+    h.setRoot(column()(sized(w: 200)(b), sized(w: 200, h: 60)(isl)));
+    h.frame();
+    /// Draws `n` frames.
+    void frames(int n)
+    {
+        foreach (int i; 0 .. n)
+        {
+            h.frame();
+        }
+    }
+    /// Drags `line` from its middle, shown between `left` and `right`.
+    void check(ref LineEdit line, float left, float right, float y)
+    {
+        Point inside = Point((left + right) / 2, y);
+        h.inject(PointerKind.move, inside);
+        h.inject(PointerKind.down, inside);
+        h.frame();
+        size_t from = line.anchor;
+        assert(from > 0 && line.dragging);
+        h.inject(PointerKind.move, Point(right + 1, y));
+        h.frame();
+        size_t first = line.caret;
+        frames(5);
+        assert(line.caret > first && line.scrollX > 0 && line.anchor == from, "held a pixel past, it goes on");
+        h.inject(PointerKind.move, inside);
+        frames(2);
+        size_t rest = line.caret;
+        frames(5);
+        assert(line.caret == rest, "back inside it stops");
+        h.inject(PointerKind.move, Point(right + 60, y));
+        frames(100);
+        assert(line.caret == words.length && line.anchor == from, "to the end");
+        h.inject(PointerKind.move, Point(left - 1, y));
+        frames(300);
+        assert(line.caret == 0 && line.scrollX == 0 && line.anchor == from, "and back to the start");
+        h.inject(PointerKind.move, Point(right + 1, y));
+        frames(5);
+        h.inject(PointerKind.up, Point(right + 1, y));
+        h.frame();
+        rest = line.caret;
+        frames(5);
+        assert(line.caret == rest && line.dragging == false, "the release stops it");
+    }
+
+    float pad = h.tree.style!TextBoxStyle().padX;
+    check(b.line, b.bounds.x + pad, b.bounds.right - pad - 20, b.bounds.y + 10);
+    assert(h.tree.hasCall(b) == false);
+    h.setFocus(isl);
+    isl.enterFocus(false);
+    h.frame();
+    Rect r = isl.focusRect;
+    check(*(cast(TextBoxBox) isl.accessFocus).line, r.x + pad, r.right - pad, r.y + 10);
+}
+
+// A touch handle held past the view scrolls to the end it moves and stays held, and the view stays with the end
+// moved last until the next change.
+unittest
+{
+    import dentrite.containers : column, sized;
+    import dentrite.host : Host;
+    import dentrite.overlay : Stage;
+    import dentrite.signals : signal;
+    import dentrite.theme : Theme;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.tree.theme = new Theme("[textbox]\ndragScroll = 0\n", "test");
+    TextBox b = textBox(signal("word ".replicate(40)));
+    h.setRoot(column()(sized(w: 200)(b)));
+    h.frame();
+    Stage stage = cast(Stage) h.tree.root;
+    MonoTime t = MonoTime.currTime;
+    int ms;
+    /// Sends touch event `k` at `p`, 200 ms after the last.
+    void touch(PointerKind k, Point p, ubyte clicks = 1)
+    {
+        ms += 200;
+        h.inject(k, p, clicks, 1, 0, PointerSource.touch, t + ms.msecs);
+    }
+    /// Drags handle `i` to window x `x` and draws frames there.
+    void hold(size_t i, float x)
+    {
+        Rect k = stage.popups[i].bounds;
+        Point grab = Point(k.x + k.w / 2, k.y + k.h / 2);
+        touch(PointerKind.down, grab);
+        touch(PointerKind.move, Point(x, grab.y));
+        foreach (int n; 0 .. 100)
+        {
+            h.frame();
+        }
+    }
+
+    Point word = Point(b.bounds.x + 60, b.bounds.y + 10);
+    touch(PointerKind.down, word, 2);
+    touch(PointerKind.up, word, 2);
+    h.frame();
+    h.frame();
+    assert(b.handlesShown && stage.popups.length == 2);
+    size_t from = b.anchor;
+    hold(1, b.bounds.right + 40);
+    assert(b.caret == b.text.length && b.anchor == from && b.handleHeld && b.line.scrollX > 0, "caret end");
+    assert(h.tree.hasCall(b) == false);
+    touch(PointerKind.up, Point(b.bounds.right + 40, word.y));
+    assert(b.handleHeld == false);
+
+    b.anchor = b.text.length - 5;
+    b.touch();
+    h.frame();
+    h.frame();
+    assert(stage.popups.length == 2);
+    size_t knob = stage.popups[0].bounds.x < stage.popups[1].bounds.x ? 0 : 1;
+    hold(knob, b.bounds.x - 40);
+    assert(b.anchor == 0 && b.caret == b.text.length && b.handleHeld && b.line.scrollX == 0, "anchor end");
+    touch(PointerKind.up, Point(b.bounds.x - 40, word.y));
+    h.frame();
+    h.frame();
+    assert(b.line.scrollX == 0 && stage.popups.length == 1, "the view stays at the anchor");
+    h.injectKey(Key.right, Mod.shift);
+    h.frame();
+    assert(b.line.scrollX > 0, "a key shows the caret again");
 }
 
 // Input method text shows in place of the selection without editing, keys wait until it is committed, the
