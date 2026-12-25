@@ -229,7 +229,7 @@ private const(TextSpan) spanAt(const(TextSpan)[] sp, size_t b)
     return lo > 0 && b < sp[lo - 1].to ? sp[lo - 1] : TextSpan.init;
 }
 
-/// Shaped line and what it was shaped from.
+/// Shaped line, its rows and what they were made from.
 private struct LineShape
 {
     ShapedRun run;           /// glyphs, null until shaped
@@ -240,6 +240,8 @@ private struct LineShape
     float size = 0;          /// size of the rest
     float above = 0;         /// space the line style wants over its block
     float below = 0;         /// space it wants under it
+    Row[] cut;               /// rows of `run`, their `line`, `y` and `gap` unset, null until cut
+    float cutWidth = 0;      /// wrap width `cut` was made for, physical
 
     /// Size of the text at byte `b` as shown.
     float sizeAt(size_t b) const
@@ -775,12 +777,45 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         l.font = font;
         l.size = size;
         l.parts = parts;
+        l.cut = null;
         string text = shownLine(i);
         l.run = parts.length == 0 ? t.shape(font, size, text, s.features)
             : t.shapeMixed(font, size, text, parts, s.features);
     }
 
-    /// Shapes stale lines and cuts them into rows for text `w` logical pixels wide.
+    /// Cuts shaped line `l` into rows up to `wrapW` physical pixels wide, unless they are as before. A row is as
+    /// tall as its largest text, in the metrics of the line's font.
+    private void cutLine(ref LineShape l, float wrapW)
+    {
+        if (l.cut !is null && l.cutWidth == wrapW)
+        {
+            return;
+        }
+        ShapedRun r = l.run;
+        Line[] ls = wrap ? .wrap(r, wrapW) : [Line(0, r.glyphs.length)];
+        l.cut = new Row[ls.length];
+        l.cutWidth = wrapW;
+        foreach (size_t k, ref Row row; l.cut)
+        {
+            row.first = ls[k].first;
+            row.last = ls[k].last;
+            row.start = k == 0 ? 0 : r.clusters[row.first];
+            row.end = k + 1 < ls.length ? r.clusters[row.last] : r.text.length;
+            row.x0 = ls[k].x0;
+            float size = l.size;
+            foreach (ref const FontSpan p; l.parts)
+            {
+                if (p.from < row.end && p.to > row.start)
+                {
+                    size = max(size, p.size);
+                }
+            }
+            row.h = tree.text.lineHeight(l.font, size);
+            row.asc = tree.text.ascent(l.font, size);
+        }
+    }
+
+    /// Shapes and cuts stale lines, and lists the rows for text `w` logical pixels wide.
     private void makeRows(float w)
     {
         TextSystem t = tree.text;
@@ -799,55 +834,31 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
         rowsStale = false;
         rowsWidth = wrapW;
-        rows.length = 0;
-        rows.assumeSafeAppend();
         firstRow.length = lines.length;
-        float lh = t.lineHeight(s.font, s.size);
-        float asc = t.ascent(s.font, s.size);
+        size_t count;
         float wide = 0;
-        /// Adds `row` of line `l`, as tall as its largest text. Line metrics are those of the line's font.
-        void add(Row row, ref const LineShape l)
-        {
-            float size = l.size;
-            foreach (ref const FontSpan p; l.parts)
-            {
-                if (p.from < row.end && p.to > row.start)
-                {
-                    size = max(size, p.size);
-                }
-            }
-            bool plain = size == s.size && l.font == s.font;
-            row.h = plain ? lh : t.lineHeight(l.font, size);
-            row.asc = plain ? asc : t.ascent(l.font, size);
-            rows ~= row;
-        }
-
-        foreach (size_t i; 0 .. lines.length)
+        foreach (size_t i, ref LineShape l; shapes)
         {
             shapeLine(i, s);
-            float gap = 0;
-            if (i > 0 && shapes[i].style != shapes[i - 1].style)
+            cutLine(l, wrapW);
+            firstRow[i] = count;
+            count += l.cut.length;
+            wide = max(wide, l.run.width);
+        }
+        rows.length = count;
+        rows.assumeSafeAppend();
+        foreach (size_t i, ref LineShape l; shapes)
+        {
+            Row[] own = rows[firstRow[i] .. firstRow[i] + l.cut.length];
+            own[] = l.cut[];
+            foreach (ref Row row; own)
             {
-                gap = round(max(0f, shapes[i - 1].below, shapes[i].above) * t.ppp) / t.ppp;
+                row.line = i;
             }
-            ShapedRun r = shapes[i].run;
-            size_t length = r.text.length;
-            wide = max(wide, r.width);
-            firstRow[i] = rows.length;
-            if (wrap == false)
+            if (i > 0 && l.style != shapes[i - 1].style)
             {
-                add(Row(i, 0, r.glyphs.length, 0, length), shapes[i]);
-                rows[firstRow[i]].gap = gap;
-                continue;
+                own[0].gap = round(max(0f, shapes[i - 1].below, l.above) * t.ppp) / t.ppp;
             }
-            Line[] ls = .wrap(r, wrapW);
-            foreach (size_t k, ref Line l; ls)
-            {
-                size_t start = k == 0 ? 0 : r.clusters[l.first];
-                size_t end = k + 1 < ls.length ? r.clusters[l.last] : length;
-                add(Row(i, l.first, l.last, start, end, l.x0), shapes[i]);
-            }
-            rows[firstRow[i]].gap = gap;
         }
         widest = wide / t.ppp;
         placeRows();
@@ -3594,4 +3605,82 @@ unittest
     h.injectKey(Key.end);
     h.injectKey(Key.down);
     assert(a.caret.line == 4, "over the gap in one step");
+}
+
+// An edit cuts only the lines it touched, and the rows come out as if all were made again.
+unittest
+{
+    import dentrite.containers : CrossAlign, column, sized;
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 400);
+    scope (exit)
+    {
+        h.close();
+    }
+    /// Lines starting with # as headings, with ` as code down to the next one, x as strong.
+    TextSpan[] lex(string l, ref uint code)
+    {
+        bool fence = l.length > 0 && l[0] == '`';
+        bool inside = fence || code == 1;
+        code = fence ? 1 - code : code;
+        if (inside)
+        {
+            return [TextSpan.wholeLine("codeBlock")];
+        }
+        TextSpan[] o;
+        if (l.length > 0 && l[0] == '#')
+        {
+            o ~= TextSpan.wholeLine("heading1");
+        }
+        foreach (size_t i, char c; l)
+        {
+            if (c == 'x')
+            {
+                o ~= TextSpan(i, i + 1, Token.plain, "strong");
+            }
+        }
+        return o;
+    }
+
+    TextArea a = textArea(new TextDocument("# a b c d e f g h i j k l m n\nx y z x y z x y z x y z x y z x y z\n\n"
+        ~ "some words that wrap around a few times\nlast"), wrap: true, highlighter: &lex);
+    h.setRoot(column(cross: CrossAlign.start)(sized(w: 120, h: 300)(a)));
+    h.frame();
+    /// Lays out, and compares the rows with ones made from nothing.
+    void check(string what)
+    {
+        h.frame();
+        Row[] kept = a.rows.dup;
+        size_t[] firsts = a.firstRow.dup;
+        float wide = a.widest;
+        a.linesChanged();
+        h.frame();
+        assert(kept == a.rows && firsts == a.firstRow && wide == a.widest, what);
+    }
+
+    Row[] cut = a.shapes[3].cut;
+    assert(cut.length > 1);
+    a.document.replace(TextRange(TextPos(1, 0), TextPos(1, 0)), "new\nlines ");
+    h.frame();
+    assert(a.shapes[4].cut is cut && a.rows[a.firstRow[4]].line == 4, "kept, on its new line");
+    check("lines added");
+    a.document.replace(TextRange(TextPos(0, 0), TextPos(0, 2)), "");
+    check("no heading above");
+    a.document.replace(TextRange(TextPos(1, 0), TextPos(1, 0)), "`");
+    check("code down to the end");
+    a.document.undo();
+    check("and back");
+    a.document.replace(TextRange(TextPos(0, 3), TextPos(3, 0)), "");
+    check("lines joined");
+    a.select(TextPos(0, 2), TextPos(0, 2));
+    a.compose("composed text", 0, 2);
+    check("input method text");
+    a.compose(null, 0, 0);
+    check("and without");
+    a.setWrap(false);
+    check("unwrapped");
+    a.setWrap(true);
+    check("wrapped");
 }

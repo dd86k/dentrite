@@ -141,9 +141,9 @@ Known gaps, by area.
 - Virtual list: a width or theme change measures rows again, from the one at
   the top of the view.
 - Text areas: tabs become spaces. Bound to a string signal, every edit joins
-  the whole text into it, a `TextDocument` does not. An edit shapes only the
-  lines it touched, but rows are cut again for every line, fine for thousands
-  of lines, not huge files. The first layout highlights and shapes every line.
+  the whole text into it, a `TextDocument` does not. An edit shapes and
+  wraps only the lines it touched, but places every row again, fine for tens of
+  thousands of lines, not huge files. The first layout highlights and shapes every line.
 - Sliders: horizontal only, no tick marks.
 - Split panes: two panes each, nest them for more. Touch reaches the divider
   from `ScrollStyle.touchReach` past its grab band.
