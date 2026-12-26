@@ -664,14 +664,17 @@ unittest
     assert(bold && h.access.find(b).info.toggled == Toggle.on);
 }
 
-/// True if every exposed node under `n` is a label, so a row named by `contentText` can leave them out.
+/// True if every exposed node under `n` is a label without links in it, so a row named by `contentText` can leave
+/// them out.
 bool textOnly(Node n)
 {
     foreach (Node c; n.children)
     {
         AccessInfo a;
+        AccessParts p = cast(AccessParts) c;
+        bool parts = p !is null && p.accessPartCount() > 0;
         c.describe(a);
-        if (a.hidden == false && ((a.role != Role.none && a.role != Role.label) || textOnly(c) == false))
+        if (a.hidden == false && ((a.role != Role.none && a.role != Role.label) || parts || textOnly(c) == false))
         {
             return false;
         }

@@ -32,6 +32,7 @@ import dentrite.widgets.list;
 import dentrite.widgets.menu;
 import dentrite.widgets.progress;
 import dentrite.widgets.radio;
+import dentrite.widgets.richtext;
 import dentrite.widgets.slider;
 import dentrite.widgets.spinbox;
 import dentrite.widgets.splitpane;
@@ -101,6 +102,7 @@ Page[] pages(Gallery g)
         Page("Radio buttons", "One choice among options, grouped by the signal they share.", () => radiosPage()),
         Page("Text", "Label variants from the theme, wrapping and alignment.", () => textPage()),
         Page("Links", "Text that opens an address in the browser or runs an action.", () => linksPage()),
+        Page("Rich text", "Styles and links mixed in one text that wraps.", () => richTextPage()),
         Page("Text boxes", "Single-line editing bound to signals.", () => textBoxesPage()),
         Page("Text areas", "Multi-line editing: wrapping, highlighted code with marks, undo.", () => textAreasPage()),
         Page("Spin boxes", "Numbers typed or stepped with buttons, keys and the wheel.", () => spinBoxesPage()),
@@ -240,11 +242,52 @@ Node linksPage()
         )),
         section("Running an action", line(link("Count", onActivate: () { count.set(count.peek + 1); }),
             label(() => format("clicked %d times", count.get), "mono"))),
-        section("In a sentence", row()(label("Read the "), link("usage guide", guide), label(" first."))),
+        section("In a sentence", richText()("Read the ", linkSpan("usage guide", guide, tooltip: guide),
+            " first. More of these are on the Rich text page.")),
         section("Disabled", column(gap: 8, cross: CrossAlign.start)(
             checkbox(enabled, "Enable the link below"),
             link("API reference", guide ~ "api/", enabled: &enabled.get),
         )),
+    );
+}
+
+/// Wrapped texts with links and styles, in each alignment, bound to a signal and in list rows.
+Node richTextPage()
+{
+    enum string repo = "https://github.com/dd86k/dentrite";
+    enum string guide = "https://dd86k.github.io/dentrite/";
+    Signal!int count = signal(0);
+    Signal!int picked = signal(-1);
+    /// Row `i` of a feed.
+    Node entry(int i, string who, string what)
+    {
+        return listItem(onClick: () { picked.set(i); }, selected: () => picked.get == i)(
+            richText()(span(who, "strong"), " closed ", linkSpan(format("#%d", i), format("%s/issues/%d", repo, i)),
+            ", ", what));
+    }
+
+    return column(gap: 22)(
+        section("Links that wrap", narrow(300, richText()("Start with the ", linkSpan("usage guide", guide,
+            tooltip: guide), ", then look a name up in the ", linkSpan("API reference with every module and widget",
+            guide ~ "api/", tooltip: guide ~ "api/"), ". The code is on ", linkSpan("GitHub", repo, tooltip: repo),
+            "."))),
+        section("Styles", narrow(360, richText()("Text can be ", span("strong", "strong"), ", ",
+            span("muted", "muted"), " or ", span("mono(\"space\")", "mono"), ", and ", span("larger", "title"),
+            " parts share the baseline of their line."))),
+        section("Bound to a signal", richText("muted")(() => [span("You pressed "), linkSpan("this link",
+            onActivate: () { count.set(count.peek + 1); }), span(format(" %d", count.get), "strong"),
+            span(count.get == 1 ? " time." : " times.")])),
+        section("Alignment", narrow(360, column(gap: 10)(
+            richText(align_: TextAlign.center)("Centered lines keep their ", linkSpan("links", guide),
+                " where they are drawn, also once they wrap."),
+            richText(align_: TextAlign.end)("So do lines at the ", linkSpan("end", guide), "."),
+        ))),
+        section("In list rows", narrow(360, column()(
+            entry(12, "Ada", "tab titles no longer cut the last letter"),
+            entry(15, "Brook", "drag selections scroll past the edge"),
+        ))),
+        section("Keys", label("Tab goes from link to link, Enter or Space opens one. A press beside a link goes to "
+            ~ "what is below, such as the rows above.", "muted", wrap: true)),
     );
 }
 

@@ -11,6 +11,7 @@ import dentrite.widgets.icons;
 import dentrite.widgets.label;
 import dentrite.widgets.progress;
 import dentrite.widgets.radio;
+import dentrite.widgets.richtext;
 import dentrite.widgets.slider;
 import dentrite.widgets.spinbox;
 import dentrite.widgets.textarea;
@@ -79,6 +80,39 @@ Node runButton(Signal!bool running)
         b.setTooltip(on ? "Pause the target" : "Run the target");
     });
     return b;
+}
+
+/// Line telling how many `updates` there are, with a link to install them.
+Node updateNote(Signal!int updates)
+{
+    return richText("muted")(() => updates.get == 0 ? [span("Up to date.")] : [
+        span(format("%d updates", updates.get), "strong"),
+        span(" are ready. "),
+        linkSpan("Install them", onActivate: () { updates.set(0); }),
+        span(" or read the "),
+        linkSpan("release notes", "https://example.org/notes"),
+        span("."),
+    ]);
+}
+
+/// The link runs its action, and the text follows.
+unittest
+{
+    import dentrite.host : Host;
+    import guide.harness;
+
+    Host h = testHost(300, 100);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!int updates = signal(3);
+    scope Scope root = effectScope(() { h.setRoot(column()(updateNote(updates))); });
+    h.frame();
+    assert(shows(h, Role.label, "3 updates are ready. Install them or read the release notes."));
+    h.click(Role.link, "Install them");
+    h.frame();
+    assert(updates.peek == 0 && shows(h, Role.label, "Up to date."));
 }
 
 /// Spans of a line of an INI file: comments, sections, then keys and values.

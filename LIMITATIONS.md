@@ -153,8 +153,10 @@ Known gaps, by area.
   drag moves a tab, so a pen does not swipe the strip.
 - Spin boxes: plain decimals only, no units, separators or hex.
 - Tooltips: text only.
-- Links: a link is a whole label of its own. No links inside wrapped text, put
-  labels and links in a row for one in a sentence. No visited state.
+- Links: no visited state. Links in wrapped text take `richText`, which islands
+  do not have, put labels and links in a row there.
+- Rich text: spans pick a text variant, not a font or color of their own. No
+  selecting or copying, as in labels.
 - Popups: a plain column stretches to the window width, give it a width.
   Menus size to their items.
 - Menus: mnemonics show only after a menu opened from the keyboard (Alt alone

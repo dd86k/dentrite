@@ -46,6 +46,7 @@ The slider and the spin box share `s.width`, so either one moves the other.
 | `label(text)`, `label(() => text)` | `label` | Text |
 | `button(caption, onClick:)` | `button` | Buttons |
 | `link(text, url)`, `link(text, onActivate:)` | `link` | Links |
+| `richText()("text ", span(text, variant), linkSpan(text, url))` | `richtext` | Rich text |
 | `checkbox(signal, caption)` | `checkbox` | Check boxes |
 | `radio(signal, option, caption)`, `radioGroup(signal)` | `radio` | Radio buttons |
 | `textBox(signal, password:, maxLength:)` | `textbox` | Text boxes |
@@ -61,6 +62,28 @@ The slider and the spin box share `s.width`, so either one moves the other.
 A link opens its address with the system's browser through `Host.openUrl`,
 which apps can call too. `onActivate:` replaces that, for a link within the
 app.
+
+For a link in a sentence, use `richText`. It wraps strings, styled spans and
+links as one text. A delegate returning the spans binds it to signals:
+
+<!-- src="examples/source/guide/widgets.d" from="Node updateNote(" -->
+```d
+/// Line telling how many `updates` there are, with a link to install them.
+Node updateNote(Signal!int updates)
+{
+    return richText("muted")(() => updates.get == 0 ? [span("Up to date.")] : [
+        span(format("%d updates", updates.get), "strong"),
+        span(" are ready. "),
+        linkSpan("Install them", onActivate: () { updates.set(0); }),
+        span(" or read the "),
+        linkSpan("release notes", "https://example.org/notes"),
+        span("."),
+    ]);
+}
+```
+
+Tab stops at each link. A press beside a link goes to what is below, such as
+a list row.
 
 Lists, trees and tables are in [chapter 5](05-collections.md); menus,
 dialogs and tooltips in [chapter 6](06-commands.md).
