@@ -121,6 +121,32 @@ Only the rows in view are nodes, reused as the list scrolls, so a long feed
 costs its items and not its widgets. Cap the items in the app, such as keeping
 the newest 1,000 once 2,000 arrived.
 
+### Moving rows
+
+`onMove:` lets a mouse drag move rows, all the selected ones with `multi:`.
+Alt with Up or Down moves the current one. Tables take it too.
+
+<!-- src="examples/source/guide/collections.d" from="Node movableList(" -->
+```d
+/// List of `names` that can be put in another order.
+Node movableList(Signal!(string[]) names, Signal!string selected)
+{
+    void move(string[] moved, size_t index)
+    {
+        string[] left = names.peek.filter!(n => moved.canFind(n) == false).array;
+        names.set(left[0 .. index] ~ moved ~ left[index .. $]);
+    }
+
+    return scroll()(virtualList!(string, string)(items: () => names.get, key: (string n) => n,
+        row: (string delegate() n) => listItem(selected: () => selected.get == n())(label(() => n())),
+        selected: selected, onMove: &move));
+}
+```
+
+It only reports. Take `moved` out of your data first, then insert them at
+`index` of what is left. Pass `canMove:` to refuse some places. Rows need a
+`listItem` around them, which passes the press on to the list.
+
 ## Tables
 
 <!-- src="examples/source/guide/collections.d" from="Node logTable(" -->
@@ -139,7 +165,9 @@ Node logTable(Entry[] log, Signal!uint selected)
 ```
 
 A table is a virtual list with a header. Cells follow the same getter rule.
-A column with `less:` sorts when its title is clicked. The table scrolls on
+A column with `less:` sorts when its title is clicked. With `onMove:`, rows
+move only while no column sorts them, and a third click on the title goes back
+to the order of the items. The table scrolls on
 its own, so do not wrap it in `scroll()`, but give it a bounded height.
 
 `stretchLast: true` lets the last shown column fill a wider table, its
@@ -190,7 +218,7 @@ Node movableTree(Folder root, Signal!string selected, Signal!uint changed)
 }
 ```
 
-Like `onMove:` of a tab bar, it only reports. Take `items` out of your data
+Like `onMove:` of a list, it only reports. Take `items` out of your data
 first, at any depth, then insert them at `index` in `parent`, or in the roots
 when `atRoot` is set. `roots` or `children` must read a signal that changes
 with the move. Any node can take children: pass `canMove:` to say no, such as

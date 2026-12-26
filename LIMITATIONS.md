@@ -135,8 +135,8 @@ Known gaps, by area.
 ## Widgets
 
 - Lists, trees, tables: type-ahead matches the text start only.
-- Trees: nodes move within one tree only, not to another tree or a list, and by
-  mouse or keyboard, not touch or pen.
+- Lists, tables, trees: items move within one view only, not to another one, and
+  by mouse or keyboard, not touch or pen. Rows of a `keyedColumn` do not move.
 - Tables need a bounded height.
 - Virtual list: a width or theme change measures rows again, from the one at
   the top of the view.

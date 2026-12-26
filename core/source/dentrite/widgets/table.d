@@ -323,6 +323,13 @@ final class Table(K, T) : Node, DragScroller
         return order.peek;
     }
 
+    /// True while the rows are in the items' own order, so they can move.
+    private bool unsorted()
+    {
+        SortOrder o = order.peek;
+        return o.column < 0 || columns[o.column].less is null;
+    }
+
     /// Sorts by column `i`, or by the items' own order for -1.
     void sortBy(ptrdiff_t i, bool descending = false)
     {
@@ -900,8 +907,8 @@ private final class TableHeader(K, T) : Node, AccessParts
         }
     }
 
-    /// Sorts by column `i`, flipping the direction if it already sorts by it. Columns without an order do not
-    /// sort.
+    /// Sorts by column `i`, flipping the direction if it already sorts by it. In a table whose rows move, a third
+    /// time goes back to the items' own order. Columns without an order do not sort.
     private void sort(size_t i)
     {
         if (table.columns[i].less is null)
@@ -909,7 +916,14 @@ private final class TableHeader(K, T) : Node, AccessParts
             return;
         }
         SortOrder o = table.order.peek;
-        table.sortBy(i, o.column == i && o.descending == false);
+        if (o.column == i && o.descending && table.list.onMove !is null)
+        {
+            table.sortBy(-1);
+        }
+        else
+        {
+            table.sortBy(i, o.column == i && o.descending == false);
+        }
         markNeedsPaint();
     }
 
@@ -1181,7 +1195,7 @@ private final class TableRow(K, T) : Node, AccessPartTree
         return this;
     }
 
-    /// Hover, a press selecting the row, a drag selecting a range, and a double click activating it.
+    /// Hover, a press selecting the row, a drag selecting a range or moving rows, and a double click activating it.
     override bool onPointer(ref const PointerEvent e)
     {
         switch (e.kind)
@@ -1193,9 +1207,9 @@ private final class TableRow(K, T) : Node, AccessPartTree
         case PointerKind.down:
             if (e.button != 1)
             {
-                return false;
+                return table.list.movesRows;
             }
-            table.list.press(table.list.indexOf(table.keyOf(item())), e.mods, this);
+            table.list.pressWith(table.list.indexOf(table.keyOf(item())), e, this);
             if (e.clicks == 2 && e.mods == 0 && table.activated !is null)
             {
                 table.activated(item());
@@ -1209,7 +1223,7 @@ private final class TableRow(K, T) : Node, AccessPartTree
             return pressed;
         case PointerKind.up:
         case PointerKind.cancel:
-            table.list.endDrag();
+            table.list.endDrag(e.kind == PointerKind.up && e.button == 1);
             return true;
         default:
             return false;
@@ -1227,11 +1241,16 @@ struct TableSpec(K, T)
     string delegate(T) text;     /// row text for typing to select, or null
     Signal!(K[]) multi;          /// selected keys when more than one may be, or null
     bool stretchLast;            /// last shown column fills the leftover width
+    void delegate(T[], size_t) onMove;  /// runs to move rows, or null
+    bool delegate(T[], size_t) canMove; /// true if a move may happen, or null
 
     /// Stores the options. Needed because `opCall` hides the struct literal.
     this(T[] delegate() items, K delegate(T) key, Signal!K selected, void delegate(T) onActivate,
-        string delegate(T) text, Signal!(K[]) multi, bool stretchLast)
+        string delegate(T) text, Signal!(K[]) multi, bool stretchLast, void delegate(T[], size_t) onMove,
+        bool delegate(T[], size_t) canMove)
     {
+        this.onMove = onMove;
+        this.canMove = canMove;
         this.text = text;
         this.multi = multi;
         this.items = items;
@@ -1247,7 +1266,8 @@ struct TableSpec(K, T)
         Table!(K, T) t = new Table!(K, T)(items, key, columns.dup, selected, onActivate);
         t.stretchLast = stretchLast;
         t.list = virtualList!(K, T)(&t.sorted, key, (T delegate() it) => new TableRow!(K, T)(t, it),
-            selected, onActivate, text, multi);
+            selected, onActivate, text, multi, onMove, canMove);
+        t.list.inOwnOrder = &t.unsorted;
         t.list.accessRole = Role.none;
         t.view = scroll()(t.list);
         t.head = new TableHeader!(K, T)(t);
@@ -1266,14 +1286,15 @@ struct TableSpec(K, T)
 /// `table(items: () => procs.get, key: (Proc p) => p.pid, selected: sel)(tableColumn(...), ...)`. With `text`
 /// typing selects the next row, in shown order, whose text starts with the typed letters. With `multi` more than
 /// one row may be selected, see `VirtualList.setMultiple`. With `stretchLast` the last shown column grows to fill
-/// a wider table, its set width staying the least it shows.
+/// a wider table, its set width staying the least it shows. `onMove` lets rows be dragged to another place while no
+/// column sorts them and `canMove` says where, see `VirtualList.onMove`.
 ///
 /// NOTE: `multi` stays last, DMD 2.110 fails to infer `K` when a later parameter is named and `multi` is skipped.
 TableSpec!(K, T) table(K, T)(T[] delegate() items, K delegate(T) key, Signal!K selected,
     void delegate(T) onActivate = null, string delegate(T) text = null, bool stretchLast = false,
-    Signal!(K[]) multi = null)
+    void delegate(T[], size_t) onMove = null, bool delegate(T[], size_t) canMove = null, Signal!(K[]) multi = null)
 {
-    return TableSpec!(K, T)(items, key, selected, onActivate, text, multi, stretchLast);
+    return TableSpec!(K, T)(items, key, selected, onActivate, text, multi, stretchLast, onMove, canMove);
 }
 
 version (unittest)
@@ -1706,4 +1727,96 @@ unittest
     assert(changes == 4, "a key resize counts");
     h.injectKey(Key.left, Mod.alt);
     assert(changes == 4, "a move past the end does not");
+}
+
+// Rows move by drag and by keyboard in the items' own order. While a column sorts them a drag selects, and a third
+// click on its title goes back to that order.
+unittest
+{
+    import dentrite.host : Host;
+    import dentrite.widgets.label : label;
+    import dentrite.widgets.menu : menuHost;
+    import std.algorithm.iteration : filter, map;
+    import std.algorithm.searching : canFind;
+    import std.array : array;
+
+    Host h = menuHost(300, 200);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!(Planet[]) items = signal([Planet("Venus", 0), Planet("Earth", 1), Planet("Mars", 2)]);
+    Signal!string sel = signal("");
+    Signal!(string[]) picked = signal(cast(string[]) null);
+    /// Applies a move the way an app does.
+    void move(Planet[] moved, size_t index)
+    {
+        Planet[] left = items.peek.filter!(p => moved.canFind(p) == false).array;
+        items.set(left[0 .. index] ~ moved ~ left[index .. $]);
+    }
+
+    Table!(string, Planet) t = table(items: &items.get, key: (Planet p) => p.name, selected: sel, onMove: &move,
+        multi: picked)(tableColumn("Name", (Planet delegate() p) => label(() => p().name), width: 100,
+            less: (Planet a, Planet b) => a.name < b.name));
+    h.setRoot(t);
+    h.frame();
+    /// Names in the items' order.
+    string[] names()
+    {
+        return items.peek.map!(p => p.name).array;
+    }
+
+    /// Drags the row of `from` to just below the middle of the row of `to`.
+    void drag(string from, string to)
+    {
+        Rect a = t.list[from].bounds;
+        Rect b = t.list[to].bounds;
+        Point end = Point(20, b.y + b.h * 0.6);
+        h.inject(PointerKind.move, Point(20, a.y + a.h / 2));
+        h.inject(PointerKind.down, Point(20, a.y + a.h / 2));
+        h.inject(PointerKind.move, end);
+        h.frame();
+        h.inject(PointerKind.up, end);
+        h.frame();
+    }
+
+    drag("Venus", "Mars");
+    assert(names == ["Earth", "Mars", "Venus"] && sel.peek == "Venus");
+    h.injectKey(Key.up, Mod.alt);
+    h.frame();
+    assert(names == ["Earth", "Venus", "Mars"]);
+
+    Point title = Point(20, 5);
+    /// Clicks the title.
+    void click()
+    {
+        h.inject(PointerKind.move, title);
+        h.inject(PointerKind.down, title);
+        h.inject(PointerKind.up, title);
+        h.frame();
+    }
+
+    click();
+    drag("Earth", "Venus");
+    assert(names == ["Earth", "Venus", "Mars"] && picked.peek.length == 3, "sorted, the drag selects");
+    h.setFocus(t.list);
+    h.injectKey(Key.up, Mod.alt);
+    assert(names == ["Earth", "Venus", "Mars"]);
+    click();
+    assert(t.sortOrder == SortOrder(0, true));
+    click();
+    assert(t.sortOrder.column == -1);
+    picked.set(null);
+    drag("Earth", "Mars");
+    assert(names == ["Venus", "Mars", "Earth"]);
+
+    Rect row = t.list["Venus"].bounds;
+    h.inject(PointerKind.move, row.pos + Point(20, 5));
+    h.inject(PointerKind.down, row.pos + Point(20, 5));
+    h.inject(PointerKind.move, row.pos + Point(20, 50));
+    assert(t.list.movesRows);
+    t.sortBy(0);
+    assert(t.list.movesRows == false, "sorting ends a move");
+    h.inject(PointerKind.up, row.pos + Point(20, 50));
+    assert(names == ["Venus", "Mars", "Earth"]);
 }

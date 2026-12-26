@@ -482,11 +482,36 @@ Node listsPage()
             label(() => selected.get == size_t.max ? "Only the rows in view exist as nodes"
                 : format("Selected row %,d", selected.get), "muted"),
         )),
+        section("Rows that move", column(gap: 8)(
+            narrow(420, sized(h: 180)(panel(variant: "pane")(scroll()(playlist())))),
+            label("Drag a row, or several picked with Ctrl or Shift. Escape cancels. Alt with Up or Down moves too.",
+                "muted", wrap: true),
+        )),
         section("Keys", label("Each list is one Tab stop, at its selected row. Up and Down move the selection, "
             ~ "Home and End go to the ends, and in the virtual list Page Up and Page Down move by a view. "
             ~ "Typing selects the next row starting with the typed letters, such as the page names on the left.",
             "muted", wrap: true)),
     );
+}
+
+/// List whose rows move by drag or keyboard.
+private Node playlist()
+{
+    Signal!(string[]) songs = signal(["Overture", "Night train", "Paper boats", "Slow river", "Static", "Lanterns",
+        "Harbor lights", "Two left feet", "Snowed in", "Encore"]);
+    Signal!string current = signal("");
+    Signal!(string[]) picked = signal(cast(string[]) null);
+    VirtualList!(string, string) list;
+    void move(string[] moved, size_t index)
+    {
+        string[] left = songs.peek.filter!((string s) => moved.canFind(s) == false).array;
+        songs.set(left[0 .. index] ~ moved ~ left[index .. $]);
+    }
+
+    list = virtualList!(string, string)(items: &songs.get, key: (string s) => s, row: (string delegate() s) =>
+        listItem(selected: () => list.isSelected(s()))(label(() => s())), selected: current, multi: picked,
+        onMove: &move);
+    return list;
 }
 
 /// Row of task `t`: selectable, with a remove button.
@@ -2160,10 +2185,17 @@ Node tablesPage()
             width: 110, less: (Proc a, Proc b) => a.memory < b.memory),
     );
 
-    Watch[] watches = [new Watch(1, "argc", "3", true), new Watch(2, "argv[0]", `"./app"`, true),
-        new Watch(3, "config.verbose", "false", false), new Watch(4, "buffer.length", "4096", true)];
+    Signal!(Watch[]) watches = signal([new Watch(1, "argc", "3", true), new Watch(2, "argv[0]", `"./app"`, true),
+        new Watch(3, "config.verbose", "false", false), new Watch(4, "buffer.length", "4096", true)]);
     Signal!int watchSel = signal(-1);
-    Table!(int, Watch) w = table(items: () => watches, key: (Watch x) => x.id, selected: watchSel)(
+    void move(Watch[] moved, size_t index)
+    {
+        Watch[] left = watches.peek.filter!((Watch x) => moved.canFind!((Watch m) => m is x) == false).array;
+        watches.set(left[0 .. index] ~ moved ~ left[index .. $]);
+    }
+
+    Table!(int, Watch) w = table(items: () => watches.get, key: (Watch x) => x.id, selected: watchSel,
+        onMove: &move)(
         tableColumn("On", (Watch delegate() x) => checkbox(() => x().on), width: 44),
         tableColumn("Expression", (Watch delegate() x) => label(() => x().expr, "mono"), width: 160,
             less: (Watch a, Watch b) => a.expr < b.expr),
@@ -2178,7 +2210,11 @@ Node tablesPage()
                 : picked.get.length == 1 ? format("Selected PID %d", sel.get)
                 : format("%d processes selected", picked.get.length), "muted"),
         )),
-        section("Widgets in cells", narrow(380, sized(h: 130)(w))),
+        section("Widgets in cells, rows that move", column(gap: 8)(
+            narrow(380, sized(h: 130)(w)),
+            label("Drag a row, or press Alt with Up or Down. Rows stay put while a title sorts them, a third click on "
+                ~ "it goes back to their own order.", "muted", wrap: true),
+        )),
         section("Keys", label("Up and Down move the selection, Page Up and Page Down by a view, Home and End to the "
             ~ "ends, Enter or a double click opens. Ctrl and Shift with a click or an arrow, or a drag over "
             ~ "rows, select more than one row, Ctrl and Space adds or removes the current row, Ctrl and A "

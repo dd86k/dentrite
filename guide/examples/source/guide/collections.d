@@ -176,6 +176,40 @@ unittest
     assert(list.built < 60, "the end of the list reuses the rows that left the view");
 }
 
+/// List of `names` that can be put in another order.
+Node movableList(Signal!(string[]) names, Signal!string selected)
+{
+    void move(string[] moved, size_t index)
+    {
+        string[] left = names.peek.filter!(n => moved.canFind(n) == false).array;
+        names.set(left[0 .. index] ~ moved ~ left[index .. $]);
+    }
+
+    return scroll()(virtualList!(string, string)(items: () => names.get, key: (string n) => n,
+        row: (string delegate() n) => listItem(selected: () => selected.get == n())(label(() => n())),
+        selected: selected, onMove: &move));
+}
+
+/// Alt and an arrow move the selected name.
+unittest
+{
+    import dentrite.host : Host;
+    import guide.harness;
+
+    Host h = testHost(300, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!(string[]) names = signal(["Ada", "Brook", "Cyd"]);
+    Signal!string selected = signal("");
+    scope Scope s = effectScope(() { h.setRoot(movableList(names, selected)); });
+    h.frame();
+    h.click(Role.listBoxOption, "Cyd");
+    h.injectKey(Key.up, Mod.alt);
+    assert(names.peek == ["Ada", "Cyd", "Brook"] && selected.peek == "Cyd");
+}
+
 /// Table of `log`: titles that sort, columns that resize, move and hide.
 Node logTable(Entry[] log, Signal!uint selected)
 {
