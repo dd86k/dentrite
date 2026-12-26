@@ -13,8 +13,6 @@ import dentrite.widgets.progress : ProgressStyle, busyPhase, paintProgress;
 import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.searching : any;
 import std.math : abs, ceil, isInfinity, round;
-import std.string : stripRight;
-import std.uni : graphemeStride;
 
 /// Look of a tab strip.
 struct TabsStyle
@@ -121,39 +119,10 @@ package(dentrite) struct TabLook
     float progressHeight; /// progress line thickness
 }
 
-/// `title` cut between graphemes with an ellipsis added to fit `maxW`, whole when it fits or `maxW` is 0.
-package(dentrite) string shortTitle(TextSystem t, FontKind font, float size, string title, float maxW)
-{
-    if (maxW <= 0 || t.measure(font, size, title) <= maxW)
-    {
-        return title;
-    }
-    size_t[] cuts;
-    for (size_t i = 0; i < title.length; i += graphemeStride(title, i))
-    {
-        cuts ~= i;
-    }
-    size_t lo = 0;
-    size_t hi = cuts.length - 1;
-    while (lo < hi)
-    {
-        size_t mid = (lo + hi + 1) / 2;
-        if (t.measure(font, size, title[0 .. cuts[mid]].stripRight ~ "…") <= maxW)
-        {
-            lo = mid;
-        }
-        else
-        {
-            hi = mid - 1;
-        }
-    }
-    return title[0 .. cuts[lo]].stripRight ~ "…";
-}
-
 /// Width of the title line of `info`: the title shortened to `l.maxTitle`, then its marks.
 package(dentrite) float lineWidth(TextSystem t, const ref TabLook l, const ref TabInfo info)
 {
-    float w = t.measure(l.font, l.size, shortTitle(t, l.font, l.size, info.title, l.maxTitle));
+    float w = t.measure(l.font, l.size, shorten(t, l.font, l.size, info.title, l.maxTitle));
     if (info.badge.length > 0)
     {
         w += l.markGap + t.measure(l.font, l.size, info.badge);
@@ -177,7 +146,7 @@ package(dentrite) void paintLine(ref PaintContext ctx, const ref TabLook l, cons
     float base, float mid, Color ink)
 {
     TextSystem t = ctx.text;
-    string title = shortTitle(t, l.font, l.size, info.title, l.maxTitle);
+    string title = shorten(t, l.font, l.size, info.title, l.maxTitle);
     ctx.list.text(t.shape(l.font, l.size, title), Point(x, base), ink);
     x += t.measure(l.font, l.size, title);
     if (info.badge.length > 0)
@@ -1700,16 +1669,16 @@ unittest
     h.frame();
     TextSystem t = h.tree.text;
     TabsStyle s = h.tree.style!TabsStyle();
-    string cut = shortTitle(t, s.font, s.size, "A rather long file name.bin", 80);
+    string cut = shorten(t, s.font, s.size, "A rather long file name.bin", 80);
     assert(cut.endsWith("…") && cut.length < 20 && t.measure(s.font, s.size, cut) <= 80);
     string family = "👨‍👩‍👧"; // one character of five code points
     foreach (int w; 10 .. 120)
     {
-        string f = shortTitle(t, s.font, s.size, family ~ family ~ family ~ family, w);
+        string f = shorten(t, s.font, s.size, family ~ family ~ family ~ family, w);
         f = f.endsWith("…") ? f[0 .. $ - "…".length] : f;
         assert(f.length % family.length == 0, "families stay whole");
     }
-    assert(shortTitle(t, s.font, s.size, "c.bin", 80) == "c.bin" && shortTitle(t, s.font, s.size, cut, 0) == cut);
+    assert(shorten(t, s.font, s.size, "c.bin", 80) == "c.bin" && shorten(t, s.font, s.size, cut, 0) == cut);
     assert(bar.tabRect(0).w == ceil(s.padX * 2 + t.measure(s.font, s.size, cut)));
     float marks = s.markGap + t.measure(s.font, s.size, "×2") + s.markGap + s.iconSize;
     assert(bar.tabRect(1).w == ceil(s.padX * 2 + t.measure(s.font, s.size, "b.bin") + marks));

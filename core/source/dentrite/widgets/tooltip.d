@@ -13,6 +13,7 @@ import dentrite.text;
 import dentrite.widgets.label : paintLines, TextAlign, TextStyle;
 import dentrite.widgets.menu : mnemonic;
 import std.algorithm.comparison : max, min;
+import std.algorithm.searching : canFind;
 
 /// Look and timing of tooltips.
 struct TooltipStyle
@@ -84,7 +85,7 @@ private final class TipBox : Node
         TextSystem t = tree.text;
         run = t.shape(s.font, s.size, text);
         float room = max(0f, min(s.maxWidth, c.maxW) - s.padX * 2);
-        if (run.width / t.ppp > room)
+        if (run.width / t.ppp > room || text.canFind('\n'))
         {
             lines = wrap(run, room * t.ppp);
         }

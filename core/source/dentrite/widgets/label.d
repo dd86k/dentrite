@@ -6,6 +6,8 @@ import dentrite.node;
 import dentrite.signals : effect;
 import dentrite.text;
 import std.algorithm.comparison : max;
+import std.algorithm.searching : canFind;
+import std.array : replace;
 import std.math : isInfinity, isNaN, round;
 
 /// Look of text.
@@ -110,12 +112,14 @@ void paintLines(ref PaintContext ctx, ShapedRun run, const Line[] lines, Point o
     }
 }
 
-/// Text leaf. Wraps when `wrap` is set and the width is bounded, see `dentrite.text.wrap`.
+/// Text leaf. Breaks at `\n`, and to fit a bounded width when `wrap` is set, see `dentrite.text.wrap`. With
+/// `elide` it is one line instead, cut with an ellipsis when too wide.
 final class Label : Node
 {
     string text;        /// text shown
     string variant;     /// TextStyle variant
     bool wrap;          /// break lines to fit
+    bool elide;         /// one line, cut to fit
     TextAlign align_;   /// placement in a wider box
     Node target;        /// control it names, focused by a click, see `labels`
     private ShapedRun run;  /// shaped content
@@ -126,12 +130,14 @@ final class Label : Node
     private bool slotSet;   /// `slot` is valid
 
     /// Creates a label.
-    this(string text, string variant = null, bool wrap = false, TextAlign align_ = TextAlign.start)
+    this(string text, string variant = null, bool wrap = false, TextAlign align_ = TextAlign.start,
+        bool elide = false)
     {
         this.text = text;
         this.variant = variant;
         this.wrap = wrap;
         this.align_ = align_;
+        this.elide = elide;
     }
 
     /// Draws with font `f`, such as from `findFont`, at `size`, over the style's font and size. NaN keeps the
@@ -217,7 +223,8 @@ final class Label : Node
             return;
         }
         text = s;
-        if (tree !is null && run !is null && wrap == false)
+        if (tree !is null && run !is null && wrap == false && elide == false && lines.length == 1
+            && s.canFind('\n') == false)
         {
             TextStyle st = withFont(tree.style!TextStyle(variant));
             ShapedRun next = tree.text.shape(st.font, st.size, s, st.features);
@@ -255,10 +262,22 @@ final class Label : Node
     {
         TextStyle s = withFont(tree.style!TextStyle(variant));
         TextSystem t = tree.text;
-        run = t.shape(s.font, s.size, text, s.features);
-        if (wrap && isInfinity(c.maxW) == false && run.width / t.ppp > c.maxW)
+        if (elide)
         {
-            lines = .wrap(run, c.maxW * t.ppp);
+            string one = text.replace("\r\n", " ").replace("\n", " ");
+            if (isInfinity(c.maxW) == false)
+            {
+                one = c.maxW > 0 ? shorten(t, s.font, s.size, one, c.maxW, s.features) : null;
+            }
+            run = t.shape(s.font, s.size, one, s.features);
+            lines = [Line(0, run.glyphs.length, 0, run.width)];
+            return Size(run.width / t.ppp, t.lineHeight(s.font, s.size));
+        }
+        run = t.shape(s.font, s.size, text, s.features);
+        float room = wrap ? c.maxW : float.infinity;
+        if (run.width / t.ppp > room || text.canFind('\n'))
+        {
+            lines = .wrap(run, room * t.ppp);
         }
         else
         {
@@ -280,11 +299,12 @@ final class Label : Node
     }
 }
 
-/// Fixed text. It names `for_` for screen readers, and `live` sets how they announce changes.
+/// Fixed text. It names `for_` for screen readers, and `live` sets how they announce changes. `elide` keeps it
+/// to one line, cut with an ellipsis.
 Label label(string text, string variant = null, bool wrap = false, TextAlign align_ = TextAlign.start,
-    string tooltip = null, Node for_ = null, Live live = Live.off)
+    string tooltip = null, Node for_ = null, Live live = Live.off, bool elide = false)
 {
-    Label l = new Label(text, variant, wrap, align_);
+    Label l = new Label(text, variant, wrap, align_, elide);
     l.setTooltip(tooltip);
     l.accessLive = live;
     l.labels(for_);
@@ -294,9 +314,10 @@ Label label(string text, string variant = null, bool wrap = false, TextAlign ali
 /// Text bound to `text`, re-read when the signals it reads change. The effect belongs to the current owner.
 /// `for_` and `live` as for fixed text, such as `label(() => status.get, live: Live.polite)` for a status line.
 Label label(string delegate() text, string variant = null, bool wrap = false,
-    TextAlign align_ = TextAlign.start, string tooltip = null, Node for_ = null, Live live = Live.off)
+    TextAlign align_ = TextAlign.start, string tooltip = null, Node for_ = null, Live live = Live.off,
+    bool elide = false)
 {
-    Label l = new Label(null, variant, wrap, align_);
+    Label l = new Label(null, variant, wrap, align_, elide);
     l.setTooltip(tooltip);
     l.accessLive = live;
     l.labels(for_);
@@ -307,9 +328,9 @@ Label label(string delegate() text, string variant = null, bool wrap = false,
 /// Island label: the retained label node, declared fresh each pass. `forNext` names the next control for screen
 /// readers and lets a click focus it, `live` as for retained labels.
 void label(Ui ui, string text, string variant = null, bool wrap = false, TextAlign align_ = TextAlign.start,
-    bool forNext = false, Live live = Live.off, string file = __FILE__, size_t line = __LINE__)
+    bool forNext = false, Live live = Live.off, bool elide = false, string file = __FILE__, size_t line = __LINE__)
 {
-    Label l = new Label(text, variant, wrap, align_);
+    Label l = new Label(text, variant, wrap, align_, elide);
     l.accessLive = live;
     ui.put(l);
     if (forNext)
@@ -354,6 +375,50 @@ unittest
 }
 
 version (unittest) import std.format : format;
+
+// Line breaks show without `wrap` and after `setText`. An elided label leaves room for what is beside it, grows
+// back, and keeps its whole text for screen readers.
+unittest
+{
+    import dentrite.containers : column, expanded, row;
+    import std.algorithm.searching : endsWith;
+
+    TextSystem ts = testText();
+    scope (exit)
+    {
+        ts.dispose();
+    }
+    float lh = ts.lineHeight(FontKind.ui, 13);
+    Label two = label("one\ntwo");
+    Label later = label("one");
+    Label name = label("Projects/Greenhouse.md\nand more", elide: true);
+    Label side = label("2 tomorrow");
+    Tree t = new Tree(ts, null, null);
+    t.viewport = Size(150, 200);
+    t.setRoot(column()(two, later, row()(expanded(name), side)));
+    t.flush();
+    assert(two.size.h == lh * 2 && later.size.h == lh);
+    assert(name.size.h == lh && name.run.text.canFind("…") && name.run.width / ts.ppp <= name.size.w);
+    assert(name.offset.x + name.size.w <= side.offset.x);
+    AccessInfo a;
+    name.describe(a);
+    assert(a.label == name.text);
+    later.setText("one\ntwo");
+    name.setText("a.md");
+    t.flush();
+    assert(later.size.h == lh * 2 && name.run.text == "a.md");
+    name.setText("Projects/Greenhouse.md");
+    t.viewport = Size(600, 200);
+    t.flush();
+    assert(name.run.text == "Projects/Greenhouse.md");
+    name.setText("a\r\nb");
+    t.flush();
+    assert(name.run.text == "a b");
+    name.setText("bad\xff name that is long.txt");
+    t.viewport = Size(150, 200);
+    t.flush();
+    assert(name.run.text.endsWith("…"));
+}
 
 // A label set to a font file draws with it at the given size, a file that does not open keeps the style's font,
 // and FontFile.init goes back to it.

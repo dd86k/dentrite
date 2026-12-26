@@ -145,7 +145,9 @@ unbounded axis. Give them a bound with `expanded` or `sized`:
 - A plain column in a popup stretches to the window width, so give it a
   width.
 
-Labels wrap only with `label(text, wrap: true)`, at the width they get.
+Labels break at `\n`, and wrap only with `label(text, wrap: true)`, at the
+width they get. `label(text, elide: true)` stays on one line and ends in "…"
+when it does not fit, such as in `expanded` beside other nodes.
 
 ## Window size
 

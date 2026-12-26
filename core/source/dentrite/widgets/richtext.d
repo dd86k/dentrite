@@ -8,7 +8,8 @@ import dentrite.text;
 import dentrite.widgets.label : TextAlign, TextStyle;
 import dentrite.widgets.link : LinkStyle;
 import std.algorithm.comparison : max, min;
-import std.math : isInfinity, round;
+import std.algorithm.searching : canFind;
+import std.math : round;
 
 /// Part of a rich text. Build it with `span` or `linkSpan`.
 struct RichSpan
@@ -168,8 +169,9 @@ final class RichText : Node, FocusScope, AccessParts
         }
         starts ~= run.glyphs.length;
 
-        bool cut = wrap && isInfinity(c.maxW) == false && run.width / t.ppp > c.maxW;
-        lines = cut ? .wrap(run, c.maxW * t.ppp) : [Line(0, run.glyphs.length, 0, run.width)];
+        float room = wrap ? c.maxW : float.infinity;
+        bool cut = run.width / t.ppp > room || text.canFind('\n');
+        lines = cut ? .wrap(run, room * t.ppp) : [Line(0, run.glyphs.length, 0, run.width)];
         float w = 0;
         foreach (ref Line l; lines)
         {
@@ -631,4 +633,23 @@ unittest
     assert(end.size.w == 300 && end.linkRect(0).right == 300);
     float w = mid.linkRect(0).w;
     assert(mid.linkRect(0).x == round((300 - w) / 2));
+}
+
+// Line breaks show without `wrap`, within a span and between two.
+unittest
+{
+    import dentrite.containers : column;
+
+    TextSystem ts = testText();
+    scope (exit)
+    {
+        ts.dispose();
+    }
+    RichText one = richText()(span("one"));
+    RichText three = richText()(span("one\ntwo "), linkSpan("link\n", "https://x.org"), span("end", "strong"));
+    Tree t = new Tree(ts, null, null);
+    t.viewport = Size(400, 200);
+    t.setRoot(column()(one, three));
+    t.flush();
+    assert(three.lines.length == 3 && three.size.h == three.lineH * 3 && one.lines.length == 1);
 }

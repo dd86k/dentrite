@@ -17,13 +17,14 @@ import dentrite.image : Image;
 import std.algorithm.comparison : max, min;
 import std.array : uninitializedArray;
 import std.datetime.systime : SysTime;
+import std.encoding : sanitize;
 import std.exception : enforce;
 import std.format : format;
 import std.math : ceil, floor, pow, round;
 import std.mmfile : MmFile;
-import std.string : toStringz;
+import std.string : stripRight, toStringz;
 import std.typecons : Yes;
-import std.uni : isMark;
+import std.uni : graphemeStride, isMark;
 import std.utf : decode;
 
 /// Font slots that styles name. Slots past `mono` come from `TextSystem.addFont`.
@@ -281,9 +282,9 @@ struct Line
     float width = 0; /// advance of the line without trailing spaces
 }
 
-/// Lines of `run` no wider than `maxWidth` physical pixels. A line breaks after its last space, else after its
-/// last `/`, `\`, `_` or `-`, else between two characters. A character with its accents stays whole, so a single
-/// one wider than the width overflows.
+/// Lines of `run` no wider than `maxWidth` physical pixels. A line breaks at `\n` or `\r\n`, after its last space, else
+/// after its last `/`, `\`, `_` or `-`, else between two characters. A character with its accents stays whole, so a
+/// single one wider than the width overflows.
 Line[] wrap(const ShapedRun run, float maxWidth)
 {
     Line[] lines;
@@ -336,8 +337,32 @@ Line[] wrap(const ShapedRun run, float maxWidth)
 
     size_t lastSpace = size_t.max;
     size_t lastSep = size_t.max;
+    bool soft; // the current line follows a break at a space
     foreach (size_t i; 0 .. n)
     {
+        if (charOf(i) == '\r' && i + 1 < n && charOf(i + 1) == '\n')
+        {
+            continue; // part of the break, takes no room
+        }
+        if (charOf(i) == '\n')
+        {
+            size_t end = i > first && charOf(i - 1) == '\r' ? i - 1 : i;
+            while (end > first && space(end - 1))
+            {
+                --end;
+            }
+            // Spaces that did not fit before the break make no line of their own.
+            if (soft && end == first)
+            {
+                first = i + 1;
+            }
+            else
+            {
+                cut(end, i + 1);
+            }
+            soft = false;
+            continue;
+        }
         if (space(i))
         {
             lastSpace = i;
@@ -347,11 +372,13 @@ Line[] wrap(const ShapedRun run, float maxWidth)
             if (lastSpace != size_t.max && lastSpace >= first)
             {
                 cut(lastSpace, lastSpace + 1);
+                soft = true;
                 continue;
             }
             if (lastSep != size_t.max && lastSep >= first && boundary(lastSep + 1))
             {
                 cut(lastSep + 1, lastSep + 1);
+                soft = false;
                 continue;
             }
             size_t at = i;
@@ -364,6 +391,7 @@ Line[] wrap(const ShapedRun run, float maxWidth)
                 break;
             }
             cut(at, at);
+            soft = false;
         }
         if (separator(i))
         {
@@ -377,6 +405,38 @@ Line[] wrap(const ShapedRun run, float maxWidth)
     }
     lines ~= Line(first, n, startOf(first), startOf(end) - startOf(first));
     return lines;
+}
+
+/// `text` cut between graphemes with an ellipsis added to fit `maxW`, whole when it fits or `maxW` is 0.
+/// Invalid UTF-8 in a cut text turns into U+FFFD.
+string shorten(TextSystem t, FontKind font, float size, string text, float maxW,
+    Features features = Features.none)
+{
+    if (maxW <= 0 || t.measure(font, size, text, features) <= maxW)
+    {
+        return text;
+    }
+    text = sanitize(text); // graphemeStride and stripRight throw on invalid UTF-8
+    size_t[] cuts;
+    for (size_t i = 0; i < text.length; i += graphemeStride(text, i))
+    {
+        cuts ~= i;
+    }
+    size_t lo = 0;
+    size_t hi = cuts.length - 1;
+    while (lo < hi)
+    {
+        size_t mid = (lo + hi + 1) / 2;
+        if (t.measure(font, size, text[0 .. cuts[mid]].stripRight ~ "…", features) <= maxW)
+        {
+            lo = mid;
+        }
+        else
+        {
+            hi = mid - 1;
+        }
+    }
+    return text[0 .. cuts[lo]].stripRight ~ "…";
 }
 
 /// Atlas cache key: font, glyph and subpixel bin.
@@ -1565,6 +1625,8 @@ unittest
 // its accent, and a character wider than the line gets a line of its own.
 unittest
 {
+    import std.algorithm.searching : endsWith;
+
     TextSystem t = testText();
     scope (exit)
     {
@@ -1594,6 +1656,28 @@ unittest
     assert(cut(t.shape(FontKind.mono, 13, "C:\\a\\b-c_d"), adv, 4) == ["C:\\", "a\\b-", "c_d"]);
     assert(cut(t.shape(FontKind.mono, 13, "a/b c/d"), adv, 5) == ["a/b", "c/d"], "spaces first");
     assert(cut(t.shape(FontKind.mono, 13, "abc"), adv, 0.5f) == ["a", "b", "c"]);
+
+    // Line breaks always break, blank lines stay, spaces around a break make none.
+    assert(wrap(t.shape(FontKind.mono, 13, "a\n\nb c\n"), float.infinity).length == 4);
+    assert(cut(t.shape(FontKind.mono, 13, "ab cd\nef"), adv, 4) == ["ab", "cd", "ef"]);
+    assert(cut(t.shape(FontKind.mono, 13, "abc  \nef"), adv, 3) == ["abc", "ef"]);
+    assert(wrap(t.shape(FontKind.mono, 13, "ab  \nc"), float.infinity)[0].width == adv * 2);
+
+    // The `\r` of a `\r\n` is on no line and never wraps.
+    assert(cut(t.shape(FontKind.mono, 13, "ab\r\ncd"), adv, 2) == ["ab", "cd"]);
+    assert(cut(t.shape(FontKind.mono, 13, "abc  \r\nef"), adv, 3) == ["abc", "ef"]);
+    assert(wrap(t.shape(FontKind.mono, 13, "a\r\n\r\nb"), float.infinity).length == 3);
+    assert(wrap(t.shape(FontKind.mono, 13, "ab \r\nc"), float.infinity)[0].width == adv * 2);
+
+    // Invalid UTF-8 shortens at every width.
+    foreach (string bad; ["bad\xff name.txt", "\xff\xfe\x80\xc3", "cut short \xe2\x80", "\xed\xa0\x80 \xc0\xaf half"])
+    {
+        foreach (int w; 1 .. 120)
+        {
+            string s = shorten(t, FontKind.mono, 13, bad, w);
+            assert(s == bad || s.endsWith("…"));
+        }
+    }
 
     ShapedRun accent = new ShapedRun();
     accent.text = "aab\u0301";
