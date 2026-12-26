@@ -125,8 +125,10 @@ Known gaps, by area.
 - Touch selection handles are for retained text boxes and text areas, not
   island text boxes. They follow the text one frame late. There is no cut,
   copy or paste bar, give the field a context menu for those.
-- Drag scrolling covers scroll views, tables and text areas. Tab strips and
-  island scroll areas take the wheel only.
+- Drag scrolling covers scroll views, tables, text areas and tab bars. Dock tab
+  strips and island scroll areas take the wheel only.
+- Several rows or nodes move by touch only if selected before, such as from the
+  keyboard, as a tap selects one alone.
 - No overscroll bounce. A drag goes to the innermost view that can scroll
   its way and does not pass to the outer one when that view reaches its end.
 - A touch press inside a view that scrolls by dragging shows no press until
@@ -135,8 +137,8 @@ Known gaps, by area.
 ## Widgets
 
 - Lists, trees, tables: type-ahead matches the text start only.
-- Lists, tables, trees: items move within one view only, not to another one, and
-  by mouse or keyboard, not touch or pen. Rows of a `keyedColumn` do not move.
+- Lists, tables, trees: items move within one view only, not to another one.
+  Rows of a `keyedColumn` do not move.
 - Tables need a bounded height.
 - Virtual list: a width or theme change measures rows again, from the one at
   the top of the view.
@@ -147,8 +149,8 @@ Known gaps, by area.
 - Sliders: horizontal only, no tick marks.
 - Split panes: two panes each, nest them for more. Touch reaches the divider
   from `ScrollStyle.touchReach` past its grab band.
-- Tab bars: no dragging between bars, use a dock for that. Moving a tab within
-  its bar takes a mouse, a pen or the keyboard, not touch.
+- Tab bars: no dragging between bars, use a dock for that. With `onMove` a pen
+  drag moves a tab, so a pen does not swipe the strip.
 - Spin boxes: plain decimals only, no units, separators or hex.
 - Tooltips: text only.
 - Links: a link is a whole label of its own. No links inside wrapped text, put

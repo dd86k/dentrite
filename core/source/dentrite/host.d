@@ -697,7 +697,8 @@ class Host : Services
     private bool mayTake;           /// a drag scroller may take the last left press until it moves `dragStart`
     private Point pressAt;          /// where the last left press went down
     private bool longArmed;         /// `longFrom` may still become a long press, see `ScrollStyle.longPress`
-    private PointerEvent longFrom;  /// last touch or pen press on content with a context menu
+    private PointerEvent longFrom;  /// last touch or pen press on content that hears a hold
+    private bool pickedUp;          /// `captureNode` picked something up and the pointer is still at `longFrom`
     private PointerSource source;   /// device of the last pointer event
     private MonoTime pointerTime;   /// time of the last pointer event
     private Node focusNode;         /// keyboard focus
@@ -1114,7 +1115,7 @@ class Host : Services
         if (longArmed && frameTime - longFrom.time >= millis(tree.style!ScrollStyle().longPress))
         {
             longArmed = false;
-            openHeldMenu();
+            longPressed();
         }
         tooltips.tick(frameTime);
         tree.frameStart = false;
@@ -1462,6 +1463,7 @@ class Host : Services
             reach = Point(0, 0);
             holding = false;
             longArmed = false;
+            pickedUp = false;
             mayTake = false;
             endComposition(focusNode);
             sliding = false;
@@ -1717,6 +1719,15 @@ class Host : Services
         {
             return;
         }
+        if (pickedUp)
+        {
+            Point moved = mouse - longFrom.pos;
+            if (max(abs(moved.x), abs(moved.y)) < tree.style!ScrollStyle().dragStart)
+            {
+                return;
+            }
+            pickedUp = false;
+        }
         PointerEvent move = PointerEvent(PointerKind.move, mouse, 0, 0, 0, source, pointerTime);
         if (captureNode !is null)
         {
@@ -1750,6 +1761,7 @@ class Host : Services
         holding = false;
         mayTake = false;
         longArmed = false;
+        pickedUp = false;
         tooltips.hush();
         Node under = tree.root.hitTest(e.pos, Point(0, 0));
         if (tree.root.pressOutside(under) && (e.button != 3 || tree.root.blocks(under)))
@@ -1766,7 +1778,8 @@ class Host : Services
         {
             n.onPressInside(e.pos);
         }
-        bool holds = path.any!((Node n) => n.hasContextMenu || n.longPress);
+        HoldDrag item = cast(HoldDrag) interactiveAt(e.pos);
+        bool holds = path.any!((Node n) => n.hasContextMenu || n.longPress) || (item !is null && item.holdsAt(e.pos));
         if (e.button == 1 && e.source != PointerSource.mouse && holds)
         {
             longArmed = true;
@@ -1893,9 +1906,9 @@ class Host : Services
         return c;
     }
 
-    /// Runs a touch or pen press held still, cancelling the press its node had: `Node.onLongPress` on the nodes
-    /// under it that hear it, then the context menu unless one took it.
-    private void openHeldMenu()
+    /// Runs a touch or pen press held still, cancelling the press its node had: a `HoldDrag` node picks up what is
+    /// there, else the context menu opens, see `openHeldMenu`.
+    private void longPressed()
     {
         if (sliding)
         {
@@ -1907,6 +1920,23 @@ class Host : Services
         {
             cancelPress();
         }
+        Node target = interactiveAt(longFrom.pos);
+        HoldDrag item = cast(HoldDrag) target;
+        if (item !is null && item.holdsAt(longFrom.pos) && item.pickUp(longFrom.pos))
+        {
+            pickedUp = true;
+            captureNode = target;
+            target.pressed = true;
+            target.markNeedsPaint();
+            return;
+        }
+        openHeldMenu();
+    }
+
+    /// Runs `Node.onLongPress` on the nodes under the held press that hear it, then opens the context menu unless one
+    /// took it.
+    private void openHeldMenu()
+    {
         for (Node n = reachableAt(longFrom.pos); n !is null; n = n.parent)
         {
             if (n.longPress && n.onLongPress(longFrom.pos))
@@ -1970,6 +2000,17 @@ class Host : Services
             deliverPress(held);
         }
         mayTake = false;
+        if (pickedUp)
+        {
+            pickedUp = false;
+            if (captureNode !is null)
+            {
+                cancelPress();
+                openHeldMenu();
+            }
+            settle(e);
+            return;
+        }
         if (sliding)
         {
             Node t = interactiveAt(mouse);

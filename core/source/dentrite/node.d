@@ -180,6 +180,19 @@ interface DragScroller
     bool catchFling(Point at, MonoTime time);
 }
 
+/// Node with something in it that moves by drag, picked up on a touch screen by holding still first, as a plain
+/// drag scrolls. Asked only when the press lands on the node itself, not on an interactive node inside it.
+interface HoldDrag
+{
+    /// True if a touch or pen press held still at window point `p` would pick something up.
+    bool holdsAt(Point p);
+
+    /// Picks up what is at window point `p`, after `ScrollStyle.longPress`, its press cancelled before. True if it
+    /// did: the node then gets moves once the pointer leaves the spot, and the release. A release on the spot
+    /// sends `cancel` and opens the context menu.
+    bool pickUp(Point p);
+}
+
 /// Wheel event: scroll distance in logical pixels, positive `dy` moves content up.
 struct WheelEvent
 {
@@ -1051,7 +1064,8 @@ abstract class Node
     }
 
     /// Called on the `longPress` nodes under a touch or pen press held still at window point `p`, innermost first,
-    /// once its press was cancelled. The context menu opens next unless one returns true.
+    /// once its press was cancelled. The context menu opens next unless one returns true. A `HoldDrag` node that
+    /// picks something up goes first, and this waits for a release on the spot.
     bool onLongPress(Point p)
     {
         return false;

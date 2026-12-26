@@ -215,7 +215,8 @@ What each part is for:
   sends `cancel` and no release, as does the window losing focus: undo what
   the press started there. A node
   that drags itself, such as a canvas, sets `drags` so its presses are not
-  held back and drags its way stay with it.
+  held back and drags its way stay with it. One with items to drag inside a
+  scroll view implements `HoldDrag`, so a long touch picks them up.
 - `onKey` gets keys while focused. Return false for keys you do not use,
   so they reach the parents and the window's shortcuts.
 - `onKeyPreview` sees keys from the root down before the focused node

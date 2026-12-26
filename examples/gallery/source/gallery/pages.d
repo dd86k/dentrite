@@ -484,8 +484,8 @@ Node listsPage()
         )),
         section("Rows that move", column(gap: 8)(
             narrow(420, sized(h: 180)(panel(variant: "pane")(scroll()(playlist())))),
-            label("Drag a row, or several picked with Ctrl or Shift. Escape cancels. Alt with Up or Down moves too.",
-                "muted", wrap: true),
+            label("Drag a row, or several picked with Ctrl or Shift. With a finger or pen, hold it first. Escape "
+                ~ "cancels. Alt with Up or Down moves too.", "muted", wrap: true),
         )),
         section("Keys", label("Each list is one Tab stop, at its selected row. Up and Down move the selection, "
             ~ "Home and End go to the ends, and in the virtual list Page Up and Page Down move by a view. "
@@ -1531,12 +1531,12 @@ Node tabsPage()
         ], marked))),
         section("Wider than its space", column(gap: 8, cross: CrossAlign.start)(
             narrow(300, tabBar(months, far)),
-            label("The wheel scrolls the strip, an edge with more tabs past it fades, and the chosen tab "
+            label("The wheel or a swipe scrolls the strip, an edge with more tabs past it fades, and the chosen tab "
                 ~ "scrolls into view.", "muted", wrap: true),
         )),
         section("Keys", label("Left and Right choose the neighbor tab, Home and End the first and last. A middle "
-            ~ "click closes a closable tab. Drag a tab to move it, Escape cancels, or use Ctrl+Shift+PgUp and "
-            ~ "PgDn.", "muted", wrap: true)),
+            ~ "click closes a closable tab. Drag a tab to move it, held first with a finger, Escape cancels, or use "
+            ~ "Ctrl+Shift+PgUp and PgDn.", "muted", wrap: true)),
     );
 }
 
@@ -2090,8 +2090,9 @@ Node treesPage()
         )),
         section("Entries that move", column(gap: 8)(
             narrow(420, sized(h: 260)(panel(variant: "pane")(outline()))),
-            label("Drag an entry, or several picked with Ctrl or Shift. \"Locked\" takes none inside it. Escape "
-                ~ "cancels. Alt and the arrow keys move too.", "muted", wrap: true),
+            label("Drag an entry, or several picked with Ctrl or Shift. With a finger or pen, hold it first. "
+                ~ "\"Locked\" takes none inside it. Escape cancels. Alt and the arrow keys move too.", "muted",
+                wrap: true),
         )),
         section("Generated: 1,000 groups of 200 items", column(gap: 8)(
             narrow(420, sized(h: 220)(panel(variant: "pane")(big))),
@@ -2212,8 +2213,8 @@ Node tablesPage()
         )),
         section("Widgets in cells, rows that move", column(gap: 8)(
             narrow(380, sized(h: 130)(w)),
-            label("Drag a row, or press Alt with Up or Down. Rows stay put while a title sorts them, a third click on "
-                ~ "it goes back to their own order.", "muted", wrap: true),
+            label("Drag a row, held first with a finger or pen, or press Alt with Up or Down. Rows stay put while a "
+                ~ "title sorts them, a third click on it goes back to their own order.", "muted", wrap: true),
         )),
         section("Keys", label("Up and Down move the selection, Page Up and Page Down by a view, Home and End to the "
             ~ "ends, Enter or a double click opens. Ctrl and Shift with a click or an arrow, or a drag over "

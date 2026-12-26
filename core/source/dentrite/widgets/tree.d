@@ -54,10 +54,10 @@ struct TreeMove(T)
 
 /// Tree over app data. Build it with `treeView`.
 ///
-/// With `onMove` set, a mouse drag moves the pressed node, or every selected one when it is selected. The top and
-/// bottom of a row drop beside it, the middle inside it, and below the last of its siblings the pointer's x picks
-/// the level. Escape cancels. Alt+Up and Alt+Down move the current node among its siblings, Alt+Right into the
-/// sibling above and Alt+Left out after its parent.
+/// With `onMove` set, a mouse drag moves the pressed node, or every selected one when it is selected. Touches and
+/// pens hold still first, as their drags scroll. The top and bottom of a row drop beside it, the middle inside it,
+/// and below the last of its siblings the pointer's x picks the level. Escape cancels. Alt+Up and Alt+Down move the
+/// current node among its siblings, Alt+Right into the sibling above and Alt+Left out after its parent.
 final class TreeView(K, T) : Node
 {
     /// Runs to move nodes, null for a tree that stays put. The tree only reports, so update the data, whose signals
@@ -91,6 +91,9 @@ final class TreeView(K, T) : Node
 
     private bool grabbed;       /// a press that may become a drag is held
     private bool dragging;      /// the press moved, `lifted` follows the pointer
+    private bool waits;         /// the held press moves nodes only once it picked them up, see `HoldDrag`
+    private bool carried;       /// the nodes were picked up by a hold, so they get an outline
+    private bool resting;       /// the pointer has not moved since then
     private bool chooseLate;    /// the press was on one of several selected nodes, select it alone on release
     private K grabKey;          /// key of the pressed node
     private Point grabAt;       /// window point of the press
@@ -389,9 +392,10 @@ final class TreeView(K, T) : Node
         });
     }
 
-    /// Press on the node of `k` in `row`, which selects it and may become a drag.
-    private void grab(K k, Point at, Node row)
+    /// Press on the node of `k` in `row`, which selects it and may become a drag, after `pickUp` with `waits`.
+    private void grab(K k, Point at, Node row, bool waits)
     {
+        this.waits = waits;
         Signal!(K[]) multi = list.selectedKeys;
         chooseLate = multi !is null && multi.peek.length > 1 && multi.peek.canFind(k);
         if (chooseLate == false)
@@ -404,9 +408,26 @@ final class TreeView(K, T) : Node
         grabAt = at;
     }
 
+    /// Picks up the node of `k` in `row`, for a press held still at `at`.
+    private void pickUp(K k, Point at, Node row)
+    {
+        grab(k, at, row, false);
+        dragging = true;
+        carried = true;
+        resting = true;
+        dragAt = at;
+        lift(k);
+        markNeedsPaint();
+    }
+
     /// Moves a held press to window point `p`, a drag once it went far enough.
     private void dragTo(Point p)
     {
+        if (waits)
+        {
+            return;
+        }
+        resting = false;
         if (dragging == false)
         {
             if (max(abs(p.x - grabAt.x), abs(p.y - grabAt.y)) < tree.style!TreeStyle().dragStart)
@@ -451,6 +472,8 @@ final class TreeView(K, T) : Node
     {
         grabbed = false;
         dragging = false;
+        carried = false;
+        resting = false;
         chooseLate = false;
         aimed = false;
         scrolling = false;
@@ -468,6 +491,10 @@ final class TreeView(K, T) : Node
     /// Finds where the drag would land and asks for the next `dragStep`.
     private void aim()
     {
+        if (resting)
+        {
+            return;
+        }
         Rect v = view.bounds;
         float y = clamp(dragAt.y, v.y, max(v.y, v.bottom - 1));
         Point at = Point(dragAt.x, y - list.bounds.y);
@@ -763,7 +790,7 @@ final class TreeView(K, T) : Node
         return children[0].layout(c);
     }
 
-    /// Rows, then where a drag would land.
+    /// Rows, then outlines around nodes picked up by a hold and where a drag would land.
     override void paint(ref PaintContext ctx, Point origin)
     {
         paintChildren(ctx, origin);
@@ -773,14 +800,23 @@ final class TreeView(K, T) : Node
         }
         // the rows may have scrolled or changed under a pointer at rest
         aim();
-        if (drop.valid == false)
-        {
-            return;
-        }
         TreeStyle t = ctx.style!TreeStyle();
         ListStyle l = ctx.style!ListStyle();
         Rect r = list.rowRect(drop.row).translate(origin - bounds.pos);
-        ctx.clipped(Rect(origin.x, origin.y, size.w, size.h), {
+        Rect area = Rect(origin.x, origin.y, size.w, size.h);
+        ctx.clipped(area, {
+            foreach (size_t i; carried ? lifted : null)
+            {
+                Rect from = list.rowRect(i).translate(origin - bounds.pos);
+                if (from.bottom > area.y && from.y < area.bottom)
+                {
+                    ctx.list.rect(from, Color.init, 0, t.drop, 1);
+                }
+            }
+            if (drop.valid == false)
+            {
+                return;
+            }
             if (drop.into)
             {
                 Color fill = t.drop;
@@ -798,7 +834,7 @@ final class TreeView(K, T) : Node
 
 /// Row of a tree: indent, expand arrow and the app's content. Press selects, a press on the arrow or a double
 /// click expands or collapses.
-private final class TreeRow(K, T) : Node
+private final class TreeRow(K, T) : Node, HoldDrag
 {
     private TreeView!(K, T) view; /// owning tree
     private TreeEntry!T shown;    /// entry last read
@@ -925,6 +961,19 @@ private final class TreeRow(K, T) : Node
         return false;
     }
 
+    /// True in a tree whose nodes move, off the arrow.
+    bool holdsAt(Point p)
+    {
+        return view.onMove !is null && onArrow(p) == false;
+    }
+
+    /// Picks up the node, with the other selected ones when it is selected.
+    bool pickUp(Point p)
+    {
+        view.pickUp(view.keyOf(shown.item), p, this);
+        return true;
+    }
+
     /// Hover, then a press selecting the row or toggling it, and a drag selecting a range or moving nodes.
     override bool onPointer(ref const PointerEvent e)
     {
@@ -962,9 +1011,9 @@ private final class TreeRow(K, T) : Node
                 view.toggle(k);
                 return true;
             }
-            if (view.onMove !is null && e.mods == 0 && e.source == PointerSource.mouse)
+            if (view.onMove !is null && e.mods == 0)
             {
-                view.grab(k, e.pos, this);
+                view.grab(k, e.pos, this, e.source != PointerSource.mouse);
             }
             else
             {
@@ -1429,4 +1478,60 @@ unittest
     assert(r.key(Key.right) == "a(a1) c b" && r.moves == moves);
     r.view.onMove = null;
     assert(r.key(Key.down) == "a(a1) c b");
+}
+
+// On a touch screen a hold picks up the node and a drag then moves it. One let go in place, a hold on the arrow, a
+// cancel and a drag without a hold move nothing.
+unittest
+{
+    MoveRig r = new MoveRig(300, new Dir("a", new Dir("a1")), new Dir("b"), new Dir("c"));
+    scope (exit)
+    {
+        r.host.close();
+    }
+    MonoTime t = MonoTime.currTime - 60_000.msecs;
+    void touch(PointerKind k, Point p, int ms)
+    {
+        r.host.inject(k, p, 1, 1, 0, PointerSource.touch, t + ms.msecs);
+    }
+
+    touch(PointerKind.down, r.on("c", 0.9, 0), 0);
+    r.host.frame();
+    assert(r.view.carried && r.view.drop.valid == false && r.sel.peek == "c");
+    touch(PointerKind.move, r.on("a1", 0.1), 700);
+    r.host.frame();
+    assert(r.view.drop.valid);
+    touch(PointerKind.up, r.on("a1", 0.1), 800);
+    r.host.frame();
+    assert(r.shape == "a(c a1) b" && r.moves == 1 && r.view.grabbed == false);
+
+    touch(PointerKind.down, r.on("b", 0.5), 1000);
+    r.host.frame();
+    touch(PointerKind.up, r.on("b", 0.5), 1600);
+    touch(PointerKind.down, r.on("b", 0.5), 2000);
+    r.host.frame();
+    touch(PointerKind.move, r.on("c", 0.1), 2700);
+    r.host.injectKey(Key.escape);
+    touch(PointerKind.up, r.on("c", 0.1), 2800);
+    Rect a = r.view.list.rowRect(0);
+    Point arrow = Point(a.x + ListStyle.init.padX + TreeStyle.init.indent / 2, a.y + a.h / 2);
+    touch(PointerKind.down, arrow, 3000);
+    assert(r.view.isExpanded("a") == false);
+    r.host.frame();
+    assert(r.view.carried == false);
+    touch(PointerKind.up, arrow, 3700);
+    r.view.expand("a");
+    r.host.frame();
+    touch(PointerKind.down, r.on("a1", 0.9, 0), 4000);
+    r.host.frame();
+    assert(r.view.carried && r.view.drop.valid == false, "no level is picked before it moves");
+    touch(PointerKind.up, r.on("a1", 0.9, 0), 4700);
+
+    t = MonoTime.currTime;
+    touch(PointerKind.down, r.on("b", 0.5), 0);
+    touch(PointerKind.move, r.on("a", 0.1), 10);
+    r.host.frame();
+    assert(r.view.dragging == false);
+    touch(PointerKind.up, r.on("a", 0.1), 20);
+    assert(r.moves == 1 && r.shape == "a(c a1) b");
 }

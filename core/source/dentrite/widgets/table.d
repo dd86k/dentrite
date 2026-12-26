@@ -1013,7 +1013,7 @@ private final class TableHeader(K, T) : Node, AccessParts
 }
 
 /// Row of a table: one cell per column, clipped to its column. Press selects, a double click activates.
-private final class TableRow(K, T) : Node, AccessPartTree
+private final class TableRow(K, T) : Node, AccessPartTree, HoldDrag
 {
     private Table!(K, T) table; /// owning table
     private T delegate() item;  /// row's item
@@ -1193,6 +1193,18 @@ private final class TableRow(K, T) : Node, AccessPartTree
             }
         }
         return this;
+    }
+
+    /// True while the rows move.
+    bool holdsAt(Point p)
+    {
+        return table.list.canMoveRows;
+    }
+
+    /// Picks up the row, with the other selected ones when it is selected.
+    bool pickUp(Point p)
+    {
+        return table.list.pickUpRow(this, p.y);
     }
 
     /// Hover, a press selecting the row, a drag selecting a range or moving rows, and a double click activating it.
@@ -1819,4 +1831,47 @@ unittest
     assert(t.list.movesRows == false, "sorting ends a move");
     h.inject(PointerKind.up, row.pos + Point(20, 50));
     assert(names == ["Venus", "Mars", "Earth"]);
+}
+
+// On a touch screen a hold picks up a row, except while a column sorts the table.
+unittest
+{
+    import core.time : msecs;
+    import dentrite.host : Host;
+    import dentrite.widgets.label : label;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(300, 200);
+    scope (exit)
+    {
+        h.close();
+    }
+    Planet[] items = [Planet("Venus", 0), Planet("Earth", 1), Planet("Mars", 2)];
+    string[] moved;
+    size_t to;
+    Table!(string, Planet) t = table(items: () => items, key: (Planet p) => p.name, selected: signal(""),
+        onMove: (Planet[] m, size_t i) { moved ~= m[0].name; to = i; })(
+        tableColumn("Name", (Planet delegate() p) => label(() => p().name), width: 100,
+            less: (Planet a, Planet b) => a.name < b.name));
+    h.setRoot(t);
+    h.frame();
+    /// Holds the first row, then drags it below the last.
+    void carry()
+    {
+        MonoTime from = MonoTime.currTime - 2000.msecs;
+        Point a = t.list.bounds.pos + Point(20, 5);
+        Point b = Point(20, 190);
+        h.inject(PointerKind.down, a, 1, 1, 0, PointerSource.touch, from);
+        h.frame();
+        h.inject(PointerKind.move, b, 1, 1, 0, PointerSource.touch, from + 700.msecs);
+        h.inject(PointerKind.up, b, 1, 1, 0, PointerSource.touch, from + 800.msecs);
+        h.frame();
+    }
+
+    carry();
+    assert(moved == ["Venus"] && to == 2);
+    t.sortBy(0);
+    h.frame();
+    carry();
+    assert(moved.length == 1);
 }

@@ -65,7 +65,9 @@ app.
 Lists, trees and tables are in [chapter 5](05-collections.md); menus,
 dialogs and tooltips in [chapter 6](06-commands.md).
 
-`onMove:` on a `tabBar` lets a drag or Ctrl+Shift+PgUp and PgDn move a tab.
+`onMove:` on a `tabBar` lets a drag or Ctrl+Shift+PgUp and PgDn move a tab. A
+finger holds the tab still first, as a swipe scrolls a strip wider than its
+space.
 Like `onClose:`, it only reports: reorder your list so tab `from` ends up at
 `to`, and set the index signal to `to`.
 

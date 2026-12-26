@@ -124,7 +124,8 @@ the newest 1,000 once 2,000 arrived.
 ### Moving rows
 
 `onMove:` lets a mouse drag move rows, all the selected ones with `multi:`.
-Alt with Up or Down moves the current one. Tables take it too.
+On a touch screen, press and hold picks the row up. Alt with Up or Down moves
+the current one. Tables take it too.
 
 <!-- src="examples/source/guide/collections.d" from="Node movableList(" -->
 ```d
@@ -192,7 +193,8 @@ their parent expands. `hasChildren:` answers whether a node has any
 without listing them. `expand(key)` opens a node from code.
 
 `onMove:` lets a mouse drag move nodes, all the selected ones with `multi:`.
-Alt and an arrow key move the current one.
+On a touch screen, press and hold picks the node up. Alt and an arrow key move
+the current one.
 
 <!-- src="examples/source/guide/collections.d" from="Node movableTree(" -->
 ```d

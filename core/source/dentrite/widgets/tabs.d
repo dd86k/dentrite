@@ -3,6 +3,7 @@ module dentrite.widgets.tabs;
 
 import core.time : MonoTime, msecs;
 import dentrite.access : AccessParts;
+import dentrite.containers : Fling, ScrollStyle;
 import dentrite.draw : DrawList;
 import dentrite.node;
 import dentrite.signals : Signal, effect;
@@ -47,7 +48,7 @@ struct TabsStyle
     Color progress = Color(0x4c, 0x8d, 0xf6, 0xff);    /// done part of a tab's progress line and its busy segment
     float progressHeight = 2; /// thickness of a tab's progress line, along its top edge
     Color drop = Color(0x4c, 0x8d, 0xf6, 0xff); /// marker showing where a dragged tab lands
-    float dragStart = 4;      /// pointer travel that turns a press into a drag, with `TabBar.onMove`
+    float dragStart = 4;      /// pointer travel that turns a mouse or pen press into a drag, with `TabBar.onMove`
     float dragScroll = 500;   /// scroll speed while a tab is held at a cut edge, in pixels per second
     FontKind font = FontKind.ui; /// title font
     float size = 13;        /// title size
@@ -320,15 +321,17 @@ private enum int dragTick = 16;
 
 /// Strip of tab titles bound to the index of the chosen tab. Build it with `tabBar`, or get one inside `tabs`.
 ///
-/// A press chooses a tab, arrows and Home and End move the choice, the wheel scrolls a strip wider than its
-/// space, which fades out at an edge with more tabs past it, and the chosen tab scrolls into view. With `onClose`
+/// A press chooses a tab, on a touch screen its release. Arrows and Home and End move the choice. The wheel or a
+/// swipe scrolls a strip wider than its space, which fades out at an edge with more tabs past it, and the chosen tab
+/// scrolls into view. With `onClose`
 /// set, tabs show a close button under the pointer or when chosen and unmodified, and a middle click closes too.
 /// Closing only calls `onClose`, which updates titles and index. Disabled tabs show dimmed, and presses, keys and
 /// screen readers skip them. Disabling the chosen tab leaves it chosen, so move the choice first.
-/// With `onMove` set, a mouse or pen drag moves a tab, Escape cancels it, and Ctrl+Shift+PgUp and PgDn move the chosen
-/// tab. Like closing, moving only calls `onMove`. Disabled tabs stay put but others can move past them.
+/// With `onMove` set, a mouse or pen drag moves a tab, a touch holds still first. Escape cancels it, and
+/// Ctrl+Shift+PgUp and PgDn move the chosen tab. Like closing, moving only calls `onMove`. Disabled tabs stay put but
+/// others can move past them.
 /// `setTabs` or the `TabInfo` form of `tabBar` adds tooltips and marks, and the `maxTitle` style shortens long titles.
-final class TabBar : Node, AccessParts
+final class TabBar : Node, AccessParts, DragScroller, HoldDrag
 {
     void delegate(size_t index) onClose; /// runs to close tab `index`, null for tabs without a close button
     /// Runs to move tab `from` so it ends up at index `to`, null for tabs that stay put. The moved tab is the chosen
@@ -346,6 +349,12 @@ final class TabBar : Node, AccessParts
     private bool hotClose;         /// pointer over the close button of `hot`
     private ptrdiff_t pressedClose = -1; /// tab whose close button or middle button was pressed, or -1
     private ptrdiff_t grabbed = -1; /// tab pressed that a drag would move, or -1
+    private ptrdiff_t tapped = -1; /// tab a touch went down on, chosen on release, or -1
+    private bool down;             /// a press on the strip is held, not a swipe
+    private Fling fling;           /// swipe and coast of the strip
+    private float panX = 0;        /// scroll distance while swiped or coasting
+    private bool carried;          /// `grabbed` was picked up by a hold, so it gets an outline
+    private bool resting;          /// the pointer has not moved since then
     private bool dragging;         /// `grabbed` is being dragged
     private float grabX = 0;       /// window x of the press on `grabbed`
     private float dragX = 0;       /// window x of the pointer while dragging
@@ -362,6 +371,10 @@ final class TabBar : Node, AccessParts
             {
                 shown = v;
                 strip.reveal = true;
+                if (fling.coasting)
+                {
+                    fling.stop();
+                }
                 markNeedsPaint();
             }
         });
@@ -654,7 +667,9 @@ final class TabBar : Node, AccessParts
     {
         grabbed = -1;
         dragging = false;
-        if (tree !is null)
+        carried = false;
+        resting = false;
+        if (tree !is null && fling.coasting == false)
         {
             tree.cancelCall(this);
         }
@@ -703,16 +718,130 @@ final class TabBar : Node, AccessParts
         }
     }
 
-    /// Drops a drag when the strip leaves the window.
+    /// Drops a drag or swipe when the strip leaves the window.
     override void onDetach()
     {
+        down = false;
+        tapped = -1;
+        fling.stop();
         endDrag();
     }
 
+    /// True if a swipe by `source` scrolls the strip: per the window while it is wider than its space, but with
+    /// `onMove` only touches, as the others move tabs.
+    bool scrollsDrag(PointerSource source, Point at, out bool onBar)
+    {
+        return total > size.w && tree.scrollDrag.scrollsWith(source)
+            && (onMove is null || source == PointerSource.touch);
+    }
+
+    /// Takes a mostly sideways drag with room to scroll that way, or any when `edge` is set.
+    bool takeDrag(Point at, Point moved, bool edge, MonoTime time)
+    {
+        float over = total - size.w;
+        if (abs(moved.x) <= abs(moved.y) || over <= 0)
+        {
+            return false;
+        }
+        if (edge == false && (moved.x > 0 ? strip.scrollX <= 0 : strip.scrollX >= over))
+        {
+            return false;
+        }
+        fling.grab(at, time);
+        panX = strip.scrollX;
+        return true;
+    }
+
+    /// Stops a coasting strip and holds it at `at`.
+    bool catchFling(Point at, MonoTime time)
+    {
+        return fling.catchAt(at, time);
+    }
+
+    /// Scrolls by `d`. False if that went past an end.
+    private bool panBy(float d)
+    {
+        float want = panX + d;
+        panX = clamp(want, 0, max(0f, total - size.w));
+        strip.scrollX = panX;
+        markNeedsPaint();
+        return panX == want;
+    }
+
+    /// Moves the fling on to the frame time, until it stops or reaches an end.
+    private void coast()
+    {
+        if (fling.coasting == false)
+        {
+            return;
+        }
+        ScrollStyle s = tree.style!ScrollStyle();
+        if (panBy(fling.coast(tree.services.now, s.flingDecay, s.flingMin).x) == false)
+        {
+            fling.stop();
+        }
+        fling.next(this, &coast);
+    }
+
+    /// Moves and the end of a swipe. True if `e` was one.
+    private bool swipe(ref const PointerEvent e)
+    {
+        switch (e.kind)
+        {
+        case PointerKind.move:
+            panBy(fling.drag(e.pos, e.time).x);
+            return true;
+        case PointerKind.up:
+            if (fling.release(e.pos, e.time, tree.style!ScrollStyle().flingMin))
+            {
+                fling.next(this, &coast);
+            }
+            return true;
+        case PointerKind.cancel:
+            fling.held = false;
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    /// True on a tab that moves, off its close button.
+    bool holdsAt(Point p)
+    {
+        bool overClose;
+        ptrdiff_t at = onMove is null ? -1 : tabAt(p, overClose);
+        return at >= 0 && enabledAt(at) && overClose == false;
+    }
+
+    /// Chooses the tab at `p` and picks it up.
+    bool pickUp(Point p)
+    {
+        bool overClose;
+        ptrdiff_t at = tabAt(p, overClose);
+        current.set(at);
+        if (at >= tabs.length)
+        {
+            return false;
+        }
+        down = true;
+        grabbed = at;
+        dragging = true;
+        carried = true;
+        resting = true;
+        dragX = p.x;
+        markNeedsPaint();
+        return true;
+    }
+
     /// Hover tracking, a press chooses a tab or arms its close button, a release on the armed button closes. A drag
-    /// moves the pressed tab.
+    /// moves the pressed tab or scrolls the strip.
     override bool onPointer(ref const PointerEvent e)
     {
+        // a swipe taken from a press on the strip starts with the cancel of that press
+        if (fling.held && down == false && swipe(e))
+        {
+            return true;
+        }
         bool overClose;
         ptrdiff_t at = tabAt(e.pos, overClose);
         switch (e.kind)
@@ -724,6 +853,7 @@ final class TabBar : Node, AccessParts
                 && (dragging || abs(e.pos.x - grabX) >= tree.style!TabsStyle().dragStart))
             {
                 dragging = true;
+                resting = false;
                 dragX = e.pos.x;
                 scheduleDragScroll();
                 markNeedsPaint();
@@ -746,6 +876,8 @@ final class TabBar : Node, AccessParts
             {
                 return true;
             }
+            down = true;
+            tapped = -1;
             if (at < 0)
             {
                 return false;
@@ -756,8 +888,14 @@ final class TabBar : Node, AccessParts
             }
             if (e.button == 1 && overClose == false)
             {
+                if (e.source == PointerSource.touch || (e.source == PointerSource.pen && onMove is null))
+                {
+                    // it may still turn into a swipe
+                    tapped = at;
+                    return true;
+                }
                 current.set(at);
-                if (onMove !is null && e.source != PointerSource.touch)
+                if (onMove !is null)
                 {
                     grabbed = at;
                     dragging = false;
@@ -770,10 +908,21 @@ final class TabBar : Node, AccessParts
             }
             return true;
         case PointerKind.up:
+            down = false;
+            if (tapped >= 0)
+            {
+                bool same = tapped == at && enabledAt(at);
+                tapped = -1;
+                if (same)
+                {
+                    current.set(at);
+                }
+                return true;
+            }
             if (grabbed >= 0)
             {
                 size_t from = grabbed;
-                size_t to = dragging && e.button == 1 ? dropSlot : from;
+                size_t to = dragging && resting == false && e.button == 1 ? dropSlot : from;
                 endDrag();
                 if (to != from && onMove !is null)
                 {
@@ -789,6 +938,8 @@ final class TabBar : Node, AccessParts
             }
             return true;
         case PointerKind.cancel:
+            down = false;
+            tapped = -1;
             pressedClose = -1;
             endDrag();
             return true;
@@ -803,6 +954,10 @@ final class TabBar : Node, AccessParts
         if (strip.wheel(e.dy != 0 ? e.dy : e.dx, widths, size.w) == false)
         {
             return false;
+        }
+        if (fling.coasting)
+        {
+            fling.stop();
         }
         markNeedsPaint();
         return true;
@@ -954,7 +1109,11 @@ final class TabBar : Node, AccessParts
                     }
                 }
             }
-            if (dragging)
+            if (carried)
+            {
+                ctx.list.rect(tabRect(grabbed), Color.init, 0, s.drop, 1);
+            }
+            if (dragging && resting == false)
             {
                 size_t slot = dropSlot;
                 if (slot != grabbed)
@@ -1588,4 +1747,97 @@ unittest
     assert(TabProgress.done(0.25f).fraction == 0.25f && TabProgress.done(-3).fraction == 0);
     assert(TabProgress.done(7).fraction == 1 && TabProgress.done(float.nan).fraction == 0);
     assert(TabProgress.done(0).isNone == false && TabProgress.done(0).isBusy == false);
+}
+
+// A swipe scrolls a strip wider than its space and flings on, without choosing the tab it started on. A tap chooses, a
+// press stops the fling, and with `onMove` a hold picks up the tab while a pen drags it at once.
+unittest
+{
+    import core.thread.osthread : Thread;
+    import dentrite.containers : column, row, sized;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 100);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!size_t cur = signal(size_t(0));
+    size_t[2] moved;
+    TabBar bar = tabBar(() => ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"], cur);
+    h.setRoot(column()(row()(sized(w: 150)(bar))));
+    h.frame();
+    MonoTime t = MonoTime.currTime;
+    void touch(PointerKind k, float x, int ms, PointerSource by = PointerSource.touch)
+    {
+        h.inject(k, Point(x, 10), 1, 1, 0, by, t + ms.msecs);
+    }
+
+    touch(PointerKind.down, 100, 0);
+    touch(PointerKind.move, 50, 10);
+    assert(bar.strip.scrollX == 50 - ScrollStyle.init.dragStart);
+    touch(PointerKind.up, 50, 300);
+    h.frame();
+    assert(bar.strip.scrollX == 42 && cur.peek == 0 && bar.fling.coasting == false, "no fling after a pause");
+
+    // held past `pressDelay`, so the strip saw the press
+    t = MonoTime.currTime - 300.msecs;
+    touch(PointerKind.down, 60, 0);
+    h.frame();
+    assert(h.tree.content !is null && bar.pressed && cur.peek == 0);
+    touch(PointerKind.move, 80, 300);
+    assert(bar.strip.scrollX == 42 - 12 && bar.fling.held);
+    touch(PointerKind.move, 100, 310);
+    assert(bar.strip.scrollX == 10);
+    touch(PointerKind.up, 100, 600);
+    assert(cur.peek == 0);
+
+    t = MonoTime.currTime;
+    touch(PointerKind.down, 100, 0);
+    touch(PointerKind.move, 85, 10);
+    touch(PointerKind.move, 70, 20);
+    touch(PointerKind.up, 60, 30);
+    float let = bar.strip.scrollX;
+    Thread.sleep(50.msecs);
+    h.frame();
+    assert(bar.strip.scrollX > let && cur.peek == 0, "flinging");
+    h.inject(PointerKind.down, Point(20, 10), 1, 1, 0, PointerSource.touch);
+    h.inject(PointerKind.up, Point(20, 10), 1, 1, 0, PointerSource.touch);
+    let = bar.strip.scrollX;
+    Thread.sleep(20.msecs);
+    h.frame();
+    assert(bar.strip.scrollX == let && cur.peek == 0, "caught");
+    Point last = mid(bar.tabRect(2));
+    h.inject(PointerKind.down, last, 1, 1, 0, PointerSource.touch);
+    h.inject(PointerKind.up, last, 1, 1, 0, PointerSource.touch);
+    assert(cur.peek == 2, "a tap chooses");
+
+    cur.set(0);
+    bar.onMove = (size_t from, size_t to) { moved = [from, to]; };
+    h.frame();
+    float x1 = mid(bar.tabRect(1)).x;
+    t = MonoTime.currTime - 5000.msecs;
+    touch(PointerKind.down, x1, 0);
+    h.frame();
+    assert(bar.carried && bar.grabbed == 1 && cur.peek == 1);
+    touch(PointerKind.up, x1, 600);
+    assert(moved == [0, 0] && bar.grabbed == -1);
+    touch(PointerKind.down, x1, 1000);
+    h.frame();
+    x1 = mid(bar.tabRect(1)).x;
+    touch(PointerKind.move, -20, 1700);
+    h.frame();
+    touch(PointerKind.up, -20, 1800);
+    assert(moved == [1, 0], "carried to the left end");
+    t = MonoTime.currTime;
+    cur.set(0);
+    bar.strip.scrollX = 0;
+    h.frame();
+    moved = [9, 9];
+    touch(PointerKind.down, 10, 0, PointerSource.pen);
+    touch(PointerKind.move, mid(bar.tabRect(1)).x + 2, 10, PointerSource.pen);
+    touch(PointerKind.up, mid(bar.tabRect(1)).x + 2, 20, PointerSource.pen);
+    assert(moved == [0, 1]);
 }

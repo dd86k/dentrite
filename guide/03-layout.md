@@ -69,7 +69,7 @@ as the row. The scroll view is `expanded` in turn, so it takes the width
 the sidebar leaves.
 
 Touch and pen drags on the content scroll it, and a quick release flings it
-on. Scroll views, tables and text areas all do this. A press waits until
+on. Scroll views, tables, text areas and tab bars all do this. A press waits until
 it moves (scroll) or lifts (tap), so a swipe never presses a button or
 selects a row. `WindowOptions.scrollDrag` picks the pointers for the whole
 window, and `Host.scrollDrag` changes them later. `ScrollDrag.always` adds

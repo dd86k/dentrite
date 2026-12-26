@@ -98,6 +98,8 @@ while it is set.
 - A node with `longPress` set hears a long touch or pen press in
   `onLongPress` first, innermost first, and returns true to keep the
   context menu closed. Text fields use it to select a word.
+- On a row, tree node or tab that `onMove:` lets move, the long press picks it
+  up. The context menu opens when it is let go in place.
 
 A menu, combo box list or tooltip that does not fit in the window opens in
 a popup window of its own, past the window edges, along with the popups

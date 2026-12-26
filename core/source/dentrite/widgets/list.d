@@ -11,7 +11,7 @@ import dentrite.widgets.button : PressBehavior;
 import dentrite.widgets.label : Label;
 import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.mutation : remove, swap;
-import std.algorithm.searching : all, startsWith;
+import std.algorithm.searching : all, canFind, startsWith;
 import std.math : abs, isInfinity, isNaN;
 import std.range : front;
 import std.string : strip;
@@ -164,9 +164,9 @@ KeyedColumn!(K, T) keyedColumn(K, T, R : Node)(T[] delegate() items, K delegate(
 /// change height or are added or removed, such as older messages loaded above. Rows paint into layers of their
 /// own, so scrolling moves their meshes and a changed row repaints alone.
 ///
-/// With `onMove` set, a mouse drag on a row moves its item, or every selected one when it is selected. Escape
-/// cancels. Alt+Up and Alt+Down move the current item, or the selected ones with it. Rows need a node that passes
-/// its presses on, such as a `ListItem`.
+/// With `onMove` set, a mouse drag on a row moves its item, or every selected one when it is selected. Touches and
+/// pens hold still first, as their drags scroll. Escape cancels. Alt+Up and Alt+Down move the current item, or the
+/// selected ones with it. Rows need a node that passes its presses on, such as a `ListItem`.
 /// NOTE: row positions are floats, so rows past about 16 M px lose precision.
 /// NOTE: pooled rows keep following their last item. The row holding focus stays bound out of view, and focus
 /// is cleared when its item leaves the items, so keys never reach a row that took another item.
@@ -226,6 +226,9 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
     private float dragY;                /// window y of the pointer during that drag
     private bool grabbed;       /// a press that may move items is held
     private bool moving;        /// the press moved, `lifted` follows the pointer
+    private bool waits;         /// the held press moves items only once it picked them up, see `HoldDrag`
+    private bool carried;       /// the items were picked up by a hold, so they get an outline
+    private bool resting;       /// the pointer has not moved since then
     private bool spent;         /// the held press became a move, even if cancelled since
     private bool chooseLate;    /// the press was on one of several selected items, select it alone on release
     private K grabKey;          /// key of the pressed item
@@ -608,11 +611,16 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
         dragBase = (mods & Mod.ctrl) != 0 ? before : null;
     }
 
+    /// True if a drag may move rows now.
+    bool canMoveRows()
+    {
+        return onMove !is null && (inOwnOrder is null || inOwnOrder());
+    }
+
     /// True if press `e` may turn into a move.
     private bool grabs(ref const PointerEvent e)
     {
-        return onMove !is null && (inOwnOrder is null || inOwnOrder()) && e.mods == 0
-            && e.source == PointerSource.mouse;
+        return canMoveRows && e.mods == 0;
     }
 
     /// Handles press `e` on item `i`, shown by `row`: it may become a move with `onMove`, else as `press` does.
@@ -620,7 +628,7 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
     {
         if (grabs(e))
         {
-            grab(i, e.pos.y, row);
+            grab(i, e.pos.y, row, e.source != PointerSource.mouse);
         }
         else
         {
@@ -639,7 +647,31 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
         {
             if (n.isInside(s.node))
             {
-                grab(s.index, e.pos.y, n);
+                grab(s.index, e.pos.y, n, e.source != PointerSource.mouse);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Picks up the item of the row holding `n`, for a press held still at window y `y`. True if taken.
+    bool pickUpRow(Node n, float y)
+    {
+        if (canMoveRows == false)
+        {
+            return false;
+        }
+        foreach (Slot s; active)
+        {
+            if (n.isInside(s.node))
+            {
+                grab(s.index, y, n, false);
+                moving = true;
+                spent = true;
+                carried = true;
+                resting = true;
+                lift(grabKey);
+                markNeedsPaint();
                 return true;
             }
         }
@@ -647,8 +679,12 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
     }
 
     /// Holds item `i`, pressed at window y `y` on `row`, and selects it unless it is one of several selected ones.
-    private void grab(size_t i, float y, Node row)
+    /// With `waits` drags move nothing until `pickUpRow`.
+    private void grab(size_t i, float y, Node row, bool waits)
     {
+        this.waits = waits;
+        carried = false;
+        resting = false;
         K k = keyOf(items[i]);
         chooseLate = multi !is null && multi.peek.length > 1 && isSelectedNow(k);
         if (chooseLate == false && selection !is null)
@@ -714,6 +750,11 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
     /// Moves a held press to window y `y`, a move once it went far enough.
     private void moveTo(float y)
     {
+        if (waits)
+        {
+            return;
+        }
+        resting = false;
         if (moving == false)
         {
             if (abs(y - grabY) < tree.style!ListStyle().dragStart)
@@ -733,7 +774,7 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
     /// Finds where the held items would land and asks for the next `moveStep`.
     private void aim()
     {
-        if (heights is null)
+        if (heights is null || resting)
         {
             return;
         }
@@ -848,6 +889,8 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
     {
         grabbed = false;
         moving = false;
+        carried = false;
+        resting = false;
         chooseLate = false;
         aimed = false;
         canDrop = false;
@@ -1227,10 +1270,22 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
         markNeedsPaint();
     }
 
-    /// Rows, then the drop line of a move and the focus ring around the selected row.
+    /// Rows, then the outlines and drop line of a move and the focus ring around the selected row.
     override void paint(ref PaintContext ctx, Point origin)
     {
         paintChildren(ctx, origin);
+        if (carried)
+        {
+            Color line = ctx.style!ListStyle().drop;
+            foreach (Slot s; active)
+            {
+                if (lifted.canFind(s.index))
+                {
+                    Rect r = Rect(origin.x, origin.y + s.node.offset.y, size.w, s.node.size.h);
+                    ctx.list.rect(r, Color.init, 0, line, 1);
+                }
+            }
+        }
         if (moving)
         {
             paintDrop(ctx, origin);
@@ -1513,13 +1568,17 @@ interface RowChooser
     bool grabRow(Node n, ref const PointerEvent e);
     /// True while a drag moves rows.
     bool movesRows();
+    /// True if a drag may move rows now.
+    bool canMoveRows();
+    /// Picks up the row holding `n`, for a touch or pen press held still at window y `y`. True if taken.
+    bool pickUpRow(Node n, float y);
     /// Fills the place and selection of the row holding `n`.
     void describeRow(Node n, ref AccessInfo a);
     /// True when the row holding `n` is bound only past the edges of the view.
     bool offView(Node n);
-    /// The pointer moved to window y `y` while the press `chooseRow` or `grabRow` took is held.
+    /// The pointer moved to window y `y` while the press `chooseRow`, `grabRow` or `pickUpRow` took is held.
     void dragTo(float y);
-    /// The press `chooseRow` or `grabRow` took ended, moving rows if `drop`. True if it was a drag and no click.
+    /// That press ended, moving rows if `drop`. True if it was a drag and no click.
     bool endDrag(bool drop = true);
 }
 
@@ -1577,7 +1636,7 @@ private TypeAhead siblingSearch;
 /// after a click reach the row and its parents, such as a context menu's shortcuts. Sibling rows form one Tab
 /// stop, at the selected row, and arrows click the row above or below. Typing goes to the next row whose first
 /// label starts with the typed letters. Rows of a virtual list with a selection leave focus and keys to the list.
-final class ListItem : Node
+final class ListItem : Node, HoldDrag
 {
     void delegate() onClick; /// click handler, usually selects
     bool selected;           /// drawn as selected
@@ -1663,6 +1722,22 @@ final class ListItem : Node
             break;
         }
         return press.onPointer(e);
+    }
+
+    /// True in a list whose rows move.
+    bool holdsAt(Point p)
+    {
+        RowChooser c = enabled ? chooser() : null;
+        return c !is null && c.canMoveRows;
+    }
+
+    /// Picks up the row, with the other selected ones when it is selected.
+    bool pickUp(Point p)
+    {
+        RowChooser c = chooser();
+        holder = c !is null && c.pickUpRow(this, p.y) ? c : null;
+        chooseMods = 0;
+        return holder !is null;
     }
 
     /// Option named by its content, with its place in the list.
@@ -2634,8 +2709,10 @@ version (unittest)
     private final class ListRig
     {
         import dentrite.host : Host;
+        import dentrite.widgets.menu : ContextMenu, contextMenu, menuItem;
 
         Host host;             /// window
+        ContextMenu cm;        /// context menu around the list
         Signal!(int[]) items;  /// numbers shown
         Signal!int sel;        /// current number
         Signal!(int[]) picked; /// selected numbers, null for one at a time
@@ -2659,7 +2736,8 @@ version (unittest)
             list = virtualList!(int, int)(&items.get, (int i) => i, &row, sel, multi: picked, onMove: &move,
                 canMove: (int[] moved, size_t i) => i != barred);
             view = scroll()(list);
-            host.setRoot(view);
+            cm = contextMenu(menuItem("&Copy", () {}))(view);
+            host.setRoot(cm);
             host.frame();
         }
 
@@ -2845,4 +2923,81 @@ unittest
     r.barred = -1;
     r.list.onMove = null;
     assert(key(Key.up) == [2, 3, 4, 1, 0]);
+}
+
+// On a touch screen a hold picks up the item, or the selected ones with it, and a drag then moves them. A drag
+// without a hold scrolls, a tap clicks, and a hold let go in place opens the context menu and moves nothing.
+unittest
+{
+    import core.time : msecs;
+
+    ListRig r = new ListRig(20, true);
+    scope (exit)
+    {
+        r.host.close();
+    }
+    MonoTime t = MonoTime.currTime - 60_000.msecs;
+    void touch(PointerKind k, float row, int ms)
+    {
+        r.host.inject(k, r.at(row), 1, 1, 0, PointerSource.touch, t + ms.msecs);
+    }
+
+    r.picked.set([1, 2]);
+    touch(PointerKind.down, 1.5, 0);
+    r.host.frame();
+    assert(r.list.carried && r.list.lifted == [1, 2] && r.cm.menu.isOpen == false, "both picked up");
+    touch(PointerKind.move, 1.8, 600);
+    assert(r.list.resting, "a finger is never quite still");
+    touch(PointerKind.move, 4.7, 700);
+    r.host.frame();
+    assert(r.list.canDrop && r.list.dropRow == 5 && r.view.scrollY == 0);
+    touch(PointerKind.up, 4.7, 800);
+    r.host.frame();
+    assert(r.items.peek[0 .. 6] == [0, 3, 4, 1, 2, 5] && r.moves == 1 && r.clicks == 0 && r.picked.peek == [1, 2]);
+    assert(r.list.grabbed == false && r.cm.menu.isOpen == false);
+
+    touch(PointerKind.down, 2.5, 2000);
+    r.host.frame();
+    touch(PointerKind.move, 2.9, 2600);
+    touch(PointerKind.up, 2.9, 2700);
+    r.host.frame();
+    assert(r.cm.menu.isOpen && r.moves == 1 && r.clicks == 0 && r.list.grabbed == false);
+    r.cm.menu.close();
+    r.host.frame();
+
+    t = MonoTime.currTime;
+    touch(PointerKind.down, 4.5, 0);
+    touch(PointerKind.move, 2.5, 10);
+    touch(PointerKind.up, 2.5, 300);
+    r.host.frame();
+    assert(r.moves == 1 && r.view.scrollY == 24 && r.clicks == 0);
+    r.view.scrollTo(0);
+    r.host.frame();
+    r.picked.set([1, 2]);
+    touch(PointerKind.down, 3.5, 400);
+    touch(PointerKind.up, 3.5, 410);
+    assert(r.moves == 1 && r.clicks == 1 && r.picked.peek == [1], "a tap on one of them selects it alone");
+
+    t = MonoTime.currTime - 60_000.msecs;
+    r.list.onMove = null;
+    touch(PointerKind.down, 0.5, 0);
+    r.host.frame();
+    assert(r.cm.menu.isOpen && r.list.carried == false, "the menu opens at once when rows stay put");
+    touch(PointerKind.up, 0.5, 600);
+}
+
+// A touch drag without a hold moves nothing in a list too short to scroll either.
+unittest
+{
+    ListRig r = new ListRig(3, false);
+    scope (exit)
+    {
+        r.host.close();
+    }
+    r.host.inject(PointerKind.down, r.at(0.5), 1, 1, 0, PointerSource.touch);
+    r.host.inject(PointerKind.move, r.at(2.8), 1, 1, 0, PointerSource.touch);
+    r.host.frame();
+    assert(r.list.moving == false);
+    r.host.inject(PointerKind.up, r.at(2.8), 1, 1, 0, PointerSource.touch);
+    assert(r.moves == 0);
 }
