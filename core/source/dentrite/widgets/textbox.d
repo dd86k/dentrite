@@ -9,6 +9,7 @@ import dentrite.node;
 import dentrite.signals : Signal, effect;
 import dentrite.text;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
+import dentrite.widgets.textgrab : TextGrab;
 import std.algorithm.comparison : clamp, max, min;
 import std.array : replicate;
 import std.ascii : isAlphaNum;
@@ -36,7 +37,8 @@ struct TextBoxStyle
     float padX = 6;       /// horizontal padding
     float padY = 4;       /// vertical padding
     float minWidth = 80;  /// width when the parent leaves the width open
-    float dragScroll = 50; /// milliseconds per step while a drag selection is held past the view
+    float dragScroll = 50; /// milliseconds per step while a drag is held past the view
+    float dragStart = 4;  /// pointer travel that turns a press on the selection into moving its text
     FontKind font = FontKind.ui; /// text font
     float size = 13;      /// text size
     Features features;    /// OpenType features
@@ -62,6 +64,9 @@ struct LineEdit
     MonoTime blinkStart;  /// when the caret blink last restarted, shown from then
     bool showAnchor;      /// the scroll keeps the anchor visible instead, after its handle moved
     bool dragging;        /// selecting with the pointer
+    bool lit;             /// the selection showed at the last paint, so a press can pick it up
+    TextGrab grab;        /// press on the selection, maybe moving its text
+    size_t dropAt;        /// byte offset the moving text would go to
     MonoTime stepAt = MonoTime.max; /// when an island drag held past the view steps on, max for never
     bool password;        /// shows a dot per character, keeps the text off the clipboard and hides compositions
     size_t maxLength;     /// code points editing may bring the text up to, 0 for no limit
@@ -156,6 +161,11 @@ struct LineEdit
             }
             return true;
         case Key.escape:
+            if (grab.moving)
+            {
+                grab = TextGrab.init;
+                return true;
+            }
             if (text.length == 0)
             {
                 return false;
@@ -207,6 +217,69 @@ struct LineEdit
         }
         dragging = clicks < 2;
         stepAt = MonoTime.max;
+    }
+
+    /// Press on the selection at window point `p`, over byte `i`. The selection stays until `release`.
+    void pickUp(Point p, size_t i)
+    {
+        grab = TextGrab(p, true);
+        dropAt = i;
+        dragging = false;
+        stepAt = MonoTime.max;
+    }
+
+    /// Ends a press on the selection at byte `i`. A click puts the caret there, a drag over the box moves the text
+    /// there, or a copy with Ctrl in `mods`.
+    void release(size_t i, ubyte mods)
+    {
+        TextGrab g = grab;
+        grab = TextGrab.init;
+        if (g.moving == false)
+        {
+            caret = anchor = i;
+        }
+        else if (g.lands)
+        {
+            carry(i, (mods & Mod.ctrl) != 0);
+        }
+    }
+
+    /// Moves the selected text to byte `to`, or a copy of it when `copy`, and selects it there. Nothing for a
+    /// place inside the selection. A copy is cut to fit `maxLength`.
+    private void carry(size_t to, bool copy)
+    {
+        size_t a = min(caret, anchor);
+        size_t b = max(caret, anchor);
+        if (a == b || (to > a && to < b) || (copy == false && (to == a || to == b)))
+        {
+            return;
+        }
+        string s = text[a .. b];
+        if (copy)
+        {
+            size_t[2] was = [anchor, caret];
+            string before = text;
+            anchor = caret = to;
+            replace(s);
+            anchor = to;
+            if (text is before)
+            {
+                anchor = was[0];
+                caret = was[1];
+            }
+            return;
+        }
+        if (to < a)
+        {
+            text = text[0 .. to] ~ s ~ text[to .. a] ~ text[b .. $];
+        }
+        else
+        {
+            text = text[0 .. a] ~ text[b .. to] ~ s ~ text[to .. $];
+            to -= s.length;
+        }
+        anchor = to;
+        caret = to + s.length;
     }
 
     /// Moves the caret to `to`, extending the selection when `extend`.
@@ -355,6 +428,7 @@ struct LineEdit
         this.caret = fromShown(caret);
         this.anchor = fromShown(anchor <= n ? anchor : caret);
         dragging = false;
+        grab = TextGrab.init;
         return true;
     }
 }
@@ -379,6 +453,19 @@ size_t indexAtX(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSyst
 {
     float local = wx - (r.x + s.padX - round(e.scrollX));
     return e.fromShown(t.shape(s.font, s.size, e.shown, s.features).indexAt(local * t.ppp));
+}
+
+/// True if window x `wx` is over the selection as last painted in a box at `r`, where a press picks up its text.
+/// Never for a password.
+private bool overSelection(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSystem t, float wx)
+{
+    if (e.lit == false || e.password || e.caret == e.anchor)
+    {
+        return false;
+    }
+    ShapedRun run = t.shape(s.font, s.size, e.text, s.features);
+    float px = (wx - (r.x + s.padX - round(e.scrollX))) * t.ppp;
+    return px >= run.caretX(min(e.caret, e.anchor)) && px < run.caretX(max(e.caret, e.anchor));
 }
 
 /// True if a drag held at window x `wx`, with its end at byte `i`, is past the view and has text left to scroll to.
@@ -421,8 +508,8 @@ bool caretBlink(MonoTime start, MonoTime now, out MonoTime next)
 }
 
 /// Paints a text box of `e` in `r`: box, selection, text, input method text, and the caret when `caretOn`.
-/// Scrolls `e` so the caret, or the anchor for `showAnchor`, stays in view and records where the caret went.
-/// `trailing` is kept clear at the right.
+/// Scrolls `e` so the caret, or the anchor for `showAnchor`, stays in view and records where the caret went. While
+/// text moves the caret shows where it would go. `trailing` is kept clear at the right.
 /// Shared by the retained node and the island function.
 void paintTextBox(ref PaintContext ctx, Rect r, const ref TextBoxStyle s, ref LineEdit e, string placeholder,
     float trailing, bool focused, bool enabled, bool caretOn)
@@ -442,7 +529,10 @@ void paintTextBox(ref PaintContext ctx, Rect r, const ref TextBoxStyle s, ref Li
     ShapedRun run = t.shape(s.font, s.size, shown, s.features);
     float caretPx = run.caretX(composes ? a + e.composeTo : e.toShown(e.caret)) / t.ppp;
     e.caretX = caretPx;
-    float seenPx = e.showAnchor ? run.caretX(e.toShown(e.anchor)) / t.ppp : caretPx;
+    bool moving = e.grab.moving && composes == false;
+    float dropPx = moving ? run.caretX(min(e.dropAt, e.text.length)) / t.ppp : 0;
+    float seenPx = moving ? dropPx : e.showAnchor ? run.caretX(e.toShown(e.anchor)) / t.ppp : caretPx;
+    e.lit = focused && e.caret != e.anchor && composes == false;
     float viewW = inner.w;
     if (seenPx - e.scrollX > viewW - 1)
     {
@@ -459,7 +549,7 @@ void paintTextBox(ref PaintContext ctx, Rect r, const ref TextBoxStyle s, ref Li
         {
             ctx.list.text(t.shape(s.font, s.size, placeholder, s.features), Point(inner.x, baseline), s.placeholder);
         }
-        if (focused && e.caret != e.anchor && composes == false)
+        if (e.lit)
         {
             float sa = run.caretX(a) / t.ppp;
             float sb = run.caretX(b) / t.ppp;
@@ -471,9 +561,9 @@ void paintTextBox(ref PaintContext ctx, Rect r, const ref TextBoxStyle s, ref Li
             underline(ctx, run, a, a + e.composing.length, x0, top + lineH - 1, 1, s.text);
             underline(ctx, run, a + e.composeFrom, a + e.composeTo, x0, top + lineH - 2, 2, s.text);
         }
-        if (focused && caretOn)
+        if (moving ? e.grab.lands : focused && caretOn)
         {
-            ctx.list.rect(Rect(x0 + caretPx, top, 1, lineH), s.caret);
+            ctx.list.rect(Rect(x0 + (moving ? dropPx : caretPx), top, 1, lineH), s.caret);
         }
     });
 }
@@ -681,10 +771,15 @@ class TextBox : Node, Composer, HandleTarget
         selectTo(indexAtX(line, bounds, s, tree.text, x), s);
     }
 
-    /// Moves the held end of the selection to byte `i` and asks for `dragScroll` while there is text to scroll to.
+    /// Moves the held end of the selection, or the place moving text would go, to byte `i`, and asks for
+    /// `dragScroll` while there is text to scroll to.
     private void selectTo(size_t i, const ref TextBoxStyle s)
     {
-        if (caretHeld)
+        if (line.grab.moving)
+        {
+            line.dropAt = i;
+        }
+        else if (caretHeld)
         {
             line.caret = i;
         }
@@ -708,7 +803,7 @@ class TextBox : Node, Composer, HandleTarget
     /// Steps a drag held past the view on, further the farther out it is, until the text ends.
     private void dragScroll()
     {
-        if (enabled == false || (line.dragging == false && handleHeld == false))
+        if (enabled == false || (line.dragging == false && handleHeld == false && line.grab.moving == false))
         {
             return;
         }
@@ -716,7 +811,7 @@ class TextBox : Node, Composer, HandleTarget
         selectTo(stepIndex(line, bounds, s, tree.text, trailing, dragX), s);
     }
 
-    /// Lets go of a drag selection.
+    /// Lets go of a drag selection or of moving text, which stays where it was.
     private void endSelecting()
     {
         if (tree !is null)
@@ -724,6 +819,7 @@ class TextBox : Node, Composer, HandleTarget
             tree.cancelCall(this);
         }
         line.dragging = false;
+        line.grab = TextGrab.init;
         handleHeld = false;
     }
 
@@ -784,7 +880,7 @@ class TextBox : Node, Composer, HandleTarget
         markNeedsPaint();
     }
 
-    /// Caret placement, word or full selection on double click, drag selection.
+    /// Caret placement, word or full selection on double click, drag selection, moving selected text by mouse.
     override bool onPointer(ref const PointerEvent e)
     {
         if (enabled == false)
@@ -799,8 +895,16 @@ class TextBox : Node, Composer, HandleTarget
             {
                 return false;
             }
-            line.press(indexAtX(line, bounds, s, tree.text, e.pos.x), e.clicks, e.mods);
+            size_t at = indexAtX(line, bounds, s, tree.text, e.pos.x);
             caretHeld = true;
+            if (e.source == PointerSource.mouse && e.clicks == 1 && (e.mods & Mod.shift) == 0
+                && overSelection(line, bounds, s, tree.text, e.pos.x))
+            {
+                line.pickUp(e.pos, at);
+                hideHandles();
+                return true;
+            }
+            line.press(at, e.clicks, e.mods);
             if (e.source != PointerSource.mouse && e.clicks == 2)
             {
                 showHandles();
@@ -811,19 +915,59 @@ class TextBox : Node, Composer, HandleTarget
             }
             touch();
             return true;
+        case PointerKind.enter:
+            pointAt(e.pos, s);
+            return false;
         case PointerKind.move:
-            if (line.dragging)
+            if (line.dragging || line.grab.follow(e.pos, bounds, s.dragStart))
             {
                 dragTo(e.pos.x);
+                return true;
             }
-            return line.dragging;
-        case PointerKind.cancel:
+            if (line.grab.held == false)
+            {
+                pointAt(e.pos, s);
+            }
+            return line.grab.held;
         case PointerKind.up:
+            if (line.grab.held && e.button == 1)
+            {
+                string before = line.text;
+                line.grab.follow(e.pos, bounds, s.dragStart);
+                line.release(indexAtX(line, bounds, s, tree.text, e.pos.x), e.mods);
+                if (line.text != before)
+                {
+                    value.set(line.text);
+                }
+                touch();
+            }
             endSelecting();
+            return true;
+        case PointerKind.cancel:
+            endSelecting();
+            touch();
             return true;
         default:
             return false;
         }
+    }
+
+    /// Picks the cursor for the pointer at window point `p`: an arrow over text a press would pick up.
+    private void pointAt(Point p, const ref TextBoxStyle s)
+    {
+        cursor = overSelection(line, bounds, s, tree.text, p.x) ? CursorShape.arrow : CursorShape.text;
+    }
+
+    /// Escape puts moving text back, before a box around this one takes the key.
+    override bool onKeyPreview(ref const KeyEvent e)
+    {
+        if (line.grab.moving == false || e.key != Key.escape)
+        {
+            return false;
+        }
+        endSelecting();
+        touch();
+        return true;
     }
 
     /// Editing keys.
@@ -983,11 +1127,11 @@ final class TextBoxBox : Node
     }
 }
 
-/// Island text box over `value`. A press places the caret, a drag selects, and double and triple clicks select a
-/// word and everything. With focus it takes typed text, editing keys, the clipboard and input method text, and
-/// leaves other keys, such as Enter, to the pass. True on the passes it changes `value`. `password` draws a dot per
-/// character, keeps the text off the clipboard and asks for input methods off, `kind` picks the on-screen
-/// keyboard of other fields, `maxLength` caps the code points typing and pasting bring in.
+/// Island text box over `value`. A press places the caret, a drag selects or moves the selected text, and double and
+/// triple clicks select a word and everything. With focus it takes typed text, editing keys, the clipboard and input
+/// method text, and leaves other keys, such as Enter, to the pass. True on the passes it changes `value`. `password`
+/// draws a dot per character, keeps the text off the clipboard and asks for input methods off, `kind` picks the
+/// on-screen keyboard of other fields, `maxLength` caps the code points typing and pasting bring in.
 bool textBox(Ui ui, ref string value, string placeholder = null, bool enabled = true, string accessName = null,
     bool password = false, TextKind kind = TextKind.plain, size_t maxLength = 0, string file = __FILE__,
     size_t line = __LINE__)
@@ -1008,10 +1152,20 @@ bool textBox(Ui ui, ref string value, string placeholder = null, bool enabled = 
     bool touched;
     if (p.pressedNow)
     {
-        ed.press(indexAtX(*ed, r, s, t, ui.mouse.x), ui.clicks, ui.mods);
+        size_t at = indexAtX(*ed, r, s, t, ui.mouse.x);
+        if (ui.source == PointerSource.mouse && ui.clicks == 1 && (ui.mods & Mod.shift) == 0
+            && overSelection(*ed, r, s, t, ui.mouse.x))
+        {
+            ed.pickUp(ui.mouse, at);
+        }
+        else
+        {
+            ed.press(at, ui.clicks, ui.mods);
+        }
         touched = true;
     }
-    else if (p.held && ed.dragging)
+    bool moving = (p.held || ui.released) && ed.grab.follow(ui.mouse, r, s.dragStart);
+    if (p.pressedNow == false && p.held && (ed.dragging || moving))
     {
         size_t at = indexAtX(*ed, r, s, t, ui.mouse.x);
         if (scrollsOn(*ed, r, s, 0, ui.mouse.x, at) == false)
@@ -1031,11 +1185,18 @@ bool textBox(Ui ui, ref string value, string placeholder = null, bool enabled = 
             }
             ui.requestFrameAt(ed.stepAt);
         }
-        touched = at != ed.caret;
-        ed.caret = at;
+        size_t* end = moving ? &ed.dropAt : &ed.caret;
+        touched = at != *end;
+        *end = at;
     }
     if (p.held == false)
     {
+        if (ui.released && has && ed.grab.held)
+        {
+            ed.release(indexAtX(*ed, r, s, t, ui.mouse.x), ui.releaseMods);
+            touched = true;
+        }
+        ed.grab = TextGrab.init;
         ed.dragging = false;
     }
     ed.composing = null;
@@ -1575,4 +1736,162 @@ unittest
     assert(e.anchor == 16 && e.caret == 22, "just after it");
     e.press(14, 2, 0);
     assert(e.anchor == 13 && e.caret == 16, "the spaces and colon");
+}
+
+// Selected text moves by dragging it, retained and in an island: a click puts the caret there instead, Ctrl copies,
+// and Escape, a release outside, a drop inside the selection and a selection that did not show change nothing.
+unittest
+{
+    import dentrite.containers : column, sized;
+    import dentrite.host : Host;
+    import dentrite.island : Island, island;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!string q = signal("one two three");
+    TextBox b = textBox(q, maxLength: 16);
+    TextBox other = textBox(signal(""));
+    string text = "one two three";
+    Island isl = island((Ui ui) { ui.textBox(text, maxLength: 16); });
+    h.setRoot(column()(sized(w: 200)(b), sized(w: 200)(other), sized(w: 200, h: 60)(isl)));
+    h.frame();
+    /// Runs the checks on `line`, shown in a box at `r` and bound to `value`.
+    void check(ref LineEdit line, Rect r, string delegate() value)
+    {
+        TextBoxStyle s = h.tree.style!TextBoxStyle();
+        /// Window point of byte `i`, `dx` to the right.
+        Point at(size_t i, float dx = 0)
+        {
+            ShapedRun run = h.tree.text.shape(s.font, s.size, line.text, s.features);
+            return Point(r.x + s.padX + run.caretX(i) / h.tree.text.ppp + dx, r.y + r.h / 2);
+        }
+        /// Presses at `from` and moves to `to`, a frame after each.
+        void hold(Point from, Point to)
+        {
+            h.inject(PointerKind.move, from);
+            h.inject(PointerKind.down, from);
+            h.frame();
+            h.inject(PointerKind.move, to);
+            h.frame();
+        }
+        /// Releases at `p` with `mods` held.
+        void drop(Point p, ubyte mods = 0)
+        {
+            h.inject(PointerKind.up, p, 1, 1, mods);
+            h.frame();
+        }
+        /// Selects bytes `a .. b` and shows it.
+        void select(size_t a, size_t b)
+        {
+            line.anchor = a;
+            line.caret = b;
+            h.requestFrame();
+            h.frame();
+        }
+
+        hold(at(0), at(4));
+        drop(at(4));
+        assert(line.anchor == 0 && line.caret == 4 && line.lit, "one and its space");
+        hold(at(1), at(8));
+        assert(line.grab.moving && line.dropAt == 8 && line.anchor == 0 && line.caret == 4 && value() == line.text);
+        drop(at(8));
+        assert(value() == "two one three" && line.anchor == 4 && line.caret == 8, "moved right, still selected");
+        hold(at(5), at(0));
+        drop(at(0));
+        assert(value() == "one two three" && line.anchor == 0 && line.caret == 4, "moved left");
+
+        hold(at(1), at(8));
+        h.injectKey(Key.escape);
+        h.frame();
+        h.inject(PointerKind.move, at(9));
+        drop(at(9));
+        assert(value() == "one two three" && line.anchor == 0 && line.caret == 4, "Escape puts it back");
+        Point below = Point(at(8).x, r.bottom + 4);
+        hold(at(1), below);
+        assert(line.grab.moving && line.grab.lands == false);
+        drop(below);
+        assert(value() == "one two three" && line.caret == 4, "outside the box");
+        hold(at(0, 1), at(3));
+        drop(at(3));
+        assert(value() == "one two three" && line.caret == 4, "inside the selection");
+
+        select(0, 3);
+        hold(at(1), at(13));
+        drop(at(13), Mod.ctrl);
+        assert(value() == "one two threeone" && line.anchor == 13 && line.caret == 16, "a copy");
+        hold(at(14), at(0));
+        drop(at(0), Mod.ctrl);
+        assert(value() == "one two threeone" && line.anchor == 13 && line.caret == 16, "no room for another");
+        hold(at(14), at(14, 2));
+        assert(line.grab.held && line.grab.moving == false && line.caret == 16);
+        drop(at(14, 2));
+        assert(line.anchor == 14 && line.caret == 14, "a click puts the caret there");
+        select(13, 16);
+        h.injectKey(Key.backspace);
+        h.frame();
+
+        select(0, 3);
+        h.setFocus(other);
+        h.frame();
+        hold(at(1), at(8));
+        drop(at(8));
+        assert(value() == "one two three" && line.anchor == 1 && line.caret == 8, "not shown, so it selects");
+        line.password = true;
+        select(0, 3);
+        assert(overSelection(line, r, s, h.tree.text, at(1).x) == false, "nor a password");
+        line.password = false;
+    }
+
+    check(b.line, b.bounds, () => q.peek);
+    h.setFocus(isl);
+    isl.enterFocus(false);
+    h.frame();
+    check(*(cast(TextBoxBox) isl.accessFocus).line, isl.focusRect, () => text);
+}
+
+// The cursor is an arrow over selected text, and moving text held past the view scrolls to the end and drops there.
+unittest
+{
+    import dentrite.containers : column, sized;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.theme : Theme;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.tree.theme = new Theme("[textbox]\ndragScroll = 0\n", "test");
+    Signal!string q = signal("first " ~ "word ".replicate(40));
+    TextBox b = textBox(q);
+    h.setRoot(column()(sized(w: 200)(b)));
+    h.frame();
+    h.setFocus(b);
+    b.caret = 6;
+    h.frame();
+    float y = b.bounds.y + 10;
+    Point on = Point(b.bounds.x + 12, y);
+    h.inject(PointerKind.move, Point(b.bounds.x + 100, y));
+    assert(b.cursor == CursorShape.text);
+    h.inject(PointerKind.move, on);
+    assert(b.cursor == CursorShape.arrow);
+    h.inject(PointerKind.down, on);
+    // inside the padding, so past the view but still over the box
+    Point edge = Point(b.bounds.right - 2, y);
+    h.inject(PointerKind.move, edge);
+    foreach (int i; 0 .. 300)
+    {
+        h.frame();
+    }
+    assert(b.line.dropAt == b.text.length && b.line.scrollX > 0 && h.tree.hasCall(b) == false);
+    h.inject(PointerKind.up, edge);
+    h.frame();
+    assert(q.peek == "word ".replicate(40) ~ "first " && b.anchor == 200 && b.caret == 206);
 }

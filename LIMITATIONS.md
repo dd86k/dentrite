@@ -125,6 +125,8 @@ Known gaps, by area.
 - Touch selection handles are for retained text boxes and text areas, not
   island text boxes. They follow the text one frame late. There is no cut,
   copy or paste bar, give the field a context menu for those.
+- Selected text moves by dragging it with a mouse only, a touch or pen drag
+  selects or scrolls.
 - Drag scrolling covers scroll views, tables, text areas and tab bars. Dock tab
   strips and island scroll areas take the wheel only.
 - Several rows or nodes move by touch only if selected before, such as from the
@@ -137,6 +139,8 @@ Known gaps, by area.
 ## Widgets
 
 - Lists, trees, tables: type-ahead matches the text start only.
+- Text fields: selected text moves by drag within its own field only, not to
+  another field or program.
 - Lists, tables, trees: items move within one view only, not to another one.
   Rows of a `keyedColumn` do not move.
 - Tables need a bounded height.

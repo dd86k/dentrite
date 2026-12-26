@@ -564,10 +564,20 @@ private final class ComboEdit : TextBox
         return took;
     }
 
-    /// Ignores the pointer while the box is disabled.
+    /// Selecting and dragging text, which filters the list when it edits. Nothing while the box is disabled.
     override bool onPointer(ref const PointerEvent e)
     {
-        return combo.enabled && super.onPointer(e);
+        if (combo.enabled == false)
+        {
+            return false;
+        }
+        string before = text;
+        bool took = super.onPointer(e);
+        if (text != before)
+        {
+            combo.edited();
+        }
+        return took;
     }
 
     /// Tells the box, which settles the text when focus leaves.
@@ -1871,6 +1881,23 @@ unittest
     h.frame();
     clickOn(h, c.edit);
     assert(h.focused is c.edit && c.isOpen == false);
+
+    h.injectText("pa");
+    c.edit.anchor = 1;
+    c.close();
+    h.frame();
+    Rect field = c.edit.bounds;
+    float pad = h.tree.style!TextBoxStyle().padX;
+    // the last letter, then the start of the text
+    Point last = Point(c.edit.caretRect.x - 2, field.y + field.h / 2);
+    h.inject(PointerKind.move, last);
+    h.inject(PointerKind.down, last);
+    h.inject(PointerKind.up, Point(field.x + pad, last.y));
+    h.frame();
+    assert(path.peek == "ap" && c.list.shown == [3], "dragging text filters like typing");
+    c.close();
+    h.injectKey(Key.a, Mod.ctrl);
+    h.injectKey(Key.backspace);
 
     h.injectText("m");
     h.frame();

@@ -5,7 +5,7 @@
 /// NOTE: edits drop `\r` and turn tabs into spaces, see `clean`.
 module dentrite.textdoc;
 
-import dentrite.signals : Signal, signal;
+import dentrite.signals : Signal, batch, signal;
 import std.algorithm.comparison : max, min;
 import std.array : join, replaceInPlace, split;
 import std.string : indexOf, lastIndexOf;
@@ -160,6 +160,7 @@ private struct Step
     TextPos caret;    /// caret before the edit
     bool selected;    /// made in a text area, so `anchor` and `caret` are set
     EditKind kind;    /// kind, for merging
+    bool joined;      /// undone and redone along with the step before it
 }
 
 /// Highlighted line: its spans and the states around it.
@@ -523,44 +524,80 @@ final class TextDocument
         return e.end;
     }
 
+    /// Moves `r` to `to`, a place outside of it, or puts a copy there when `copy`, as one undo step. `anchor` and
+    /// `caret` are the editing area's selection. Returns where the text went.
+    package(dentrite) TextRange carry(TextRange r, TextPos to, bool copy, TextPos anchor, TextPos caret)
+    {
+        TextRange put;
+        batch(() {
+            string s = slice(r);
+            if (copy == false)
+            {
+                edit(r, "", EditKind.other, anchor, caret, true);
+                to = TextEdit(r, "", r.start).map(to);
+            }
+            put = TextRange(to, edit(TextRange(to, to), s, EditKind.other, anchor, caret, true));
+            undos[$ - 1].joined = copy == false;
+        });
+        return put;
+    }
+
     /// Ends the undo step being merged into, after the caret moved.
     package(dentrite) void seal()
     {
         sealed = true;
     }
 
-    /// Undoes one step and gives the selection to show, false if there was none.
+    /// Undoes one step, with those joined to it, and gives the selection to show, false if there was none.
     package(dentrite) bool undoStep(out TextPos anchor, out TextPos caret)
     {
         if (undos.length == 0)
         {
             return false;
         }
-        Step st = undos[$ - 1];
-        undos = undos[0 .. $ - 1];
-        redos ~= st;
-        sealed = true;
-        TextEdit e = change(TextRange(st.at, endOf(st.at, st.inserted)), st.removed);
-        anchor = st.selected ? st.anchor : st.at;
-        caret = st.selected ? st.caret : e.end;
-        tell(e);
+        TextSelection sel;
+        batch(() {
+            bool more = true;
+            while (more)
+            {
+                Step st = undos[$ - 1];
+                undos = undos[0 .. $ - 1];
+                redos ~= st;
+                sealed = true;
+                TextEdit e = change(TextRange(st.at, endOf(st.at, st.inserted)), st.removed);
+                sel = st.selected ? TextSelection(st.anchor, st.caret) : TextSelection(st.at, e.end);
+                more = st.joined;
+                tell(e);
+            }
+        });
+        anchor = sel.anchor;
+        caret = sel.caret;
         return true;
     }
 
-    /// Redoes one step and gives the caret after it, false if there was none.
+    /// Redoes one step, with those joined to it, and gives the caret after it, false if there was none.
     package(dentrite) bool redoStep(out TextPos anchor, out TextPos caret)
     {
         if (redos.length == 0)
         {
             return false;
         }
-        Step st = redos[$ - 1];
-        redos = redos[0 .. $ - 1];
-        undos ~= st;
-        sealed = true;
-        TextEdit e = change(TextRange(st.at, endOf(st.at, st.removed)), st.inserted);
-        anchor = caret = e.end;
-        tell(e);
+        TextPos at;
+        batch(() {
+            bool more = true;
+            while (more)
+            {
+                Step st = redos[$ - 1];
+                redos = redos[0 .. $ - 1];
+                undos ~= st;
+                sealed = true;
+                TextEdit e = change(TextRange(st.at, endOf(st.at, st.removed)), st.inserted);
+                at = e.end;
+                more = redos.length > 0 && redos[$ - 1].joined;
+                tell(e);
+            }
+        });
+        anchor = caret = at;
         return true;
     }
 
@@ -613,6 +650,11 @@ final class TextDocument
         if (undos.length > undoDepth)
         {
             undos = undos[$ - undoDepth .. $];
+            // half a move would undo to a text that never was
+            while (undos.length > 0 && undos[0].joined)
+            {
+                undos = undos[1 .. $];
+            }
         }
     }
 
@@ -770,6 +812,55 @@ unittest
     assert(d.text == "abc", "sealed apart");
     d.undo();
     assert(d.text == "" && d.canUndo == false, "typing as one step");
+}
+
+// Moving text undoes and redoes as one step, both ways across lines, and effects never see it half done.
+unittest
+{
+    import dentrite.signals : Scope, effect, effectScope;
+
+    TextDocument d = new TextDocument("one two\nthree");
+    int runs;
+    Scope sc = effectScope(() {
+        effect(() {
+            d.revision;
+            ++runs;
+            assert(d.text.length == 13, "never without the text that moves");
+        });
+    });
+    TextPos a = TextPos(0, 0);
+    TextPos c = TextPos(0, 4);
+    TextRange r = d.carry(TextRange(a, c), TextPos(1, 5), false, a, c);
+    assert(d.text == "two\nthreeone " && r == TextRange(TextPos(1, 5), TextPos(1, 9)));
+    TextPos ua;
+    TextPos uc;
+    assert(d.undoStep(ua, uc) && d.text == "one two\nthree" && ua == a && uc == c && d.canUndo == false);
+    assert(d.redoStep(ua, uc) && d.text == "two\nthreeone " && uc == r.end && d.canRedo == false);
+    assert(runs == 4, "once for each");
+    sc.dispose();
+    d.undo();
+    r = d.carry(TextRange(TextPos(0, 4), TextPos(1, 0)), TextPos(0, 0), false, a, c);
+    assert(d.text == "two\none three" && r == TextRange(TextPos(0, 0), TextPos(1, 0)), "up, with its line break");
+    d.undo();
+    r = d.carry(TextRange(TextPos(0, 0), TextPos(0, 3)), TextPos(0, 7), true, a, c);
+    assert(d.text == "one twoone\nthree" && r == TextRange(TextPos(0, 7), TextPos(0, 10)), "a copy");
+    d.undo();
+    assert(d.text == "one two\nthree");
+}
+
+// A move cut in two by the history limit is dropped whole.
+unittest
+{
+    TextDocument d = new TextDocument("ab");
+    d.carry(TextRange(TextPos(0, 0), TextPos(0, 1)), TextPos(0, 2), false, TextPos.init, TextPos.init);
+    foreach (size_t i; 0 .. undoDepth - 1)
+    {
+        d.append("x");
+    }
+    while (d.undo())
+    {
+    }
+    assert(d.text == "ba");
 }
 
 // Spans come from the state the line above ended in, and an edit highlights again only until the states agree.

@@ -165,6 +165,8 @@ final class Ui
     bool down;        /// primary button held
     ubyte clicks;     /// click count of the last press
     ubyte mods;       /// `Mod` flags held at the last press
+    ubyte releaseMods; /// `Mod` flags held at the last release
+    PointerSource source; /// device of the last press
     float wheelY = 0; /// wheel distance since the last pass, positive scrolls content up
     KeyEvent[] keys;  /// key presses since the last pass, while focused
     KeyEvent[] unused; /// key presses the last frame's passes did not take

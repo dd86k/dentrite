@@ -14,6 +14,7 @@ import dentrite.signals : Signal, effect, signal;
 public import dentrite.textdoc;
 import dentrite.text;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
+import dentrite.widgets.textgrab : TextGrab;
 import std.algorithm.comparison : clamp, max, min;
 import std.array : join, replaceInPlace, replicate;
 import std.ascii : isAlphaNum;
@@ -65,7 +66,8 @@ struct TextAreaStyle
     float padY = 4;       /// vertical padding
     float minWidth = 240; /// width when the parent leaves the width open
     float minLines = 3;   /// height in lines without a bounded parent and with little text
-    float dragScroll = 50; /// milliseconds per step while a drag selection is held past the view
+    float dragScroll = 50; /// milliseconds per step while a drag is held past the view
+    float dragStart = 4;  /// pointer travel that turns a press on the selection into moving its text
     float gutterPad = 8;  /// space either side of the line numbers
     FontKind font = FontKind.ui; /// text font
     float size = 13;      /// text size
@@ -337,6 +339,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private bool revealAnchor;      /// `reveal` shows the anchor instead, as its handle moves
     private MonoTime blinkStart;    /// caret shown from here
     private bool dragging;          /// selecting with the pointer
+    private bool selectionLit;      /// the selection showed at the last paint, so a press can pick it up
+    private TextGrab grab;          /// press on the selection, maybe moving its text
+    private TextPos dropAt;         /// where the moving text would go
     private bool handleHeld;        /// selecting with a touch handle
     private bool caretHeld;         /// the held drag moves the caret end, else the anchor end
     private Point dragAt;           /// where the held drag aims, window coordinates
@@ -443,6 +448,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         size_t n = e.end.line - e.removed.start.line + 1;
         replaceInPlace(shapes, e.removed.start.line, e.removed.end.line + 1, new LineShape[n]);
         place(e.map(anchor), e.map(caret));
+        dropAt = e.map(dropAt);
         rowsStale = true;
         markNeedsLayout();
         markNeedsPaint();
@@ -696,6 +702,20 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         replaceRange(min(caret, anchor), max(caret, anchor), s, kind);
     }
 
+    /// Moves the selected text to `to`, or a copy of it when `copy`, and selects it there. Nothing for a place
+    /// inside the selection.
+    private void carry(TextPos to, bool copy)
+    {
+        TextRange r = TextRange(anchor, caret);
+        if (readOnly || r.start == r.end || (to > r.start && to < r.end)
+            || (copy == false && (to == r.start || to == r.end)))
+        {
+            return;
+        }
+        r = doc.carry(r, to, copy, anchor, caret);
+        select(r.start, r.end);
+    }
+
     /// Style for the variant.
     private TextAreaStyle style()
     {
@@ -870,6 +890,15 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         placeRows();
     }
 
+    /// Makes the rows an edit left stale, for input that comes before the next layout.
+    private void freshRows()
+    {
+        if (rowsStale)
+        {
+            makeRows(textWidth);
+        }
+    }
+
     /// Stacks the rows by their heights and gaps.
     private void placeRows()
     {
@@ -940,6 +969,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     /// the row it starts, unless it is `upAt`, as after End or a click past the end of the row.
     private size_t rowOf(TextPos p)
     {
+        freshRows();
         size_t r = firstRow[p.line];
         while (r + 1 < rows.length && rows[r + 1].line == p.line
             && (p.col > rows[r].end || (p.col == rows[r + 1].start && p != upAt)))
@@ -985,6 +1015,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     /// Position under window point `p`, `past` the end of its row or not.
     private TextPos posUnder(Point p, out bool past)
     {
+        freshRows();
         TextAreaStyle s = style();
         Rect tr = textRect(bounds.pos, s);
         return posAt(rowAt(p.y - tr.y + round(scrollY)), p.x - tr.x + round(scrollX), past);
@@ -1081,7 +1112,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         if (reveal && rows.length > 0)
         {
             reveal = false;
-            TextPos sc = revealAnchor ? anchor : shownCaret();
+            TextPos sc = grab.moving ? dropAt : revealAnchor ? anchor : shownCaret();
             revealAnchor = false;
             size_t cr = rowOf(sc);
             float bar = scrollsSideways ? ctx.style!ScrollStyle().width + 2 : 0;
@@ -1092,7 +1123,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 float cx = xOf(sc, cr);
                 if (cx < scrollX)
                 {
-                    scrollX = dragging || handleHeld ? cx : max(0f, cx - tr.w / 4);
+                    scrollX = dragging || handleHeld || grab.moving ? cx : max(0f, cx - tr.w / 4);
                 }
                 else if (cx > scrollX + tr.w - 1)
                 {
@@ -1108,6 +1139,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         size_t lastVis = min(rows.length, rowAt(sy + tr.h) + 2);
         TextPos a = min(caret, anchor);
         TextPos b = max(caret, anchor);
+        selectionLit = focused && a != b;
         TextPos sc = shownCaret();
         size_t caretRow = rows.length > 0 ? rowOf(sc) : 0;
         TextPos ca = TextPos(caret.line, caret.col + composeFrom);
@@ -1134,7 +1166,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 {
                     paintFills(ctx, k, Point(x0, y));
                 }
-                if (focused && a != b)
+                if (selectionLit)
                 {
                     paintSelection(ctx, k, a, b, Point(x0, y), s);
                 }
@@ -1146,7 +1178,15 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                     underline(ctx, k, ca, sc, x0, y + row.h - 2, 2, s.text);
                 }
             }
-            if (focused && tree.services !is null && rows.length > 0)
+            if (grab.moving)
+            {
+                if (grab.lands)
+                {
+                    size_t k = rowOf(dropAt);
+                    ctx.list.rect(Rect(x0 + round(xOf(dropAt, k)), tr.y + rows[k].y - sy, 1, rows[k].h), s.caret);
+                }
+            }
+            else if (focused && tree.services !is null && rows.length > 0)
             {
                 MonoTime now = tree.services.now;
                 long ms = (now - blinkStart).total!"msecs";
@@ -1250,14 +1290,20 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         endSelecting();
     }
 
-    /// Moves the held end of the selection to the text under `p` and shows it. False if it was there already.
+    /// Moves the held end of the selection, or the place moving text would go, to the text under `p` and shows it.
+    /// False if it was there already.
     private bool selectTo(Point p)
     {
         dragAt = p;
         bool past;
         TextPos at = posUnder(p, past);
-        bool moved = at != (caretHeld ? caret : anchor);
-        if (caretHeld)
+        bool moved = at != (grab.moving ? dropAt : caretHeld ? caret : anchor);
+        if (grab.moving)
+        {
+            dropAt = at;
+            upAt = past ? at : noPos;
+        }
+        else if (caretHeld)
         {
             place(anchor, at);
             upAt = past ? at : noPos;
@@ -1266,14 +1312,14 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             place(at, caret);
         }
-        revealAnchor = caretHeld == false;
+        revealAnchor = caretHeld == false && grab.moving == false;
         reveal = true;
         goalX = float.nan;
         touch();
         return moved;
     }
 
-    /// Asks for `dragScroll` while a drag selection is held past the view, drops it otherwise.
+    /// Asks for `dragScroll` while a drag is held past the view, drops it otherwise.
     private void scheduleDragScroll()
     {
         if (tree is null)
@@ -1288,7 +1334,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
         bool past = dragAt.y < view.y || dragAt.y > view.bottom
             || (wrap == false && (dragAt.x < view.x || dragAt.x > view.right));
-        if (past == false || (dragging == false && handleHeld == false))
+        if (past == false || (dragging == false && handleHeld == false && grab.moving == false))
         {
             tree.cancelCall(this);
             return;
@@ -1303,7 +1349,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     /// Steps a drag held past the view on, further the farther out it is, until the text ends.
     private void dragScroll()
     {
-        if (enabled == false || rows.length == 0 || (dragging == false && handleHeld == false))
+        if (enabled == false || rows.length == 0
+            || (dragging == false && handleHeld == false && grab.moving == false))
         {
             return;
         }
@@ -1337,14 +1384,15 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
     }
 
-    /// Lets go of a drag selection.
+    /// Lets go of a drag selection or of moving text, which stays where it was.
     private void endSelecting()
     {
-        if (tree !is null && (dragging || handleHeld))
+        if (tree !is null && (dragging || handleHeld || grab.moving))
         {
             tree.cancelCall(this);
         }
         dragging = false;
+        grab = TextGrab.init;
         handleHeld = false;
     }
 
@@ -1373,17 +1421,27 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
     }
 
-    /// Selection highlight from `a` to `b` on row `k`, whose top left is `at`. A row whose line break is selected
-    /// gets a little extra width, and one selected from above covers its gap.
+    /// Selection highlight from `a` to `b` on row `k`, whose top left is `at`.
     private void paintSelection(ref PaintContext ctx, size_t k, TextPos a, TextPos b, Point at,
         const ref TextAreaStyle s)
+    {
+        Rect r = selectionOn(k, a, b);
+        if (r.empty == false)
+        {
+            ctx.list.rect(Rect(at.x + r.x, at.y + r.y, r.w, r.h), s.selection);
+        }
+    }
+
+    /// Part of row `k` between `a` and `b`, from the top left of the row, empty for none. A row whose line break is
+    /// selected gets a little extra width, and one selected from above covers its gap.
+    private Rect selectionOn(size_t k, TextPos a, TextPos b)
     {
         Row row = rows[k];
         TextPos rs = TextPos(row.line, row.start);
         TextPos re = TextPos(row.line, row.end);
         if (b < rs || a > re)
         {
-            return;
+            return Rect.init;
         }
         TextPos sa = max(a, rs);
         TextPos sb = min(b, re);
@@ -1391,11 +1449,37 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         float extra = b > re && lastOfLine ? round(row.h * 0.35f) : 0;
         float xa = xOf(sa, k);
         float xb = xOf(sb, k);
-        if (xb - xa + extra > 0)
+        if (xb - xa + extra <= 0)
         {
-            float gap = a < rs ? row.gap : 0;
-            ctx.list.rect(Rect(at.x + round(xa), at.y - gap, round(xb - xa) + extra, row.h + gap), s.selection);
+            return Rect.init;
         }
+        float gap = a < rs ? row.gap : 0;
+        return Rect(round(xa), -gap, round(xb - xa) + extra, row.h + gap);
+    }
+
+    /// True if window point `p` is over the selection as last painted, where a press picks up its text.
+    private bool overSelection(Point p)
+    {
+        if (selectionLit == false || readOnly || rowsStale || composing.length > 0 || caret == anchor)
+        {
+            return false;
+        }
+        TextAreaStyle s = style();
+        Rect tr = textRect(bounds.pos, s);
+        if (p.x < tr.x || p.x >= tr.right)
+        {
+            return false;
+        }
+        float y = p.y - tr.y + round(scrollY);
+        size_t k = rowAt(y);
+        Rect r = selectionOn(k, min(caret, anchor), max(caret, anchor));
+        return r.contains(Point(p.x - tr.x + round(scrollX), y - rows[k].y));
+    }
+
+    /// Cursor for window point `p`: an arrow over the scroll bars and over text a press would pick up.
+    private CursorShape cursorAt(Point p, const ref ScrollStyle ss, const ref TextAreaStyle s)
+    {
+        return overBar(p, ss, s) || overSelection(p) ? CursorShape.arrow : CursorShape.text;
     }
 
     /// Line under `a .. b` on row `k`, `thick` pixels from `y` down, for a row starting at `x0`. None when the
@@ -1777,8 +1861,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         markNeedsPaint();
     }
 
-    /// Caret placement, word or line selection on double and triple clicks, drag selection, the scroll thumbs,
-    /// content drags.
+    /// Caret placement, word or line selection on double and triple clicks, drag selection, moving selected text by
+    /// mouse, the scroll thumbs, content drags.
     override bool onPointer(ref const PointerEvent e)
     {
         if (enabled == false || rows.length == 0)
@@ -1854,6 +1938,13 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             }
             bool past;
             TextPos at = posUnder(e.pos, past);
+            if (e.source == PointerSource.mouse && e.clicks == 1 && (e.mods & Mod.shift) == 0 && overSelection(e.pos))
+            {
+                grab = TextGrab(e.pos, true);
+                dropAt = at;
+                hideHandles();
+                return true;
+            }
             upAt = past ? at : noPos;
             TextPos from = (e.mods & Mod.shift) == 0 ? at : anchor;
             if (e.clicks == 2)
@@ -1883,9 +1974,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             touch();
             return true;
         case PointerKind.move:
-            if (thumbHeld == false && sideThumbHeld == false && dragging == false)
+            if (thumbHeld == false && sideThumbHeld == false && dragging == false && grab.held == false)
             {
-                cursor = overBar(e.pos, ss, s) ? CursorShape.arrow : CursorShape.text;
+                cursor = cursorAt(e.pos, ss, s);
             }
             if (thumbHeld)
             {
@@ -1905,21 +1996,26 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 markNeedsPaint();
                 return true;
             }
-            if (dragging)
+            if (dragging || grab.follow(e.pos, bounds, s.dragStart))
             {
                 selectTo(e.pos);
                 scheduleDragScroll();
+                return true;
             }
-            return dragging;
+            return grab.held;
         case PointerKind.cancel:
         case PointerKind.up:
+            if (e.kind == PointerKind.up && e.button == 1 && grab.held)
+            {
+                letGo(e, s);
+            }
             endSelecting();
             thumbHeld = false;
             sideThumbHeld = false;
             markNeedsPaint();
             return true;
         case PointerKind.enter:
-            cursor = overBar(e.pos, ss, s) ? CursorShape.arrow : CursorShape.text;
+            cursor = cursorAt(e.pos, ss, s);
             markNeedsPaint();
             return true;
         case PointerKind.leave:
@@ -1927,6 +2023,33 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             return true;
         default:
             return false;
+        }
+    }
+
+    /// Ends a press on the selection with release `e`. A click puts the caret there, a drag over the area moves the
+    /// text there, or a copy with Ctrl.
+    private void letGo(ref const PointerEvent e, const ref TextAreaStyle s)
+    {
+        bool moving = grab.follow(e.pos, bounds, s.dragStart);
+        // an edit since the last frame moved the text under the pointer, `dropAt` followed it
+        if (rowsStale == false)
+        {
+            bool past;
+            dropAt = posUnder(e.pos, past);
+            upAt = past ? dropAt : noPos;
+        }
+        TextGrab g = grab;
+        endSelecting();
+        if (moving == false)
+        {
+            place(dropAt, dropAt);
+            goalX = float.nan;
+            reveal = true;
+            touch();
+        }
+        else if (g.lands)
+        {
+            carry(dropAt, (e.mods & Mod.ctrl) != 0);
         }
     }
 
@@ -2335,6 +2458,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         TextPos lo = min(caret, anchor);
         TextPos hi = max(caret, anchor);
         bool past;
+        if (grab.moving && e.key == Key.escape)
+        {
+            endSelecting();
+            touch();
+            return true;
+        }
         switch (e.key)
         {
         case Key.left:
@@ -2524,7 +2653,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     override void onFocus(bool gained)
     {
         compose(null, 0, 0);
-        dragging = false;
+        endSelecting();
         thumbHeld = false;
         sideThumbHeld = false;
         if (gained == false)
@@ -3926,4 +4055,162 @@ unittest
     check("unwrapped");
     a.setWrap(true);
     check("wrapped");
+}
+
+// Selected text moves by dragging it across lines and undoes as one step. Ctrl copies, a click puts the caret there,
+// Escape and a release outside change nothing, an edit meanwhile shifts the drop, and a read-only area selects.
+unittest
+{
+    import dentrite.containers : column, sized;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!string v = signal("alpha\nbeta\ngamma");
+    TextArea a = textArea(v, lineNumbers: true);
+    h.setRoot(column()(sized(w: 300, h: 120)(a)));
+    h.frame();
+    h.setFocus(a);
+    /// Window point of byte `col` of line `line`, `dx` to the right.
+    Point at(size_t line, size_t col, float dx = 0)
+    {
+        Rect r = a.boxOf(TextPos(line, col));
+        return Point(r.x + dx, r.y + r.h / 2);
+    }
+    /// Selects from `from` to `to`, presses at `press` and moves to `aim`, a frame after each.
+    void hold(TextPos from, TextPos to, Point press, Point aim)
+    {
+        a.select(from, to);
+        h.frame();
+        h.inject(PointerKind.move, press);
+        h.inject(PointerKind.down, press);
+        h.frame();
+        h.inject(PointerKind.move, aim);
+        h.frame();
+    }
+    /// Releases at `p` with `mods` held.
+    void drop(Point p, ubyte mods = 0)
+    {
+        h.inject(PointerKind.up, p, 1, 1, mods);
+        h.frame();
+    }
+
+    hold(TextPos(0, 0), TextPos(1, 0), at(0, 2), at(2, 0));
+    assert(a.cursor == CursorShape.arrow && a.grab.lands && a.dropAt == TextPos(2, 0) && a.selectedText == "alpha\n");
+    drop(at(2, 0));
+    assert(v.peek == "beta\nalpha\ngamma" && a.selectedText == "alpha\n" && a.caret == TextPos(2, 0));
+    h.injectKey('z', Mod.ctrl);
+    h.frame();
+    assert(v.peek == "alpha\nbeta\ngamma" && a.selectedText == "alpha\n" && a.canUndo == false, "one step");
+    h.injectKey('y', Mod.ctrl);
+    assert(v.peek == "beta\nalpha\ngamma" && a.document.canRedo == false);
+    h.injectKey('z', Mod.ctrl);
+    h.frame();
+
+    hold(TextPos(2, 0), TextPos(2, 3), at(2, 1), at(0, 5));
+    drop(at(0, 5), Mod.ctrl);
+    assert(v.peek == "alphagam\nbeta\ngamma" && a.anchor == TextPos(0, 5) && a.caret == TextPos(0, 8), "a copy");
+    h.injectKey('z', Mod.ctrl);
+    h.frame();
+
+    hold(TextPos(0, 0), TextPos(0, 5), at(0, 2), at(1, 2));
+    h.injectKey(Key.escape);
+    drop(at(1, 2));
+    assert(v.peek == "alpha\nbeta\ngamma" && a.selectedText == "alpha", "Escape puts it back");
+    Point outside = Point(a.bounds.x + 60, a.bounds.bottom + 20);
+    hold(TextPos(0, 0), TextPos(0, 5), at(0, 2), outside);
+    drop(outside);
+    assert(v.peek == "alpha\nbeta\ngamma" && a.selectedText == "alpha" && h.tree.hasCall(a) == false, "outside");
+    hold(TextPos(0, 0), TextPos(0, 5), at(0, 2), at(0, 2, 1));
+    drop(at(0, 2, 1));
+    assert(a.caret == TextPos(0, 2) && a.anchor == a.caret, "a click");
+
+    hold(TextPos(0, 0), TextPos(0, 5), at(0, 2), at(2, 5));
+    Point end = at(2, 5);
+    a.document.replace(TextRange(TextPos(1, 0), TextPos(1, 0)), "new\n");
+    drop(end);
+    assert(v.peek == "\nnew\nbeta\ngammaalpha", "the drop moved down with its line before the next frame");
+    h.injectKey('z', Mod.ctrl);
+    h.injectKey('z', Mod.ctrl);
+    h.frame();
+
+    a.setReadOnly(true);
+    hold(TextPos(0, 0), TextPos(0, 5), at(0, 2), at(1, 2));
+    drop(at(1, 2));
+    assert(v.peek == "alpha\nbeta\ngamma" && a.selectedText == "pha\nbe", "read only selects");
+}
+
+// Keys, presses and drags right after an edit, before the next frame, see the edited text.
+unittest
+{
+    import dentrite.containers : column, sized;
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextDocument doc = new TextDocument("alpha\nbeta");
+    TextArea a = textArea(doc);
+    h.setRoot(column()(sized(w: 300, h: 120)(a)));
+    h.frame();
+    h.setFocus(a);
+    h.injectText("x\ny");
+    h.injectKey(Key.down);
+    h.injectKey(Key.end);
+    assert(doc.text == "x\nyalpha\nbeta" && a.caret == TextPos(2, 4));
+    Rect r = a.boxOf(TextPos(1, 0));
+    h.injectText("z");
+    Point p = Point(r.x, r.y + 4);
+    h.inject(PointerKind.move, p);
+    h.inject(PointerKind.down, p);
+    assert(a.caret == TextPos(1, 0));
+    doc.replace(TextRange(TextPos(1, 0), TextPos(1, 1)), "why");
+    h.inject(PointerKind.move, Point(r.x + 200, p.y));
+    assert(a.selectedText == "whyalpha");
+    h.inject(PointerKind.up, p);
+}
+
+// Moving text held at the bottom edge scrolls on to the last line.
+unittest
+{
+    import dentrite.containers : column, sized;
+    import dentrite.host : Host;
+    import dentrite.theme : Theme;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.tree.theme = new Theme("[textarea]\ndragScroll = 0\n", "test");
+    TextDocument doc = new TextDocument("top\n" ~ "row\n".replicate(40));
+    TextArea a = textArea(doc);
+    h.setRoot(column()(sized(w: 300, h: 100)(a)));
+    h.frame();
+    h.setFocus(a);
+    a.select(TextPos(0, 0), TextPos(1, 0));
+    h.frame();
+    Rect r = a.boxOf(TextPos(0, 1));
+    Point from = Point(r.x, r.y + 4);
+    h.inject(PointerKind.move, from);
+    h.inject(PointerKind.down, from);
+    Point edge = Point(from.x, a.bounds.bottom - 1);
+    h.inject(PointerKind.move, edge);
+    foreach (int i; 0 .. 200)
+    {
+        h.frame();
+    }
+    assert(a.dropAt.line == 41 && a.scrollY > 0);
+    h.inject(PointerKind.up, edge);
+    h.frame();
+    assert(doc.text == "row\n".replicate(40) ~ "top\n" && a.selectedText == "top\n");
 }

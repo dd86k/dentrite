@@ -180,6 +180,7 @@ final class Island : Node, Updatable, FocusScope, Composer, AccessContent, Acces
                 ui.down = true;
                 ui.clicks = e.clicks;
                 ui.mods = e.mods;
+                ui.source = e.source;
             }
             break;
         case PointerKind.up:
@@ -187,6 +188,7 @@ final class Island : Node, Updatable, FocusScope, Composer, AccessContent, Acces
             {
                 ui.down = false;
                 ui.released = true;
+                ui.releaseMods = e.mods;
             }
             break;
         case PointerKind.cancel:

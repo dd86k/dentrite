@@ -126,6 +126,10 @@ pasting bring into a text box. Text set through the signal may be longer.
 A counter reads the signal, as any view does:
 `progressBar(() => bio.get.count / 280.0)`, with `std.utf.count`.
 
+Dragging selected text with the mouse moves it within its field, or copies
+it when Ctrl is held at the release. Escape or a release outside the field
+puts it back. Password boxes and read-only text areas do not take part.
+
 A text area over a string signal joins its whole text into it on every
 edit. For files, pass a `TextDocument` instead. Text areas showing the same
 document share its undo history, `revision` counts edits for a modified
