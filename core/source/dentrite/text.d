@@ -522,7 +522,7 @@ final class GlyphAtlas
     private ulong[] rowFrame; /// per row of `pixels`, the value of `frames` when it last changed
 
     /// Creates an empty atlas `width` texels wide.
-    this(int width = 1024, int height = 1024)
+    this(int width = 1024, int height = 256)
     {
         this.width = width;
         this.height = height;
