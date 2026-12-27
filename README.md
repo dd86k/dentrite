@@ -159,6 +159,7 @@ builds `SDL3.lib` and `SDL3.dll` for the dynamic configuration.
 | `window.d` | `Window`, a host on the SDL3 platform. |
 | `sdl3.d`, `c/sdl.d` | SDL3 platform: window, events, clipboard, cursors, file dialogs, tray icons. |
 | `deadkeys.d`, `c/wayland.d` | Dead keys on Wayland without an input method. |
+| `wlshm.d` | Software frames on Wayland without loading GL. |
 | `accesskit.d`, `c/accesskit.d` | AccessKit adapter. |
 | `sdlimage.d`, `c/sdlimage.d` | Image files through SDL3_image, PNG without it. |
 

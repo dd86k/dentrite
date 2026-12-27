@@ -32,7 +32,7 @@ final class DeadKeys
     /// Reader on `display`, or null when the libraries or a seat are missing. A keyboard may come later.
     static DeadKeys open(void* display)
     {
-        if (display is null || loadWayland() == false)
+        if (display is null || loadWayland() == false || loadXkb() == false)
         {
             return null;
         }

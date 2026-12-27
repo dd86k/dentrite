@@ -21,6 +21,7 @@ import dentrite.log;
 import dentrite.node : CursorShape, Mod, PointerKind, PointerSource, TextKind;
 import dentrite.platform;
 import dentrite.text : GlyphAtlas;
+import dentrite.wlshm : ShmSurface;
 import std.math : ceil, round;
 import std.algorithm.comparison : max, min;
 import std.algorithm.mutation : remove;
@@ -265,6 +266,7 @@ private final class SdlPopup : PopupWindow
     Rect at;                  /// rectangle in physical pixels from the owner's top left
     uint number;              /// SDL window id
     SDL_GLContext gl;         /// own GL context, null in software
+    ShmSurface shm;           /// shows software frames on Wayland, null to use SDL's surface
     Renderer renderer;        /// draws its frames
     bool shown;               /// shown, which waits for the first frame
 
@@ -309,7 +311,7 @@ private final class SdlPopup : PopupWindow
         }
         renderer.render(mesh, atlas, Color(0, 0, 0, 0));
         SoftwareRenderer soft = cast(SoftwareRenderer) renderer;
-        blit(win, soft);
+        blit(win, soft, shm);
     }
 
     /// Closes the popups above it, frees its renderer and destroys the window. Safe to call twice.
@@ -334,15 +336,25 @@ private final class SdlPopup : PopupWindow
             SDL_GL_MakeCurrent(owner.win, owner.gl);
             gl = null;
         }
+        if (shm !is null)
+        {
+            shm.close();
+            shm = null;
+        }
         SDL_DestroyWindow(win);
         win = null;
         owner.popups = owner.popups.remove!(p => p is this);
     }
 }
 
-/// Copies the last frame of `r` to the surface of `w`, alpha included, and presents it.
-private void blit(SDL_Window* w, SoftwareRenderer r)
+/// Shows the last frame of `r` in `w`, alpha included, through `shm` or else SDL's surface.
+private void blit(SDL_Window* w, SoftwareRenderer r, ShmSurface shm)
 {
+    if (shm !is null)
+    {
+        shm.present(r.pixels, r.width, r.height);
+        return;
+    }
     SDL_Surface* dst = SDL_GetWindowSurface(w);
     if (dst is null || r.pixels.length == 0)
     {
@@ -464,6 +476,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
     private SdlPlatform platform;    /// owner
     private SDL_Window* win;         /// SDL window, null once closed
     private SDL_GLContext gl;        /// GL context, null in software
+    private ShmSurface shm;          /// shows software frames on Wayland, null to use SDL's surface
     private uint sdlId;              /// SDL window id
     private uint eventId;            /// `Event.window` of its events, 0 for the main window
     private int windowW;             /// width in window coordinates
@@ -509,15 +522,19 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         enforce(win !is null, "SDL_CreateWindow: " ~ error());
         if (useGL == false)
         {
-            // NOTE: SDL has no software surface on Wayland, it needs GL or Vulkan there.
-            if (SDL_GetWindowSurface(win) is null)
+            shm = ShmSurface.open(win, main && o.vsync);
+            if (shm is null)
             {
-                string why = error();
-                SDL_DestroyWindow(win);
-                win = null;
-                throw new Exception("SDL_GetWindowSurface: " ~ why);
+                // NOTE: SDL has no software surface on Wayland, it needs GL or Vulkan there.
+                if (SDL_GetWindowSurface(win) is null)
+                {
+                    string why = error();
+                    SDL_DestroyWindow(win);
+                    win = null;
+                    throw new Exception("SDL_GetWindowSurface: " ~ why);
+                }
+                SDL_SetWindowSurfaceVSync(win, main && o.vsync ? 1 : 0);
             }
-            SDL_SetWindowSurfaceVSync(win, main && o.vsync ? 1 : 0);
             drawer = new SoftwareRenderer;
         }
         sdlId = SDL_GetWindowID(win);
@@ -639,7 +656,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         return m;
     }
 
-    /// Swaps GL buffers, or copies the software frame to the window surface.
+    /// Swaps GL buffers, or shows the software frame.
     void present()
     {
         if (gl !is null)
@@ -647,7 +664,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
             SDL_GL_SwapWindow(win);
             return;
         }
-        blit(win, cast(SoftwareRenderer) drawer);
+        blit(win, cast(SoftwareRenderer) drawer, shm);
     }
 
     /// Shows the stock cursor for `shape`, which SDL shares between windows.
@@ -718,7 +735,11 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         if (gl is null)
         {
             p.renderer = new SoftwareRenderer;
-            SDL_GetWindowSurface(made); // NOTE: may recreate the window, which would read as a dismissal once shown
+            p.shm = ShmSurface.open(made, false);
+            if (p.shm is null)
+            {
+                SDL_GetWindowSurface(made); // NOTE: may recreate the window, a dismissal once shown
+            }
         }
         else
         {
@@ -954,6 +975,11 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         {
             SDL_GL_DestroyContext(gl);
             gl = null;
+        }
+        if (shm !is null)
+        {
+            shm.close();
+            shm = null;
         }
         SDL_DestroyWindow(win);
         win = null;

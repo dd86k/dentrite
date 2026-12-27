@@ -40,6 +40,7 @@ Known gaps, by area.
   layers, one VAO bind per visible layer.
 - Glyph quads cost about 350 ns each, most of a changed island's cost.
 - Software renderer: one thread, whole frame every time, skips raw views.
+- Software windows on Wayland: only tried on sway.
 
 ## Images
 

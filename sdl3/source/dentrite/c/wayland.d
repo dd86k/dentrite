@@ -1,5 +1,5 @@
-/// libwayland-client and libxkbcommon subset for reading the compositor's keymap, loaded at run time so they stay
-/// optional. Checked against wayland 1.23 and xkbcommon 1.7 headers.
+/// libwayland-client and libxkbcommon subset for reading the compositor's keymap and showing `wl_shm` buffers,
+/// loaded at run time so they stay optional. Checked against wayland 1.23 and xkbcommon 1.7 headers.
 module dentrite.c.wayland;
 
 import dentrite.c.sdl : SDL_LoadFunction, SDL_LoadObject, SDL_SharedObject;
@@ -53,10 +53,33 @@ struct wl_keyboard_listener
     void function(void* data, wl_proxy* kb, int rate, int delay) repeatInfo; /// key repeat settings
 }
 
+/// Events of `wl_buffer`.
+struct wl_buffer_listener
+{
+    void function(void* data, wl_proxy* buffer) release; /// the compositor is done reading it
+}
+
+/// Events of `wl_callback`.
+struct wl_callback_listener
+{
+    void function(void* data, wl_proxy* callback, uint time) done; /// what it was made for happened
+}
+
 enum uint WL_DISPLAY_GET_REGISTRY = 1;     /// wl_display request
 enum uint WL_REGISTRY_BIND = 0;            /// wl_registry request
 enum uint WL_SEAT_GET_KEYBOARD = 1;        /// wl_seat request
 enum uint WL_SEAT_CAPABILITY_KEYBOARD = 2; /// wl_seat capability bit
+enum uint WL_SHM_CREATE_POOL = 0;          /// wl_shm request
+enum uint WL_SHM_FORMAT_ARGB8888 = 0;      /// wl_shm format, premultiplied, always supported
+enum uint WL_SHM_FORMAT_XRGB8888 = 1;      /// ditto, alpha ignored
+enum uint WL_SHM_POOL_CREATE_BUFFER = 0;   /// wl_shm_pool request
+enum uint WL_SHM_POOL_DESTROY = 1;         /// ditto
+enum uint WL_BUFFER_DESTROY = 0;           /// wl_buffer request
+enum uint WL_SURFACE_ATTACH = 1;           /// wl_surface request
+enum uint WL_SURFACE_DAMAGE = 2;           /// ditto
+enum uint WL_SURFACE_FRAME = 3;            /// ditto
+enum uint WL_SURFACE_COMMIT = 6;           /// ditto
+enum uint WL_MARSHAL_FLAG_DESTROY = 1;     /// flag that frees the proxy once the request is sent
 enum uint WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 = 1; /// keymap format
 enum uint XKB_KEYMAP_FORMAT_TEXT_V1 = 1;   /// xkb keymap format
 
@@ -71,6 +94,8 @@ alias WrapperDestroyFn = void function(void* wrapper);                     /// d
 alias SetQueueFn = void function(wl_proxy* proxy, wl_event_queue* queue);  /// ditto
 alias CreateQueueFn = wl_event_queue* function(wl_display* display);       /// ditto
 alias QueueFn = void function(wl_event_queue* queue);                      /// ditto
+alias DisplayFn = int function(wl_display* display);                       /// ditto
+alias CancelReadFn = void function(wl_display* display);                   /// ditto
 alias DisplayQueueFn = int function(wl_display* display, wl_event_queue* queue); /// ditto
 alias ContextNewFn = xkb_context* function(int flags);                     /// ditto
 alias ContextUnrefFn = void function(xkb_context* ctx);                    /// ditto
@@ -98,9 +123,18 @@ __gshared
     QueueFn wl_event_queue_destroy;             /// frees a queue
     DisplayQueueFn wl_display_roundtrip_queue;  /// waits until the compositor answered
     DisplayQueueFn wl_display_dispatch_queue_pending; /// runs events already read
+    DisplayQueueFn wl_display_prepare_read_queue; /// starts a read, or -1 with events left to run
+    DisplayFn wl_display_read_events;           /// ends a read, putting events on their queues
+    CancelReadFn wl_display_cancel_read;        /// ends a read without reading
+    DisplayFn wl_display_flush;                 /// sends the requests made so far
+    DisplayFn wl_display_get_fd;                /// socket to wait on
     const(wl_interface)* wl_registry_interface; /// registry description
     const(wl_interface)* wl_seat_interface;     /// seat description
     const(wl_interface)* wl_keyboard_interface; /// keyboard description
+    const(wl_interface)* wl_shm_interface;      /// shared memory description
+    const(wl_interface)* wl_shm_pool_interface; /// memory pool description
+    const(wl_interface)* wl_buffer_interface;   /// buffer description
+    const(wl_interface)* wl_callback_interface; /// callback description
     ContextNewFn xkb_context_new;               /// new context
     ContextUnrefFn xkb_context_unref;           /// frees a context
     KeymapNewFn xkb_keymap_new_from_string;     /// compiles a keymap
@@ -111,7 +145,7 @@ __gshared
     OneSymFn xkb_state_key_get_one_sym;         /// keysym of an xkb key code, or 0
 }
 
-/// Loads both libraries once. False if either or a symbol is missing.
+/// Loads libwayland-client once. False if it or a symbol is missing.
 bool loadWayland()
 {
     static bool tried;
@@ -122,8 +156,7 @@ bool loadWayland()
     }
     tried = true;
     SDL_SharedObject* wl = SDL_LoadObject("libwayland-client.so.0");
-    SDL_SharedObject* xkb = SDL_LoadObject("libxkbcommon.so.0");
-    if (wl is null || xkb is null)
+    if (wl is null)
     {
         return false;
     }
@@ -138,10 +171,37 @@ bool loadWayland()
         && bind(wl, wl_event_queue_destroy, "wl_event_queue_destroy")
         && bind(wl, wl_display_roundtrip_queue, "wl_display_roundtrip_queue")
         && bind(wl, wl_display_dispatch_queue_pending, "wl_display_dispatch_queue_pending")
+        && bind(wl, wl_display_prepare_read_queue, "wl_display_prepare_read_queue")
+        && bind(wl, wl_display_read_events, "wl_display_read_events")
+        && bind(wl, wl_display_cancel_read, "wl_display_cancel_read")
+        && bind(wl, wl_display_flush, "wl_display_flush")
+        && bind(wl, wl_display_get_fd, "wl_display_get_fd")
         && bind(wl, wl_registry_interface, "wl_registry_interface")
         && bind(wl, wl_seat_interface, "wl_seat_interface")
         && bind(wl, wl_keyboard_interface, "wl_keyboard_interface")
-        && bind(xkb, xkb_context_new, "xkb_context_new")
+        && bind(wl, wl_shm_interface, "wl_shm_interface")
+        && bind(wl, wl_shm_pool_interface, "wl_shm_pool_interface")
+        && bind(wl, wl_buffer_interface, "wl_buffer_interface")
+        && bind(wl, wl_callback_interface, "wl_callback_interface");
+    return loaded;
+}
+
+/// Loads libxkbcommon once. False if it or a symbol is missing.
+bool loadXkb()
+{
+    static bool tried;
+    static bool loaded;
+    if (tried)
+    {
+        return loaded;
+    }
+    tried = true;
+    SDL_SharedObject* xkb = SDL_LoadObject("libxkbcommon.so.0");
+    if (xkb is null)
+    {
+        return false;
+    }
+    loaded = bind(xkb, xkb_context_new, "xkb_context_new")
         && bind(xkb, xkb_context_unref, "xkb_context_unref")
         && bind(xkb, xkb_keymap_new_from_string, "xkb_keymap_new_from_string")
         && bind(xkb, xkb_keymap_unref, "xkb_keymap_unref")
