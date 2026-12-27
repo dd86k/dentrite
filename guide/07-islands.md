@@ -155,5 +155,9 @@ your module, which hides the island `column` of `dentrite.immediate`, so
 
 `new RawView(&draw, animating)` (`dentrite.island`) hands its rect to a
 callback that draws with the renderer's API, such as GL, for 3D views. The
-debugger example's viewport is one. The software renderer leaves the area
-empty.
+debugger example's viewport is one.
+
+The software renderer leaves the area empty, and a window falls back to it
+when GL fails, even with `RendererKind.gl33`. If your app needs GL, check
+for null after opening the window, with `GL33Renderer` from
+`dentrite.backend.gl33`: `cast(GL33Renderer) w.renderer`.
