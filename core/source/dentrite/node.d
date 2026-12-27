@@ -882,16 +882,15 @@ abstract class Node
         return layer;
     }
 
-    /// Paints into `l` at `origin`, culling against `clip`. Child paint boundaries become references.
-    private void record(Layer l, Point origin, Rect clip)
+    /// Paints layer `l` into `list` at `origin`, culling against `clip`. Child paint boundaries become references.
+    private void record(Layer l, ref DrawList list, Point origin, Rect clip)
     {
-        l.list.clear();
         l.complete = true;
         if (tree is null)
         {
             return;
         }
-        PaintContext ctx = PaintContext(&l.list, clip, tree, true);
+        PaintContext ctx = PaintContext(&list, clip, tree, true);
         paint(ctx, origin);
         l.complete = ctx.culled == false;
     }

@@ -9,7 +9,7 @@
 /// see `FrameMesh`.
 ///
 /// Frames are composed from layers, one per paint boundary. A layer keeps its
-/// commands and their mesh, and is recorded and tessellated again only when it is
+/// mesh, not its commands, and is recorded and tessellated again only when it is
 /// dirty. A layer that moved by whole physical pixels is drawn from its mesh with a
 /// shift, which gives the same pixels as tessellating it at the new place.
 module dentrite.draw;
@@ -268,21 +268,22 @@ final class FrameMesh
     }
 }
 
-/// Cached paint of one part of the window: commands, their mesh, and where they were recorded.
+/// Cached paint of one part of the window: its mesh, and where it was recorded.
 final class Layer
 {
-    DrawList list;      /// commands, child layers as `Op.layer`
-    FrameMesh mesh;     /// tessellated `list`, not clipped to a framebuffer
-    bool dirty = true;  /// `list` is stale
+    FrameMesh mesh;     /// tessellated commands, not clipped to a framebuffer
+    bool dirty = true;  /// `mesh` is stale
     bool complete;      /// the recording culled nothing, so it holds under any clip
     Point origin;       /// logical window position when recorded
     PixelRect scissor;  /// clip when recorded, in physical pixels
     float ppp = 0;      /// scale of `mesh`
     uint generation;    /// atlas generation of `mesh`
-    void delegate(Layer, Point, Rect) record; /// paints into the layer at an origin, culling against a clip
+    /// paints the layer into an empty list at an origin, culling against a clip
+    void delegate(Layer, ref DrawList, Point, Rect) record;
 
-    /// Creates a dirty layer painted by `record`, which fills `list` and sets `complete`.
-    this(void delegate(Layer, Point, Rect) record)
+    /// Creates a dirty layer painted by `record`, which fills the list, child layers as `Op.layer`, and sets
+    /// `complete`.
+    this(void delegate(Layer, ref DrawList, Point, Rect) record)
     {
         this.record = record;
         mesh = new FrameMesh;
@@ -319,10 +320,10 @@ struct Tessellator
         emit(list, mesh, PixelRect(0, 0, width, height));
     }
 
-    /// Tessellates the commands of `l` into its mesh, unclipped. Child layers become batches of their own.
-    void layer(Layer l)
+    /// Tessellates `list` into the mesh of `l`, unclipped. Child layers become batches of their own.
+    void layer(const ref DrawList list, Layer l)
     {
-        emit(l.list, l.mesh, unclipped);
+        emit(list, l.mesh, unclipped);
     }
 
     /// Tessellates `list` into `mesh` under `outer`.
@@ -1068,6 +1069,7 @@ struct Compositor
     Duration tessellating; /// tessellation time of the last compose
     size_t vertices;       /// vertices of the layers drawn in the last compose
     size_t meshBytes;      /// vertex and index bytes of those layers
+    private DrawList scratch; /// commands of the layer being recorded, reused for every layer
 
     /// Composes `root` and the layers it refers to into `m` for a `width` by `height` framebuffer, with the
     /// node of `root` at logical `origin`.
@@ -1102,9 +1104,10 @@ struct Compositor
         {
             MonoTime t0 = MonoTime.currTime;
             l.dirty = false;
-            l.record(l, origin, Rect(scissor.x / ppp, scissor.y / ppp, scissor.w / ppp, scissor.h / ppp));
+            scratch.clear();
+            l.record(l, scratch, origin, Rect(scissor.x / ppp, scissor.y / ppp, scissor.w / ppp, scissor.h / ppp));
             MonoTime t1 = MonoTime.currTime;
-            tess.layer(l);
+            tess.layer(scratch, l);
             painting += t1 - t0;
             tessellating += MonoTime.currTime - t1;
             l.origin = origin;
@@ -1117,7 +1120,9 @@ struct Compositor
                 m.missedGlyphs = true;
             }
             ++recorded;
-            commands += l.list.cmds.length;
+            commands += scratch.cmds.length;
+            // NOTE: wiped, or the spare capacity keeps removed nodes and text alive
+            scratch.cmds[] = DrawCmd.init;
             d = Point(0, 0);
             dx = 0;
             dy = 0;
@@ -1372,11 +1377,10 @@ unittest
 unittest
 {
     Image img = new Image(2, 2);
-    Layer root = new Layer((Layer l, Point at, Rect clip) {
-        l.list.clear();
-        l.list.rect(Rect(0, 0, 10, 10), Color(255, 255, 255, 255));
-        l.list.image(Rect(10, 0, 10, 10), img);
-        l.list.rect(Rect(20, 0, 10, 10), Color(255, 255, 255, 255));
+    Layer root = new Layer((Layer l, ref DrawList list, Point at, Rect clip) {
+        list.rect(Rect(0, 0, 10, 10), Color(255, 255, 255, 255));
+        list.image(Rect(10, 0, 10, 10), img);
+        list.rect(Rect(20, 0, 10, 10), Color(255, 255, 255, 255));
         l.complete = true;
     });
     FrameMesh m = new FrameMesh;
