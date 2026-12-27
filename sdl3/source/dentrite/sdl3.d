@@ -485,10 +485,10 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         ulong flags = SDL_WINDOW_RESIZABLE | (useGL ? SDL_WINDOW_OPENGL : 0)
             | (forced > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (o.hidden ? SDL_WINDOW_HIDDEN : 0);
         win = SDL_CreateWindow(o.title.toStringz, w, h, flags);
-        enforce(win !is null, "SDL_CreateWindow: " ~ error());
         if (useGL)
         {
-            string why = main ? startGL(o.vsync) : startContext();
+            // NOTE: SDL loads GL while making the window, so a missing GL or EGL library fails there.
+            string why = win is null ? "no OpenGL window: " ~ error() : main ? startGL(o.vsync) : startContext();
             if (why is null)
             {
                 GL33Renderer r = new GL33Renderer;
@@ -499,13 +499,24 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
             {
                 logLine(Severity.warning, why, ", drawing in software");
                 useGL = false;
-                SDL_DestroyWindow(win);
+                if (win !is null)
+                {
+                    SDL_DestroyWindow(win);
+                }
                 win = SDL_CreateWindow(o.title.toStringz, w, h, flags & ~SDL_WINDOW_OPENGL);
-                enforce(win !is null, "SDL_CreateWindow: " ~ error());
             }
         }
+        enforce(win !is null, "SDL_CreateWindow: " ~ error());
         if (useGL == false)
         {
+            // NOTE: SDL has no software surface on Wayland, it needs GL or Vulkan there.
+            if (SDL_GetWindowSurface(win) is null)
+            {
+                string why = error();
+                SDL_DestroyWindow(win);
+                win = null;
+                throw new Exception("SDL_GetWindowSurface: " ~ why);
+            }
             SDL_SetWindowSurfaceVSync(win, main && o.vsync ? 1 : 0);
             drawer = new SoftwareRenderer;
         }

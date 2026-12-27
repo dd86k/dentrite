@@ -35,7 +35,7 @@ struct WindowOptions
     float scale = 0;             /// display scale to use, 0 to take the display's own
     bool vsync = true;           /// wait for vertical blank
     double maxFps = 120;         /// frame rate cap, for when vsync does not limit it
-    RendererKind renderer;       /// renderer drawing the frames
+    RendererKind renderer;       /// renderer drawing the frames, `gl33` falls back to `software` if GL fails
     string[FontKind.max + 1] fonts; /// font file for each `FontKind` slot
     /// Font of each slot by path or bytes, such as `FontFile(data: import("Inter.otf"))` or `findFont("Inter")`,
     /// used over `fonts` where set.
