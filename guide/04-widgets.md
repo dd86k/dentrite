@@ -135,6 +135,12 @@ edit. For files, pass a `TextDocument` instead. Text areas showing the same
 document share its undo history, `revision` counts edits for a modified
 flag, and each area's `selection` follows its caret in effects.
 
+Tabs stay in the text and reach to stops `tabWidth:` columns apart, by default
+as many as `tabSpaces:`, the indent width. `tabSpaces:` above 0 also makes the
+Tab key indent, with spaces unless `hardTabs:` is true. An app opening files can
+set the area's `hardTabs` field to what each file uses, and `setTabWidth`
+changes the stops.
+
 A document colors its lines through a highlighter the app writes: a function
 from a line to spans of `Token` kinds, whose colors come from the theme's
 `textarea` section. A state passed from line to line carries block comments

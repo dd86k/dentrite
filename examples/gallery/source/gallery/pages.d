@@ -1591,7 +1591,9 @@ Node textAreasPage()
         ~ "with its text, since the page gives it no height.\n\nTry Ctrl+Z after typing.");
     Signal!string prose = signal(sampleNote);
     Signal!string code = signal(sampleCode);
+    Signal!string make = signal(sampleMake);
     Signal!string log = signal(sampleLog);
+    Signal!bool wideTabs = signal(true);
     Signal!string draft = signal("Tick the box to edit this text.");
     Signal!bool editable = signal(false);
     Signal!bool ligatures = signal(true);
@@ -1603,6 +1605,11 @@ Node textAreasPage()
         TextMark(firstRange(codeArea.document, "unused"), Severity.warning, "unused variable `unused`"),
         TextMark(firstRange(codeArea.document, "long n"), Severity.hint, "`n` could be `const`"),
     ]);
+    TextArea makeArea = textArea(make, variant: "code", lineNumbers: true, tabSpaces: 4, hardTabs: true);
+    effect(() {
+        makeArea.tabSpaces = wideTabs.get ? 8 : 4;
+        makeArea.setTabWidth(makeArea.tabSpaces);
+    });
     effect(() { codeArea.setVariant(ligatures.get ? "code" : "codePlain"); });
     return column(gap: 22)(
         section("Wrapped, growing with its text", column(gap: 8)(
@@ -1616,6 +1623,10 @@ Node textAreasPage()
                 checkbox(ligatures, "Ligatures", tooltip: "Code ligatures such as => and == in the mono font"),
                 narrow(560, sized(h: 220)(codeArea)),
             )),
+        section("Hard tabs: kept in the text, Tab inserts them", column(gap: 8, cross: CrossAlign.start)(
+            checkbox(wideTabs, "Tabs 8 columns wide"),
+            narrow(560, makeArea),
+        )),
         section("Read only", narrow(560, sized(h: 110)(textArea(log, readOnly: true, variant: "code")))),
         section("Disabled", column(gap: 8, cross: CrossAlign.start)(
             checkbox(editable, "Editable"),
@@ -1794,6 +1805,9 @@ TextRange firstRange(TextDocument d, string text)
     }
     return TextRange.init;
 }
+
+/// Makefile shown in the hard tabs area.
+enum sampleMake = "CFLAGS\t= -O2\nLIBS\t= -lm\n\nall: demo\n\ndemo: main.o\n\t$(CC) -o $@ $^ $(LIBS)\n";
 
 /// D source shown in the code area.
 enum sampleCode = `/// Sums the squares of the even numbers in a range.

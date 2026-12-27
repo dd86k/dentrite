@@ -2,12 +2,12 @@
 ///
 /// Undo keeps each step as the text removed and inserted at a place, so history costs what was typed. Steps made
 /// in a text area also keep its selection from before the edit, which undoing puts back in the area undoing.
-/// NOTE: edits drop `\r` and turn tabs into spaces, see `clean`.
+/// NOTE: edits drop `\r`, see `clean`.
 module dentrite.textdoc;
 
 import dentrite.signals : Signal, batch, signal;
 import std.algorithm.comparison : max, min;
-import std.array : join, replaceInPlace, split;
+import std.array : join, replace, replaceInPlace, split;
 import std.string : indexOf, lastIndexOf;
 
 /// Place in the text: line and byte offset in it.
@@ -176,35 +176,10 @@ private struct Lit
 /// Most undo steps kept.
 private enum undoDepth = 500;
 
-/// `s` without `\r` and with tabs as spaces to the next multiple of 4 columns.
+/// `s` without `\r`.
 package(dentrite) string clean(string s)
 {
-    if (s.indexOf('\r') < 0 && s.indexOf('\t') < 0)
-    {
-        return s;
-    }
-    char[] o;
-    size_t col;
-    foreach (char c; s)
-    {
-        if (c == '\r')
-        {
-            continue;
-        }
-        if (c == '\t')
-        {
-            size_t n = 4 - col % 4;
-            foreach (size_t k; 0 .. n)
-            {
-                o ~= ' ';
-            }
-            col += n;
-            continue;
-        }
-        o ~= c;
-        col = c == '\n' ? 0 : col + 1;
-    }
-    return o.idup;
+    return s.indexOf('\r') < 0 ? s : s.replace("\r", "");
 }
 
 /// Lines of `s`, at least one.
@@ -767,12 +742,13 @@ unittest
     assert(d.text == "one\ntwo" && d.canRedo);
 }
 
-// Lines, cleaning, CRLF kept, order of ranges.
+// Lines, cleaning, CRLF and tabs kept, order of ranges.
 unittest
 {
-    assert(linesOf("a\r\n\tb\n") == ["a", "    b", ""]);
+    assert(linesOf("a\r\n\tb\n") == ["a", "\tb", ""]);
     assert(linesOf("") == [""]);
-    assert(clean("ab\tc") == "ab  c");
+    assert(clean("a\tb\rc") == "a\tbc");
+    assert(new TextDocument("all:\r\n\tcc\t-c\r\n").text == "all:\r\n\tcc\t-c\r\n", "saves what it loaded");
     assert(TextPos(1, 0) > TextPos(0, 9) && TextPos(2, 3) < TextPos(2, 4));
     assert(TextRange(TextPos(2, 0), TextPos(1, 4)).start == TextPos(1, 4));
     TextDocument d = new TextDocument("a\r\nb");

@@ -22,7 +22,7 @@ import std.exception : enforce;
 import std.format : format;
 import std.math : ceil, floor, pow, round;
 import std.mmfile : MmFile;
-import std.string : stripRight, toStringz;
+import std.string : indexOf, stripRight, toStringz;
 import std.typecons : Yes;
 import std.uni : graphemeStride, isMark;
 import std.utf : decode;
@@ -201,6 +201,9 @@ final class SizedFont
     float strikeScale = 1; /// physical pixels per bitmap pixel of a bitmap-only font, else 1
 }
 
+/// Columns between tab stops unless told otherwise, each as wide as a space.
+enum size_t tabColumns = 4;
+
 /// Shaped text in physical pixels from the run's pen start.
 final class ShapedRun
 {
@@ -213,6 +216,9 @@ final class ShapedRun
     float[] ys;       /// y offset of each glyph, down positive
     uint[] clusters;  /// byte offset in `text` of each glyph's cluster
     float width = 0;  /// total advance in physical pixels
+    private size_t tab = tabColumns; /// spaces between tab stops
+    private float space = 0;     /// width of a space, 0 for text without tabs
+    private float lineStart = 0; /// pen x after the last `\n`, where tab stops count from
 
     /// Pen x before the character at byte `index`, for carets. `text.length` gives the end.
     float caretX(size_t index) const
@@ -1056,19 +1062,23 @@ final class TextSystem
         ShapedRun r = new ShapedRun;
         r.text = text.idup;
         r.font = font(kind, size);
+        r.space = spaceFor(kind, size, r.text);
         shapeRange(r, r.font, size, 0, r.text.length, features);
         runs[RunKey(kind, key.size64, features, r.text)] = CachedRun(r, frame);
         return r;
     }
 
     /// `text` shaped as one run with `kind` at logical `size`, and with their own fonts in `spans`, which are
-    /// ordered and do not overlap. Carets and wrapping work across them. Not cached.
+    /// ordered and do not overlap. Carets and wrapping work across them. Tab stops are `tab` spaces of `kind`
+    /// apart. Not cached.
     ShapedRun shapeMixed(FontKind kind, float size, const(char)[] text, const(FontSpan)[] spans,
-        Features features = Features.none)
+        Features features = Features.none, size_t tab = tabColumns)
     {
         ShapedRun r = new ShapedRun;
         r.text = text.idup;
         r.font = font(kind, size);
+        r.space = spaceFor(kind, size, r.text);
+        r.tab = max(1, tab);
         /// Byte `b`, or the start of the character it is inside of.
         size_t whole(size_t b)
         {
@@ -1095,6 +1105,12 @@ final class TextSystem
         }
         shapeRange(r, r.font, size, at, r.text.length, features);
         return r;
+    }
+
+    /// Physical width of a space of `kind` for the tab stops of `text`, or 0 if it has no tab.
+    private float spaceFor(FontKind kind, float size, string text)
+    {
+        return text.indexOf('\t') < 0 ? 0 : shape(kind, size, " ").width;
     }
 
     /// Logical width of `text`.
@@ -1169,7 +1185,7 @@ final class TextSystem
 
     /// Shapes bytes `[start, end)` of `r.text` with `f` and appends the glyphs to `r`, with the rest of the text
     /// as context and `features` unless `f` has color glyphs. Fills `r.faces` once a part uses a font other
-    /// than `r.font`.
+    /// than `r.font`. A tab is a space reaching to the next tab stop.
     private void shapePart(ShapedRun r, SizedFont f, size_t start, size_t end, Features features)
     {
         hb_buffer_clear_contents(buffer);
@@ -1218,6 +1234,22 @@ final class TextSystem
             r.xs[k] = pen + pos[i].x_offset / 64.0f;
             r.ys[k] = -pos[i].y_offset / 64.0f;
             pen += pos[i].x_advance / 64.0f;
+            if (r.space == 0 || (i > 0 && infos[i].cluster == infos[i - 1].cluster))
+            {
+                continue;
+            }
+            char c = r.text[infos[i].cluster];
+            if (c == '\n')
+            {
+                r.lineStart = pen;
+            }
+            else if (c == '\t')
+            {
+                r.glyphs[k] = FT_Get_Char_Index(f.face, ' ');
+                // A stop closer than half a space is skipped, so a tab always shows.
+                float stop = r.space * r.tab;
+                pen = r.lineStart + (floor((r.pens[k] - r.lineStart + r.space / 2) / stop) + 1) * stop;
+            }
         }
         r.width = pen;
     }
@@ -1601,6 +1633,29 @@ unittest
     assert(r.indexAt(adv * 1.4) == 1);
     assert(r.indexAt(adv * 1.6) == 2);
     assert(r.indexAt(1000) == 4);
+}
+
+// Tabs reach to the next stop: after wide characters, in spans, from the line start, as far apart as told.
+unittest
+{
+    TextSystem t = testText();
+    scope (exit)
+    {
+        t.dispose();
+    }
+    float adv = t.shape(FontKind.mono, 13, " ").width;
+    ShapedRun r = t.shape(FontKind.mono, 13, "\tab\tc\t\td");
+    assert(r.caretX(1) == adv * 4 && r.caretX(4) == adv * 8 && r.caretX(5) == adv * 9);
+    assert(r.caretX(6) == adv * 12 && r.caretX(7) == adv * 16);
+    assert(r.glyphs[0] == t.shape(FontKind.mono, 13, " ").glyphs[0], "draws as a space");
+    assert(r.indexAt(adv * 1.9) == 0 && r.indexAt(adv * 2.1) == 1, "a press goes to the nearer side");
+    assert(t.shape(FontKind.mono, 13, "é\tx").caretX(3) == adv * 4, "two bytes, one column");
+    assert(t.shape(FontKind.mono, 13, "abcd\tx").caretX(5) == adv * 8, "at a stop, on to the next");
+    ShapedRun two = t.shape(FontKind.mono, 13, "abc\na\tx");
+    assert(two.caretX(6) - two.caretX(4) == adv * 4, "stops count from the line break");
+    assert(t.shapeMixed(FontKind.mono, 13, "a\tb", null, Features.none, 8).caretX(2) == adv * 8);
+    FontSpan big = FontSpan(0, 1, FontKind.mono, 26);
+    assert(t.shapeMixed(FontKind.mono, 13, "a\tb", [big]).caretX(2) == adv * 4, "stops of the text around spans");
 }
 
 // Wrapping breaks after spaces and drops trailing spaces from widths.

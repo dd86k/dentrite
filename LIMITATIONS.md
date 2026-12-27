@@ -146,8 +146,11 @@ Known gaps, by area.
 - Tables need a bounded height.
 - Virtual list: a width or theme change measures rows again, from the one at
   the top of the view.
-- Text areas: tabs become spaces. Bound to a string signal, every edit joins
-  the whole text into it, a `TextDocument` does not. An edit shapes and
+- Labels and rich text: tab stops are fixed at 4 spaces. Text boxes turn
+  tabs into spaces.
+- Text areas: `hardTabs` is not guessed from the text. Tab stops count from the
+  line start, also on its wrapped rows. Bound to a string signal, every edit
+  joins the whole text into it, a `TextDocument` does not. An edit shapes and
   wraps only the lines it touched, but places every row again, fine for tens of
   thousands of lines, not huge files. The first layout highlights and shapes every line.
 - Sliders: horizontal only, no tick marks.

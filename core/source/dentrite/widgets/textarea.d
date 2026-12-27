@@ -20,7 +20,7 @@ import std.array : join, replaceInPlace, replicate;
 import std.ascii : isAlphaNum;
 import std.conv : to;
 import std.math : abs, isInfinity, isNaN, round;
-import std.string : stripRight;
+import std.string : indexOf, startsWith, stripRight;
 import std.utf : stride, strideBack;
 
 /// Look of a text area. The scroll bar is `ScrollStyle`.
@@ -316,6 +316,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     bool wrap;            /// break long lines to fit, else scroll sideways
     bool readOnly;        /// selectable and copyable, not editable
     int tabSpaces;        /// indent width, above 0 turns on Tab and the other code keys, at 0 Tab moves focus
+    int tabWidth;         /// columns between tab stops, 0 for `tabSpaces`, or `tabColumns` without
+    bool hardTabs;        /// indent with tabs where they fit, else with spaces
     bool lineNumbers;     /// gutter with line numbers
     bool enabled = true;  /// takes focus and input
 
@@ -331,6 +333,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private bool rowsStale = true;  /// text changed since the rows were made
     private uint styleSeen;         /// tree style version the shapes belong to
     private float pppSeen = 0;      /// scale the shapes belong to
+    private size_t tabSeen;         /// tab stop distance the shapes belong to
     private float scrollX = 0;      /// sideways scroll
     private float scrollY = 0;      /// vertical scroll
     private float goalX;            /// x that up and down aim for, NaN after other moves
@@ -502,6 +505,17 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             return;
         }
         lineNumbers = on;
+        markNeedsLayout();
+    }
+
+    /// Shows tabs up to stops `columns` apart, 0 for the default, see `tabWidth`.
+    void setTabWidth(int columns)
+    {
+        if (columns == tabWidth)
+        {
+            return;
+        }
+        tabWidth = columns;
         markNeedsLayout();
     }
 
@@ -805,8 +819,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         l.parts = parts;
         l.cut = null;
         string text = shownLine(i);
-        l.run = parts.length == 0 ? t.shape(font, size, text, s.features)
-            : t.shapeMixed(font, size, text, parts, s.features);
+        l.run = parts.length == 0 && text.indexOf('\t') < 0 ? t.shape(font, size, text, s.features)
+            : t.shapeMixed(font, size, text, parts, s.features, tabSeen);
     }
 
     /// Cuts shaped line `l` into rows up to `wrapW` physical pixels wide, unless they are as before. A row is as
@@ -841,15 +855,36 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
     }
 
+    /// Columns between tab stops.
+    private size_t tabStops()
+    {
+        return tabWidth > 0 ? tabWidth : tabSpaces > 0 ? tabSpaces : tabColumns;
+    }
+
+    /// Blanks from column `from` to column `to`, with tabs where they fit if `hardTabs`.
+    private string blanks(size_t from, size_t to)
+    {
+        string s;
+        size_t stop = (from / tabStops + 1) * tabStops;
+        while (hardTabs && stop <= to)
+        {
+            s ~= '\t';
+            from = stop;
+            stop += tabStops;
+        }
+        return s ~ " ".replicate(to - from);
+    }
+
     /// Shapes and cuts stale lines, and lists the rows for text `w` logical pixels wide.
     private void makeRows(float w)
     {
         TextSystem t = tree.text;
         TextAreaStyle s = style();
-        if (styleSeen != tree.styleVersion || pppSeen != t.ppp)
+        if (styleSeen != tree.styleVersion || pppSeen != t.ppp || tabSeen != tabStops)
         {
             styleSeen = tree.styleVersion;
             pppSeen = t.ppp;
+            tabSeen = tabStops;
             shapes = new LineShape[lines.length];
             rowsStale = true;
         }
@@ -2248,7 +2283,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private void newLine(TextPos lo, TextPos hi)
     {
         string l = lines[lo.line];
-        string ind = l[0 .. min(leadingSpaces(l), lo.col)];
+        string ind = l[0 .. min(leadingBlanks(l), lo.col)];
         size_t last = l[0 .. lo.col].stripRight.length;
         char open = tabSpaces > 0 && last > 0 && notCode(doc.spans(lo.line), last - 1) == false
             ? (closerOf(l[last - 1]) != 0 ? l[last - 1] : 0) : 0;
@@ -2258,9 +2293,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             return;
         }
         string rest = lines[hi.line][hi.col .. $];
-        size_t gap = leadingSpaces(rest);
+        size_t gap = leadingBlanks(rest);
         bool closes = gap < rest.length && rest[gap] == closerOf(open);
-        string inner = ind ~ " ".replicate(tabSpaces);
+        string inner = blanks(0, columnsOf(ind, tabStops) + tabSpaces);
         replaceRange(TextPos(lo.line, last), closes ? TextPos(hi.line, hi.col + gap) : hi,
             "\n" ~ inner ~ (closes ? "\n" ~ ind : ""), EditKind.other);
         if (closes)
@@ -2270,9 +2305,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         }
     }
 
-    /// Indent of the line with the unmatched `open` before `p`, or -1. Brackets in strings and comments do not
-    /// count when the highlighter marks them.
-    private ptrdiff_t openerIndent(TextPos p, char open, char close)
+    /// Line with the unmatched `open` before `p`, or -1. Brackets in strings and comments do not count when the
+    /// highlighter marks them.
+    private ptrdiff_t openerLine(TextPos p, char open, char close)
     {
         size_t depth;
         for (size_t i = p.line + 1; i-- > 0;)
@@ -2291,7 +2326,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 }
                 else if (depth == 0)
                 {
-                    return leadingSpaces(l);
+                    return i;
                 }
                 else
                 {
@@ -2306,7 +2341,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private TextPos homeOf(TextPos p)
     {
         size_t r = rowOf(p);
-        size_t ind = leadingSpaces(lines[p.line]);
+        size_t ind = leadingBlanks(lines[p.line]);
         if (r == firstRow[p.line] && ind <= rows[r].end && p.col != ind)
         {
             return TextPos(p.line, ind);
@@ -2315,7 +2350,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     }
 
     /// Indent the lines of the selection by `tabSpaces`, or outdent them to the tab stop before when `outdent`,
-    /// as one undo step. Empty lines and a line the selection only reaches the start of stay as they are.
+    /// as one undo step. Changed indents are made of tabs or spaces as `hardTabs` says. Empty lines and a line the
+    /// selection only reaches the start of stay as they are.
     private void reindent(bool outdent)
     {
         TextPos a = anchor;
@@ -2324,22 +2360,19 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         size_t last = lastLine();
         ptrdiff_t[] by = new ptrdiff_t[last - lo.line + 1];
         string[] made = new string[by.length];
-        string pad = " ".replicate(tabSpaces);
         bool changed;
         foreach (size_t k, ref string m; made)
         {
             string l = lines[lo.line + k];
-            size_t ind = leadingSpaces(l);
-            if (outdent)
+            size_t ind = leadingBlanks(l);
+            m = l;
+            if (outdent ? ind > 0 : l.length > 0)
             {
-                by[k] = ind == 0 ? 0 : -cast(ptrdiff_t) ((ind - 1) % tabSpaces + 1);
+                size_t cols = columnsOf(l[0 .. ind], tabStops);
+                m = blanks(0, outdent ? stopBefore(cols) : cols + tabSpaces) ~ l[ind .. $];
             }
-            else if (l.length > 0)
-            {
-                by[k] = tabSpaces;
-            }
-            m = by[k] < 0 ? l[-by[k] .. $] : by[k] > 0 ? pad ~ l : l;
-            changed = changed || by[k] != 0;
+            by[k] = cast(ptrdiff_t) m.length - cast(ptrdiff_t) l.length;
+            changed = changed || m != l;
         }
         if (changed == false)
         {
@@ -2360,6 +2393,41 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         place(shifted(a), shifted(c));
         goalX = float.nan;
         reveal = true;
+    }
+
+    /// Last multiple of `tabSpaces` before column `col`, which is above 0.
+    private size_t stopBefore(size_t col)
+    {
+        return (col - 1) / tabSpaces * tabSpaces;
+    }
+
+    /// Delete the blanks before the caret back to the tab stop before, leaving spaces for a tab cut in two.
+    private void unindent()
+    {
+        string own = lines[caret.line][0 .. caret.col];
+        size_t to = stopBefore(columnsOf(own, tabStops));
+        size_t keep = own.length;
+        while (columnsOf(own[0 .. keep], tabStops) > to)
+        {
+            --keep;
+        }
+        replaceRange(TextPos(caret.line, keep), caret,
+            " ".replicate(to - columnsOf(own[0 .. keep], tabStops)), EditKind.deleting);
+    }
+
+    /// Replace `lo .. hi` with blanks to the next multiple of `tabSpaces` columns. With `hardTabs`, spaces of the
+    /// indent right before join the tab.
+    private void insertTab(TextPos lo, TextPos hi)
+    {
+        string l = lines[lo.line];
+        size_t from = lo.col;
+        while (hardTabs && leadingBlanks(l) >= lo.col && from > 0 && l[from - 1] == ' ')
+        {
+            --from;
+        }
+        size_t col = columnsOf(l[0 .. lo.col], tabStops);
+        replaceRange(TextPos(lo.line, from), hi,
+            blanks(columnsOf(l[0 .. from], tabStops), (col / tabSpaces + 1) * tabSpaces), EditKind.typing);
     }
 
     /// Last line of the selection, leaving out a later line it only reaches the start of.
@@ -2509,13 +2577,13 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             {
                 return true;
             }
-            TextPos from = caret != anchor ? lo : ctrl ? wordLeft(caret) : prevPos(caret);
             if (caret == anchor && ctrl == false && tabSpaces > 0 && caret.col > 0
-                && leadingSpaces(lines[caret.line]) >= caret.col)
+                && leadingBlanks(lines[caret.line]) >= caret.col)
             {
-                from = TextPos(caret.line, caret.col - (caret.col - 1) % tabSpaces - 1);
+                unindent();
+                break;
             }
-            replaceRange(from, hi, "", EditKind.deleting);
+            replaceRange(caret != anchor ? lo : ctrl ? wordLeft(caret) : prevPos(caret), hi, "", EditKind.deleting);
             break;
         case Key.delete_:
             if (readOnly)
@@ -2541,7 +2609,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
                 reindent(shift);
                 break;
             }
-            replaceSelection(" ".replicate(tabSpaces - lo.col % tabSpaces), EditKind.typing);
+            insertTab(lo, hi);
             break;
         case Key.a:
             if (ctrl == false)
@@ -2644,12 +2712,16 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         TextPos from = min(caret, anchor);
         char open = c.length == 1 ? openerOf(c[0]) : 0;
         if (tabSpaces > 0 && open != 0 && caret == anchor && caret.col > 0
-            && leadingSpaces(lines[caret.line]) >= caret.col)
+            && leadingBlanks(lines[caret.line]) >= caret.col)
         {
-            ptrdiff_t ind = openerIndent(caret, open, c[0]);
-            if (ind >= 0 && ind < caret.col)
+            ptrdiff_t at = openerLine(caret, open, c[0]);
+            string ind = at < 0 ? null : lines[at][0 .. leadingBlanks(lines[at])];
+            string own = lines[caret.line][0 .. caret.col];
+            if (at >= 0 && columnsOf(ind, tabStops) < columnsOf(own, tabStops))
             {
-                from = TextPos(caret.line, ind);
+                bool same = own.startsWith(ind);
+                from = TextPos(caret.line, same ? ind.length : 0);
+                c = same ? c : ind ~ c;
             }
         }
         replaceRange(from, max(caret, anchor), c, plain ? EditKind.typing : EditKind.other);
@@ -2710,13 +2782,24 @@ private bool notCode(const(TextSpan)[] sp, size_t b)
     return t == Token.str || t == Token.comment;
 }
 
-/// Number of spaces at the start of `l`.
-private size_t leadingSpaces(string l)
+/// Number of spaces and tabs at the start of `l`.
+private size_t leadingBlanks(string l)
 {
     size_t n;
-    while (n < l.length && l[n] == ' ')
+    while (n < l.length && (l[n] == ' ' || l[n] == '\t'))
     {
         ++n;
+    }
+    return n;
+}
+
+/// Columns `s` takes from a line start, one per code point, with tab stops every `tab` columns.
+private size_t columnsOf(string s, size_t tab)
+{
+    size_t n;
+    foreach (char c; s)
+    {
+        n += c == '\t' ? tab - n % tab : (c & 0xC0) != 0x80;
     }
     return n;
 }
@@ -2782,15 +2865,19 @@ private size_t wordEnd(string l, size_t i)
 /// own selection. `textArea(doc, variant: "code", lineNumbers: true, tabSpaces: 4)` for code. `highlighter` colors
 /// the lines of `doc`, see `TextDocument.highlighter`, and `TextDocument.setMarks` underlines errors. Without a
 /// bounded height it grows with its text. `readOnly` keeps selection and copying. `enabled` greys it out and stops
-/// input when false.
+/// input when false. Tabs in the text reach to stops `tabWidth` columns apart, by default `tabSpaces`, and
+/// `hardTabs` indents with them.
 TextArea textArea(TextDocument doc, string placeholder = null, bool wrap = false, bool readOnly = false,
     int tabSpaces = 0, bool lineNumbers = false, string variant = null, Highlighter highlighter = null,
-    bool delegate() enabled = null, string tooltip = null, string accessName = null)
+    bool delegate() enabled = null, string tooltip = null, string accessName = null, int tabWidth = 0,
+    bool hardTabs = false)
 {
     TextArea a = new TextArea(doc, placeholder, variant);
     a.wrap = wrap;
     a.readOnly = readOnly;
     a.tabSpaces = tabSpaces;
+    a.tabWidth = tabWidth;
+    a.hardTabs = hardTabs;
     a.lineNumbers = lineNumbers;
     a.setTooltip(tooltip);
     a.accessName = accessName;
@@ -2810,7 +2897,8 @@ TextArea textArea(TextDocument doc, string placeholder = null, bool wrap = false
 /// belongs to the current owner.
 TextArea textArea(Signal!string value, string placeholder = null, bool wrap = false, bool readOnly = false,
     int tabSpaces = 0, bool lineNumbers = false, string variant = null, Highlighter highlighter = null,
-    bool delegate() enabled = null, string tooltip = null, string accessName = null)
+    bool delegate() enabled = null, string tooltip = null, string accessName = null, int tabWidth = 0,
+    bool hardTabs = false)
 {
     TextDocument doc = new TextDocument(value.peek);
     bool loading;
@@ -2831,7 +2919,7 @@ TextArea textArea(Signal!string value, string placeholder = null, bool wrap = fa
         }
     });
     return textArea(doc, placeholder, wrap, readOnly, tabSpaces, lineNumbers, variant, highlighter, enabled,
-        tooltip, accessName);
+        tooltip, accessName, tabWidth, hardTabs);
 }
 
 // Typing across lines, auto indent, the goal column, word and line deletion, undo merging, the clipboard,
@@ -2975,6 +3063,75 @@ unittest
     a.select(TextPos(0, 3), TextPos(0, 3));
     h.injectKey(Key.backspace);
     assert(v.peek == "a  1;\n\n      b();\nc", "one character after text");
+}
+
+// Hard tabs: kept in the text, shown to the tab stops, and made by Tab, Enter and indenting with `hardTabs`.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextDocument d = new TextDocument("all:\n\tcc x.c\n");
+    TextArea a = textArea(d, variant: "code", tabSpaces: 4, hardTabs: true);
+    h.setRoot(column()(a));
+    h.frame();
+    h.setFocus(a);
+    float four = a.shapes[1].run.caretX(1);
+    assert(d.text == "all:\n\tcc x.c\n" && four > 0);
+
+    a.select(TextPos(1, 7), TextPos(1, 7));
+    h.injectKey(Key.enter);
+    h.injectKey(Key.tab);
+    h.injectText("if {");
+    h.injectKey(Key.enter);
+    assert(d.line(2) == "\t\tif {" && d.line(3) == "\t\t\t", "Enter keeps tabs and adds one after an opener");
+    h.injectText("}");
+    assert(d.line(3) == "\t\t}", "the closer meets its opener");
+    h.injectKey(Key.tab, Mod.shift);
+    assert(d.line(3) == "\t}" && a.caret == TextPos(3, 2), "outdent drops a tab");
+    h.injectKey(Key.home);
+    assert(a.caret == TextPos(3, 1), "Home goes past the tab");
+    h.injectKey(Key.backspace);
+    assert(d.line(3) == "}" && a.caret == TextPos(3, 0));
+
+    d.load("ab\n    x\n\ty");
+    a.select(TextPos(0, 2), TextPos(0, 2));
+    h.injectKey(Key.tab);
+    assert(d.line(0) == "ab\t", "one tab to the stop");
+    a.select(TextPos(1, 4), TextPos(2, 1));
+    h.injectKey(Key.tab);
+    assert(d.line(1) == "\t\tx" && d.line(2) == "\t\ty", "a changed indent turns into tabs");
+    assert(a.anchor == TextPos(1, 2) && a.caret == TextPos(2, 2), "the selection stays on its characters");
+    h.injectKey('z', Mod.ctrl);
+    assert(d.text == "ab\t\n    x\n\ty", "one undo step");
+
+    a.hardTabs = false;
+    a.select(TextPos(2, 1), TextPos(2, 1));
+    h.injectKey(Key.tab);
+    assert(d.line(2) == "\t    y", "Tab inserts spaces from the tab stop");
+    h.injectKey(Key.tab, Mod.shift);
+    assert(d.line(2) == "    y", "and a changed indent into spaces");
+
+    // Indents half a tab wide.
+    a.hardTabs = true;
+    d.load("\tz\n");
+    h.frame();
+    a.setTabWidth(8);
+    h.frame();
+    assert(a.shapes[0].run.caretX(1) == four * 2, "shown wider");
+    a.select(TextPos(0, 1), TextPos(0, 1));
+    h.injectKey(Key.backspace);
+    assert(d.line(0) == "    z" && a.caret == TextPos(0, 4), "half a tab left as spaces");
+    h.injectKey(Key.tab);
+    assert(d.line(0) == "\tz" && a.caret == TextPos(0, 1), "and joined again");
+    h.injectKey(Key.tab);
+    assert(d.line(0) == "\t    z");
 }
 
 // Brackets with tabSpaces: Enter after an opener indents a level and puts a closer after the caret on its own
