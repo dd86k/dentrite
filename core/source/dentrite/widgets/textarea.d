@@ -839,7 +839,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         {
             row.first = ls[k].first;
             row.last = ls[k].last;
-            row.start = k == 0 ? 0 : r.clusters[row.first];
+            row.start = k == 0 ? 0 : row.first < r.clusters.length ? r.clusters[row.first] : r.text.length;
             row.end = k + 1 < ls.length ? r.clusters[row.last] : r.text.length;
             row.x0 = ls[k].x0;
             float size = l.size;
@@ -3349,6 +3349,48 @@ unittest
     assert(a.scrollY == 5);
     h.injectWheel(p0, 5, 30);
     assert(a.scrollY == 10, "a diagonal scroll keeps its vertical part");
+}
+
+// A last space that does not fit starts an empty row holding the caret, and typing goes on there.
+unittest
+{
+    import dentrite.containers : CrossAlign, column, sized;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextArea a = textArea(signal(""), wrap: true, variant: "code");
+    h.setRoot(column(cross: CrossAlign.start)(sized(w: 120, h: 160)(a)));
+    h.setFocus(a);
+    h.frame();
+    size_t n;
+    while (a.rows.length == 1)
+    {
+        h.injectText("a");
+        h.frame();
+        ++n;
+    }
+    h.injectKey(Key.backspace);
+    h.frame();
+    --n;
+    assert(a.rows.length == 1, "a full row");
+    h.injectText(" ");
+    h.frame();
+    assert(a.rows.length == 2 && a.rows[0].end == n);
+    assert(a.rows[1].start == n + 1 && a.rows[1].end == n + 1);
+    assert(a.rowOf(a.caret) == 1 && a.xOf(a.caret, 1) == 0);
+    h.injectKey(Key.up);
+    assert(a.caret == TextPos(0, 0));
+    h.injectKey(Key.down);
+    assert(a.caret == TextPos(0, n + 1));
+    h.injectText("b");
+    h.frame();
+    assert(a.rows.length == 2 && a.rows[1].start == n + 1 && a.rows[1].end == n + 2);
 }
 
 // A word wider than the area is cut into rows that share the position at each cut. The caret there shows at the
