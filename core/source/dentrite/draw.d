@@ -299,9 +299,9 @@ struct Tessellator
     float ppp = 1;       /// physical pixels per logical pixel
     TextSystem text;     /// text system holding the glyph atlas, null for no text
     private FrameMesh m; /// output
-    private Vertex[] vs; /// vertex memory of `m`, `nv` of them used
+    private Vertex[] vs; /// vertex buffer reused for every mesh, `nv` of them used
     private size_t nv;   /// vertices written
-    private uint[] ix;   /// index memory of `m`, `ni` of them used
+    private uint[] ix;   /// index buffer reused for every mesh, `ni` of them used
     private size_t ni;   /// indices written
     private PixelRect[] clips; /// clip stack
     private Point[] scratch;   /// path buffer
@@ -331,18 +331,12 @@ struct Tessellator
     {
         m = mesh;
         m.clear();
-        vs = m.vertexStore;
-        ix = m.indexStore;
         nv = 0;
         ni = 0;
         scope (exit)
         {
-            m.vertexStore = vs;
-            m.indexStore = ix;
-            m.vertices = vs[0 .. nv];
-            m.indices = ix[0 .. ni];
-            vs = null;
-            ix = null;
+            m.vertices = stored(m.vertexStore, vs[0 .. nv]);
+            m.indices = stored(m.indexStore, ix[0 .. ni]);
         }
         clips.length = 0;
         clips.assumeSafeAppend();
@@ -920,6 +914,20 @@ private T[] grown(T)(T[] a, size_t used)
     return n;
 }
 
+/// Copies `a` into `store` and returns the copy. A `store` too small is replaced, the first time by an exact fit,
+/// later with a quarter to spare as the layer is known to change.
+private T[] stored(T)(ref T[] store, const T[] a)
+{
+    import std.array : uninitializedArray;
+
+    if (store.length < a.length)
+    {
+        store = uninitializedArray!(T[])(store.length == 0 ? a.length : a.length + a.length / 4);
+    }
+    store[0 .. a.length] = a;
+    return store[0 .. a.length];
+}
+
 /// Cosine and sine of every corner point for `segments` steps per quarter turn, clockwise from the top left
 /// corner. Computed once per segment count.
 private const(double[2])[] cornerTurns(int segments)
@@ -1371,6 +1379,30 @@ unittest
     assert(m.batches[2].image is b && m.batches[3].image is null);
     assert(m.vertices[12] == Vertex(20, 0, 1, 0, white.premul));
     assert(m.vertices[14] == Vertex(36, 8, 3, 2, white.premul));
+}
+
+// Meshes made by one tessellator keep their own memory, an exact fit until they grow.
+unittest
+{
+    DrawList one;
+    one.rect(Rect(0, 0, 10, 10), Color(255, 255, 255, 255));
+    DrawList two;
+    two.rect(Rect(20, 0, 10, 10), Color(255, 255, 255, 255));
+    two.rect(Rect(40, 0, 10, 10), Color(255, 255, 255, 255));
+    FrameMesh a = new FrameMesh;
+    FrameMesh b = new FrameMesh;
+    Tessellator t;
+    t.run(one, a, 100, 100);
+    Vertex[] before = a.vertices.dup;
+    t.run(two, b, 100, 100);
+    assert(a.vertices == before, "not overwritten by the next mesh");
+    assert(a.vertexStore.length == 8 && b.vertexStore.length == 16);
+    t.run(two, a, 100, 100);
+    assert(a.vertices == b.vertices && a.indices == b.indices);
+    assert(a.vertexStore.length == 20, "a quarter to spare");
+    const(Vertex)* at = a.vertices.ptr;
+    t.run(one, a, 100, 100);
+    assert(a.vertices == before && a.vertices.ptr is at, "memory kept when shrinking");
 }
 
 // Composing keeps the image of every batch, so a layer's atlas and image batches stay apart.
