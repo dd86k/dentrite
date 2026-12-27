@@ -37,7 +37,7 @@ Design: path C of `research/report.html`, section 11.
 
 ## Status
 
-- No releases yet, the API can change.
+- 0.x versions: the API can change between minor versions.
 - Only Linux and Windows have been tested.
 
 ## Documentation
@@ -76,8 +76,8 @@ cd examples/debugger && dub        # build and run debugger example
 As a dependency:
 
 ```sdl
-dependency "dentrite" path="path/to/dentriteui"        # everything
-dependency "dentrite:core" path="path/to/dentriteui"   # custom platform or headless
+dependency "dentrite" version="~>0.1.0"        # everything
+dependency "dentrite:core" version="~>0.1.0"   # custom platform or headless
 ```
 
 Bindings are hand-written `extern(C)` in `*/source/dentrite/c/`, no ImportC (finicky

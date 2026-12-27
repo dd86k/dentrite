@@ -290,8 +290,9 @@ struct Line
 
 /// Lines of `run` no wider than `maxWidth` physical pixels. A line breaks at `\n` or `\r\n`, after its last space, else
 /// after its last `/`, `\`, `_` or `-`, else between two characters. A character with its accents stays whole, so a
-/// single one wider than the width overflows.
-Line[] wrap(const ShapedRun run, float maxWidth)
+/// single one wider than the width overflows. Spaces ending the text make no line of their own, unless
+/// `keepSpaces`, for a caret after them.
+Line[] wrap(const ShapedRun run, float maxWidth, bool keepSpaces = false)
 {
     Line[] lines;
     size_t n = run.glyphs.length;
@@ -333,6 +334,12 @@ Line[] wrap(const ShapedRun run, float maxWidth)
         return run.clusters[i] != run.clusters[i - 1];
     }
 
+    size_t stop = n; // end of the glyphs that can start a line
+    while (keepSpaces == false && stop > 0 && space(stop - 1))
+    {
+        --stop;
+    }
+
     size_t first;
     /// Ends the current line before glyph `end` and starts the next at `next`.
     void cut(size_t end, size_t next)
@@ -344,7 +351,7 @@ Line[] wrap(const ShapedRun run, float maxWidth)
     size_t lastSpace = size_t.max;
     size_t lastSep = size_t.max;
     bool soft; // the current line follows a break at a space
-    foreach (size_t i; 0 .. n)
+    foreach (size_t i; 0 .. stop)
     {
         if (charOf(i) == '\r' && i + 1 < n && charOf(i + 1) == '\n')
         {
@@ -409,7 +416,8 @@ Line[] wrap(const ShapedRun run, float maxWidth)
     {
         --end;
     }
-    lines ~= Line(first, n, startOf(first), startOf(end) - startOf(first));
+    size_t last = startOf(n) - startOf(first) > maxWidth ? stop : n;
+    lines ~= Line(first, last, startOf(first), startOf(end) - startOf(first));
     return lines;
 }
 
@@ -1717,6 +1725,19 @@ unittest
     assert(cut(t.shape(FontKind.mono, 13, "ab cd\nef"), adv, 4) == ["ab", "cd", "ef"]);
     assert(cut(t.shape(FontKind.mono, 13, "abc  \nef"), adv, 3) == ["abc", "ef"]);
     assert(wrap(t.shape(FontKind.mono, 13, "ab  \nc"), float.infinity)[0].width == adv * 2);
+
+    // Spaces ending the text make no line, unless kept.
+    foreach (string s; ["abcd ", "abcd  ", "abcd           "])
+    {
+        ShapedRun spaced = t.shape(FontKind.mono, 13, s);
+        ls = wrap(spaced, adv * 4);
+        assert(ls.length == 1 && ls[0].last == 4 && ls[0].width == adv * 4);
+        assert(wrap(spaced, adv * 4, true).length > 1);
+        assert(wrap(spaced, adv * 20)[0].last == s.length, "spaces that fit stay on the line");
+    }
+    assert(cut(t.shape(FontKind.mono, 13, "ab cd "), adv, 2) == ["ab", "cd"]);
+    assert(wrap(t.shape(FontKind.mono, 13, "ab\n     "), adv * 2).length == 2, "a blank line after a break stays");
+    assert(wrap(t.shape(FontKind.mono, 13, "     "), adv * 2).length == 1);
 
     // The `\r` of a `\r\n` is on no line and never wraps.
     assert(cut(t.shape(FontKind.mono, 13, "ab\r\ncd"), adv, 2) == ["ab", "cd"]);

@@ -18,7 +18,7 @@ dub build -c static    # all three linked in, Linux and Windows
 there by `rdmd tools/deps.d --sdl3 --freetype --harfbuzz`. Windows needs
 `--freetype --harfbuzz` for either configuration.
 
-With dentrite from git, its folder is in dub's package cache, one per commit.
+A dentrite release is in dub's package cache, one folder per version.
 To keep the libraries in one place, build them with `--out DIR` and add the
 path to the `static` configuration:
 
@@ -29,7 +29,7 @@ lflags "/LIBPATH:$PACKAGE_DIR/libs" platform="windows"
 
 ## Copying it
 
-- Replace `path="../.."` with the git line commented above it.
+- Replace `path="../.."` with the `version` line commented above it.
 - Point `stringImportPaths` at a folder with your fonts, and their names in
   `source/app.d`.
 - The dependency is `dentrite:sdl3`, not `dentrite`: dub applies

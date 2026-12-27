@@ -832,7 +832,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             return;
         }
         ShapedRun r = l.run;
-        Line[] ls = wrap ? .wrap(r, wrapW) : [Line(0, r.glyphs.length)];
+        Line[] ls = wrap ? .wrap(r, wrapW, keepSpaces: true) : [Line(0, r.glyphs.length)];
         l.cut = new Row[ls.length];
         l.cutWidth = wrapW;
         foreach (size_t k, ref Row row; l.cut)
