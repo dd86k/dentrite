@@ -489,7 +489,16 @@ final class Table(K, T) : Node, DragScroller
         fling.next(this, &coast);
     }
 
-    /// Thumb dragging, track clicks and content drags.
+    /// Scrolls so the left end of the thumb is at window x `left`, as near as the track allows.
+    private void thumbTo(float left)
+    {
+        Rect b = bounds;
+        ScrollStyle s = tree.style!ScrollStyle();
+        float track = size.w - thumb(b.pos, s).w;
+        scrollXTo(track > 0 ? (left - b.x) / track * maxScrollX : 0);
+    }
+
+    /// Thumb dragging and content drags. A press on the track centers the thumb on the pointer and drags it.
     override bool onPointer(ref const PointerEvent e)
     {
         if (fling.held)
@@ -523,10 +532,10 @@ final class Table(K, T) : Node, DragScroller
             {
                 return false;
             }
-            if (t.contains(e.pos) == false)
+            if (e.pos.x < t.x || e.pos.x >= t.right)
             {
-                scrollXTo(scrollX + (e.pos.x < t.x ? -size.w : size.w));
-                return true;
+                thumbTo(e.pos.x - t.w / 2);
+                t = thumb(b.pos, s);
             }
             dragging = true;
             grabX = e.pos.x - t.x;
@@ -535,8 +544,7 @@ final class Table(K, T) : Node, DragScroller
         case PointerKind.move:
             if (dragging)
             {
-                float track = size.w - t.w;
-                scrollXTo(track > 0 ? (e.pos.x - grabX - b.x) / track * maxScrollX : 0);
+                thumbTo(e.pos.x - grabX);
             }
             return dragging;
         case PointerKind.up:
@@ -1403,6 +1411,15 @@ unittest
     h.injectWheel(Point(150, 60), 0, 500);
     h.frame();
     assert(t.scrolledX == 140, "clamped to the overflow");
+
+    Point bar = Point(5, t.bounds.bottom - 4);
+    h.inject(PointerKind.move, bar);
+    h.inject(PointerKind.down, bar);
+    assert(t.scrolledX == 0, "a press on the start of the track goes there");
+    h.inject(PointerKind.move, bar + Point(500, 0));
+    h.inject(PointerKind.up, bar + Point(500, 0));
+    h.frame();
+    assert(t.scrolledX == 140, "and drags on from there");
 
     Rect r0 = t.list.children[0].bounds;
     drag(Point(150, r0.y + 5), Point(150, r0.y + 5));

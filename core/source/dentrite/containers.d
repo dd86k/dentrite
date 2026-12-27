@@ -1367,7 +1367,15 @@ final class ScrollView : Node, DragScroller
         fling.next(this, &coast);
     }
 
-    /// Thumb dragging, track clicks and content drags.
+    /// Scrolls so the top of the thumb is at window y `top`, as near as the track allows.
+    private void thumbTo(float top)
+    {
+        Rect b = bounds;
+        float track = size.h - thumb(b.pos, tree.style!ScrollStyle()).h;
+        scrollTo(track > 0 ? (top - b.y) / track * maxScroll : 0);
+    }
+
+    /// Thumb dragging and content drags. A press on the track centers the thumb on the pointer and drags it.
     override bool onPointer(ref const PointerEvent e)
     {
         ScrollStyle s = tree.style!ScrollStyle();
@@ -1376,18 +1384,14 @@ final class ScrollView : Node, DragScroller
         switch (e.kind)
         {
         case PointerKind.down:
-            if (t.empty)
+            if (t.empty || e.pos.x < b.right - s.width - 4)
             {
                 return false;
             }
-            if (t.contains(e.pos) == false)
+            if (e.pos.y < t.y || e.pos.y >= t.bottom)
             {
-                if (e.pos.x < b.right - s.width - 4)
-                {
-                    return false;
-                }
-                scrollTo(scrollY + (e.pos.y < t.y ? -size.h : size.h));
-                return true;
+                thumbTo(e.pos.y - t.h / 2);
+                t = thumb(b.pos, s);
             }
             dragging = true;
             grabY = e.pos.y - t.y;
@@ -1401,9 +1405,7 @@ final class ScrollView : Node, DragScroller
             }
             if (dragging)
             {
-                float track = size.h - t.h;
-                float top = e.pos.y - grabY - b.y;
-                scrollTo(track > 0 ? top / track * maxScroll : 0);
+                thumbTo(e.pos.y - grabY);
                 return true;
             }
             return false;
@@ -1688,7 +1690,8 @@ unittest
     assert(f.catchAt(Point(0, 0), t) && f.held && f.coasting == false);
 }
 
-// A press on the content bubbling up to the view does not page it, only a press in the scrollbar strip does.
+// A press on the content bubbling up to the view does not scroll it, only a press in the scrollbar strip does.
+// That one centers the thumb on the pointer, stops at the ends, and drags on from there.
 unittest
 {
     Node[] rows;
@@ -1704,8 +1707,19 @@ unittest
     e.button = 1;
     e.pos = Point(100, 50);
     assert(sv.onPointer(e) == false && sv.scrollY == 0);
-    e.pos = Point(199, 90);
-    assert(sv.onPointer(e) && sv.scrollY == 100);
+    e.pos = Point(199, 50);
+    assert(sv.onPointer(e) && sv.scrollY == 450, "halfway");
+    e.kind = PointerKind.move;
+    e.pos = Point(199, 69);
+    assert(sv.onPointer(e) && sv.scrollY == 675, "19 of the 76 px the thumb can move");
+    e.kind = PointerKind.up;
+    sv.onPointer(e);
+    e.kind = PointerKind.down;
+    e.pos = Point(199, 2);
+    assert(sv.onPointer(e) && sv.scrollY == 0, "stops at the top");
+    e.kind = PointerKind.move;
+    e.pos = Point(199, 21);
+    assert(sv.onPointer(e) && sv.scrollY == 225, "a drag from the end moves at once");
 }
 
 // A squeeze shows the first child whose ranges hold the offered size, bounds included, with a plain child as the

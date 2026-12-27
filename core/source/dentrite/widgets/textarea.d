@@ -1095,6 +1095,26 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return Rect(t[0] + (t[1] - w) * scrollX / most, origin.y + size.h - ss.width - 2, w, ss.width);
     }
 
+    /// Scrolls so the top of the thumb is at window y `top`, as near as the track allows.
+    private void thumbTo(float top, const ref ScrollStyle ss, const ref TextAreaStyle s)
+    {
+        Rect b = bounds;
+        float room = track(ss) - thumb(b.pos, ss, s).h;
+        float most = maxScrollY(size.h - s.padY * 2);
+        scrollY = room > 0 ? clamp((top - b.y - 2) / room * most, 0, most) : 0;
+        markNeedsPaint();
+    }
+
+    /// Scrolls so the left end of the sideways thumb is at window x `left`, as near as the track allows.
+    private void sideThumbTo(float left, const ref ScrollStyle ss, const ref TextAreaStyle s)
+    {
+        Point o = bounds.pos;
+        float[2] st = sideTrack(o, ss, s);
+        float room = st[1] - sideThumb(o, ss, s).w;
+        scrollX = room > 0 ? clamp((left - st[0]) / room * maxScrollX, 0, maxScrollX) : 0;
+        markNeedsPaint();
+    }
+
     /// Box, gutter, selection, rows in view, caret and scroll thumb.
     override void paint(ref PaintContext ctx, Point origin)
     {
@@ -1908,31 +1928,26 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             if (sth.empty == false && e.pos.y >= bounds.bottom - ss.width - 4 && e.pos.x >= st[0]
                 && e.pos.x < st[0] + st[1])
             {
-                if (sth.contains(e.pos))
+                if (e.pos.x < sth.x || e.pos.x >= sth.right)
                 {
-                    sideThumbHeld = true;
-                    grabX = e.pos.x - sth.x;
+                    sideThumbTo(e.pos.x - sth.w / 2, ss, s);
+                    sth = sideThumb(bounds.pos, ss, s);
                 }
-                else
-                {
-                    scrollX += e.pos.x < sth.x ? -textWidth : textWidth;
-                }
+                sideThumbHeld = true;
+                grabX = e.pos.x - sth.x;
                 markNeedsPaint();
                 return true;
             }
             Rect th = thumb(bounds.pos, ss, s);
             if (th.empty == false && e.pos.x >= bounds.right - ss.width - 4)
             {
-                if (th.contains(e.pos))
+                if (e.pos.y < th.y || e.pos.y >= th.bottom)
                 {
-                    thumbHeld = true;
-                    grabY = e.pos.y - th.y;
+                    thumbTo(e.pos.y - th.h / 2, ss, s);
+                    th = thumb(bounds.pos, ss, s);
                 }
-                else
-                {
-                    float page = size.h - s.padY * 2;
-                    scrollY += e.pos.y < th.y ? -page : page;
-                }
+                thumbHeld = true;
+                grabY = e.pos.y - th.y;
                 markNeedsPaint();
                 return true;
             }
@@ -1980,20 +1995,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             }
             if (thumbHeld)
             {
-                Rect th = thumb(bounds.pos, ss, s);
-                float room = track(ss) - th.h;
-                float viewH = size.h - s.padY * 2;
-                scrollY = room > 0 ? (e.pos.y - grabY - bounds.y - 2) / room * maxScrollY(viewH) : 0;
-                markNeedsPaint();
+                thumbTo(e.pos.y - grabY, ss, s);
                 return true;
             }
             if (sideThumbHeld)
             {
-                Rect sth = sideThumb(bounds.pos, ss, s);
-                float[2] st = sideTrack(bounds.pos, ss, s);
-                float room = st[1] - sth.w;
-                scrollX = room > 0 ? clamp((e.pos.x - grabX - st[0]) / room * maxScrollX, 0, maxScrollX) : 0;
-                markNeedsPaint();
+                sideThumbTo(e.pos.x - grabX, ss, s);
                 return true;
             }
             if (dragging || grab.follow(e.pos, bounds, s.dragStart))
@@ -3286,7 +3293,22 @@ unittest
     h.inject(PointerKind.down, track);
     h.inject(PointerKind.up, track);
     h.frame();
-    assert(a.scrollX < a.maxScrollX, "a press on the track pages back");
+    assert(a.scrollX == 0, "a press on the start of the track goes there");
+    float[2] st = a.sideTrack(a.bounds.pos, ss, s);
+    track.x = st[0] + st[1] / 2;
+    h.inject(PointerKind.down, track);
+    assert(abs(a.scrollX - a.maxScrollX / 2) < 1, "a press halfway goes halfway");
+    h.inject(PointerKind.move, track + Point(1000, 0));
+    h.inject(PointerKind.up, track + Point(1000, 0));
+    assert(a.scrollX == a.maxScrollX, "and drags on from there");
+
+    Rect vt = a.thumb(a.bounds.pos, ss, s);
+    Point low = Point(a.bounds.right - 3, a.bounds.y + 2 + a.track(ss) - 1);
+    assert(vt.empty == false && vt.contains(low) == false);
+    h.inject(PointerKind.down, low);
+    h.inject(PointerKind.up, low);
+    h.frame();
+    assert(a.scrollY == a.maxScrollY(a.size.h - s.padY * 2), "the vertical track too");
     h.inject(PointerKind.move, Point(a.bounds.right - 3, a.bounds.y + 10));
     assert(a.cursor == CursorShape.arrow, "and over the vertical bar");
     h.inject(PointerKind.move, mid);
