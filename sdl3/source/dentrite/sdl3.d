@@ -1024,6 +1024,12 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         SDL_SetHint("SDL_IME_IMPLEMENTED_UI", "composition");
         // NOTE: else closing the window also sends a quit, which `Host.onCloseRequest` cannot cancel.
         SDL_SetHint("SDL_QUIT_ON_LAST_WINDOW_CLOSE", "0");
+        // NOTE: else the click that focuses a window is dropped. On macOS that is the convention.
+        version (OSX) {}
+        else
+        {
+            SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+        }
         enforce(SDL_Init(SDL_INIT_VIDEO), "SDL_Init: " ~ error());
         wakeEvent = SDL_RegisterEvents(3);
         accessEvent = wakeEvent + 1;
