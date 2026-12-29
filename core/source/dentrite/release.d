@@ -2,4 +2,4 @@
 module dentrite.release;
 
 /// Library version, semver without a leading `v`.
-enum string DENTRITE_VERSION = "0.1.0";
+enum string DENTRITE_VERSION = "0.1.1";
