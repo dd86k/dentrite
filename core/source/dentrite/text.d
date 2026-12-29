@@ -13,6 +13,7 @@ module dentrite.text;
 import core.stdc.config : c_long;
 import dentrite.c.freetype;
 import dentrite.c.harfbuzz;
+import dentrite.geom : Rect;
 import dentrite.image : Image;
 import std.algorithm.comparison : max, min;
 import std.array : uninitializedArray;
@@ -610,7 +611,7 @@ final class GlyphAtlas
             size_t at = (cast(size_t)(s.y + row) * width + s.x) * 4;
             colors.pixels[at .. at + w * 4] = rgba[row * w * 4 .. (row + 1) * w * 4];
         }
-        colors.changed();
+        colors.changed(Rect(s.x, s.y, w, h));
         return s;
     }
 

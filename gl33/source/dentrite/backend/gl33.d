@@ -1,7 +1,7 @@
 /// OpenGL 3.3 core backend: draws a `FrameMesh` with one shader, the glyph atlas texture and a texture per image.
 ///
 /// Every mesh a frame draws from, normally one per layer, keeps its own buffers until it is not drawn for
-/// `keepFrames` frames, and is uploaded again only when its revision changes.
+/// `keepFrames` frames, and is uploaded again only when its revision changes. Images upload only what changed.
 ///
 /// Blending is premultiplied, in the framebuffer's gamma space, as egui's GL backend does.
 /// Custom draw batches get the GL context as is and the renderer restores its own state after.
@@ -93,9 +93,9 @@ GLuint linkProgram(string vs, string fs)
 /// Texture of an image and what it holds.
 private struct ImageTexture
 {
-    GLuint id;     /// texture
-    uint revision; /// image revision uploaded
-    ulong used;    /// frame it was last drawn in
+    GLuint id;      /// texture
+    ulong revision; /// image revision uploaded
+    ulong used;     /// frame it was last drawn in
 }
 
 /// Buffers of a mesh and what they hold.
@@ -354,7 +354,7 @@ final class GL33Renderer : Renderer
         bufferBytes -= b.bytes;
     }
 
-    /// Texture of `img`, uploaded if new or changed.
+    /// Texture of `img`, uploaded if new, or the areas that changed.
     private GLuint imageTexture(Image img)
     {
         ImageTexture* t = img in images;
@@ -381,9 +381,15 @@ final class GL33Renderer : Renderer
             glBindTexture(GL_TEXTURE_2D, t.id);
             bound = t.id;
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, img.width);
+            img.areasSince(t.revision, (Rect r) {
+                int x = cast(int) r.x;
+                int y = cast(int) r.y;
+                glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, cast(int) r.w, cast(int) r.h, GL_RGBA, GL_UNSIGNED_BYTE,
+                    img.pixels.ptr + (cast(size_t) y * img.width + x) * 4);
+            });
+            // NOTE: custom draws upload with the default row length
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.width, img.height, GL_RGBA, GL_UNSIGNED_BYTE,
-                img.pixels.ptr);
             t.revision = img.revision;
         }
         t.used = frame;

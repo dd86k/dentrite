@@ -151,7 +151,8 @@ final class ImageView : Node
 
 /// Retained picture following `image`: `imageView(() => thumb.get, Fit.cover)`. `density` is image pixels per
 /// logical pixel, 2 for a picture made for a 2x display. Unnamed pictures stay out of the accessibility tree.
-/// NOTE: after changing pixels in place, call `Image.changed` and `markNeedsPaint` on the view.
+/// NOTE: after changing pixels in place, call `Image.changed`, with the area if small, and `markNeedsPaint` on the
+/// view.
 ImageView imageView(Image delegate() image, Fit fit = Fit.contain, float density = 1,
     Color tint = Color(255, 255, 255, 255), string accessName = null)
 {

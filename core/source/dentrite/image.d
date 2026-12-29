@@ -5,8 +5,12 @@
 /// disposing.
 module dentrite.image;
 
-import dentrite.geom : Size;
+import dentrite.geom : Rect, Size, intersect;
 import std.algorithm.comparison : min;
+import std.math : ceil, floor;
+
+/// Side of the square tiles `Image` tracks changes in, in pixels.
+private enum int tileSide = 64;
 
 /// Picture with a fixed size. Change pixels in place, then call `changed` and repaint what shows it.
 final class Image
@@ -14,7 +18,9 @@ final class Image
     ubyte[] pixels;         /// premultiplied R, G, B, A bytes, rows top first, no padding
     immutable int width;    /// pixels across
     immutable int height;   /// pixels down
-    private uint revision_; /// bumped by `changed`
+    private ulong revision_; /// bumped by `changed`
+    private ulong whole;    /// revision of the last change to the whole image
+    private ulong[] tiles;  /// revision each tile last changed in, row by row, null before the first partial change
 
     /// Transparent image of `w` by `h` pixels.
     this(int w, int h)
@@ -77,13 +83,97 @@ final class Image
     /// Tells renderers the pixels changed, so they upload them again.
     void changed()
     {
-        ++revision_;
+        whole = ++revision_;
     }
 
-    /// Times `changed` was called, for renderers.
-    uint revision() const
+    /// Tells renderers the pixels in `area` changed, so they upload only the tiles it touches. In image pixels,
+    /// clipped to the image.
+    void changed(Rect area)
+    {
+        Rect r = intersect(area, Rect(0, 0, width, height));
+        if (r.empty)
+        {
+            return;
+        }
+        ++revision_;
+        int across = tileCount(width);
+        if (tiles is null)
+        {
+            tiles = new ulong[cast(size_t) across * tileCount(height)];
+        }
+        int left = cast(int) floor(r.x) / tileSide;
+        int right = tileCount(cast(int) ceil(r.right));
+        foreach (size_t y; cast(int) floor(r.y) / tileSide .. tileCount(cast(int) ceil(r.bottom)))
+        {
+            tiles[y * across + left .. y * across + right] = revision_;
+        }
+    }
+
+    /// Changes so far, for renderers.
+    ulong revision() const
     {
         return revision_;
+    }
+
+    /// Calls `fn` with each area changed after revision `since`, for renderers. In whole pixels, none overlap.
+    void areasSince(ulong since, scope void delegate(Rect) fn) const
+    {
+        if (whole > since)
+        {
+            fn(Rect(0, 0, width, height));
+            return;
+        }
+        if (tiles is null)
+        {
+            return;
+        }
+        int across = tileCount(width);
+        // open area, in tiles
+        int left;
+        int top;
+        int right;
+        int bottom;
+
+        /// Pass the open area to `fn`, if any.
+        void flush()
+        {
+            if (right > left)
+            {
+                int x = left * tileSide;
+                int y = top * tileSide;
+                fn(Rect(x, y, min(right * tileSide, width) - x, min(bottom * tileSide, height) - y));
+            }
+        }
+
+        foreach (int y; 0 .. tileCount(height))
+        {
+            const(ulong)[] row = tiles[cast(size_t) y * across .. cast(size_t)(y + 1) * across];
+            int x;
+            while (x < across)
+            {
+                if (row[x] <= since)
+                {
+                    ++x;
+                    continue;
+                }
+                int start = x;
+                while (x < across && row[x] > since)
+                {
+                    ++x;
+                }
+                if (start == left && x == right && y == bottom)
+                {
+                    ++bottom;
+                    continue;
+                }
+                flush();
+                left = start;
+                top = y;
+                right = x;
+                bottom = y + 1;
+            }
+        }
+        flush();
     }
 
     /// Sets pixel `x, y` to straight alpha `r, g, b, a`, for generated images.
@@ -121,12 +211,58 @@ unittest
     assert(img.pixels == [128, 64, 0, 128, 10, 20, 30, 255]);
     Image same = Image.fromPremultiplied(rows, 1, 2, 8);
     assert(same.pixels == [255, 128, 0, 128, 10, 20, 30, 255]);
-    uint r = img.revision;
+    ulong r = img.revision;
     img.set(0, 0, 255, 255, 255, 0);
     img.changed();
     assert(img.pixels[0 .. 4] == [0, 0, 0, 0] && img.revision == r + 1);
     img.set(0, 1, 100, 50, 0, 128);
     assert(img.straight() == [0, 0, 0, 0, 100, 50, 0, 128]);
+}
+
+/// Partial changes: repaint a brush dab without uploading the whole canvas.
+unittest
+{
+    Image canvas = new Image(1024, 1024);
+    canvas.set(500, 300, 255, 0, 0, 255);
+    canvas.changed(Rect(500, 300, 1, 1));
+}
+
+// Changed areas are whole tiles clipped to the image, joined where they line up, and counted from any revision.
+unittest
+{
+    Image img = new Image(200, 150);
+
+    /// Areas changed after `since`.
+    Rect[] areas(ulong since)
+    {
+        Rect[] all;
+        img.areasSince(since, (Rect r) { all ~= r; });
+        return all;
+    }
+
+    img.changed(Rect(-10, -10, 5, 5));
+    img.changed(Rect(200, 0, 5, 5));
+    img.changed(Rect(10, 10, 0, 5));
+    assert(img.revision == 0 && areas(0) == [], "nothing inside the image");
+    img.changed(Rect(63, 0, 1, 64));
+    assert(areas(0) == [Rect(0, 0, 64, 64)], "edges excluded");
+    img.changed(Rect(190, 140, 50, 50));
+    assert(areas(0) == [Rect(0, 0, 64, 64), Rect(128, 128, 72, 22)]);
+    assert(areas(1) == [Rect(128, 128, 72, 22)] && areas(2) == [], "only what is newer");
+    img.changed(Rect(63.5, 63.5, 1, 1));
+    assert(areas(2) == [Rect(0, 0, 128, 128)], "fractions round outward, equal rows join");
+    img.changed();
+    assert(areas(2) == [Rect(0, 0, 200, 150)] && areas(img.revision) == []);
+    img.changed(Rect(0, 0, 1, 1));
+    assert(areas(3) == [Rect(0, 0, 200, 150)] && areas(4) == [Rect(0, 0, 64, 64)]);
+    img.changed(Rect(-1e9, -1e9, 2e9, 2e9));
+    assert(areas(5) == [Rect(0, 0, 200, 150)]);
+}
+
+/// Tiles needed to cover `length` pixels.
+private int tileCount(int length)
+{
+    return (length + tileSide - 1) / tileSide;
 }
 
 /// Channel `c` times alpha `a`, rounded.
