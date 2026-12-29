@@ -1648,6 +1648,7 @@ final class ListItem : Node, HoldDrag
     string variant;          /// ListStyle variant for padding and backgrounds
     private RowChooser holder; /// parent list the held press selected through, or null
     private ubyte chooseMods; /// modifiers of that press
+    private bool spoiled;     /// another button ended the move of that press, so its release is no click
 
     mixin PressBehavior press;
 
@@ -1679,6 +1680,11 @@ final class ListItem : Node, HoldDrag
         switch (e.kind)
         {
         case PointerKind.down:
+            if (e.button != 1 && holder !is null)
+            {
+                return true;
+            }
+            spoiled = false;
             RowChooser c = enabled || e.button != 1 ? chooser() : null;
             if (e.button != 1)
             {
@@ -1705,6 +1711,22 @@ final class ListItem : Node, HoldDrag
             }
             break;
         case PointerKind.up:
+            if (e.button != 1 && holder !is null)
+            {
+                if (holder.movesRows)
+                {
+                    spoiled = true;
+                    holder.endDrag(false);
+                    holder = null;
+                }
+                return true;
+            }
+            if (e.button == 1 && spoiled)
+            {
+                spoiled = false;
+                markNeedsPaint();
+                return true;
+            }
             RowChooser over = holder is null ? chooser() : null;
             if (over !is null && over.movesRows)
             {
@@ -2832,6 +2854,8 @@ unittest
     r.host.inject(PointerKind.down, r.at(2.7), 1, 3);
     r.host.inject(PointerKind.up, r.at(2.7), 1, 3);
     assert(r.list.grabbed == false);
+    r.host.inject(PointerKind.move, r.at(0.5));
+    r.host.inject(PointerKind.up, r.at(0.5));
     r.drag(0.5, 2.7);
     r.items.set([1, 2, 3, 4]);
     r.host.frame();

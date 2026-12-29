@@ -691,7 +691,7 @@ class Host : Services
     private int pixelH;             /// framebuffer height
     private Node hoverNode;         /// node under the pointer
     private Node captureNode;       /// node that saw the press
-    private uint buttonsDown;       /// pointer buttons held, a bit per number
+    private uint captureButtons;    /// buttons held whose press `captureNode` saw, a bit per number
     private Node lockNode;          /// node holding the pointer, see `lockPointer`
     private uint lockButtons;       /// buttons held whose press `lockNode` saw, a bit per number
     private bool sliding;           /// the held press let go of its node, see `slidePress`
@@ -1493,7 +1493,6 @@ class Host : Services
             tooltips.hush();
             endLock();
             dropPress();
-            buttonsDown = 0;
             endComposition(focusNode);
             if (captureNode !is null)
             {
@@ -1795,8 +1794,9 @@ class Host : Services
         showCursor(hoverNode is null ? CursorShape.arrow : hoverNode.cursor);
     }
 
-    /// Handles a press: closes popups it is outside of, catches a fling or holds a left press back for a drag
-    /// scroller, else delivers it. A right press that closed popups goes on, so it can open another context menu.
+    /// Handles a press, which goes to the captured node while it holds another button. Else closes popups it is
+    /// outside of, catches a fling or holds a left press back for a drag scroller, else delivers it. A right press that
+    /// closed popups goes on, so it can open another context menu.
     private void press(PointerEvent e)
     {
         sliding = false;
@@ -1805,6 +1805,10 @@ class Host : Services
         longArmed = false;
         pickedUp = false;
         tooltips.hush();
+        if (pressCaptured(e))
+        {
+            return;
+        }
         Node under = tree.root.hitTest(e.pos, Point(0, 0));
         if (tree.root.pressOutside(under) && (e.button != 3 || tree.root.blocks(under)))
         {
@@ -1852,8 +1856,7 @@ class Host : Services
             if (d.catchFling(e.pos, e.time))
             {
                 setHover(null);
-                captureNode = n;
-                n.pressed = true;
+                capture(n, buttonBit(e.button));
                 return true;
             }
             bool onBar;
@@ -1920,8 +1923,7 @@ class Host : Services
                         had.markNeedsPaint();
                     }
                     holding = false;
-                    captureNode = n;
-                    n.pressed = true;
+                    capture(n, buttonBit(1));
                     PointerEvent move = PointerEvent(PointerKind.move, mouse, 0, 0, 0, source, pointerTime);
                     n.onPointer(move);
                     return true;
@@ -1945,6 +1947,32 @@ class Host : Services
         longArmed = false;
         pickedUp = false;
         sliding = false;
+    }
+
+    /// Gives `n` the pointer until `buttons` are up, a bit per number.
+    private void capture(Node n, uint buttons)
+    {
+        captureNode = n;
+        captureButtons = buttons;
+        n.pressed = true;
+    }
+
+    /// Sends press `e` to the node holding the pointer with another button down. False if there is none. Cancels its
+    /// press when a popup now blocks it, or when the same button went down again as its release got lost.
+    private bool pressCaptured(ref const PointerEvent e)
+    {
+        uint bit = buttonBit(e.button);
+        if (captureNode !is null && ((captureButtons & bit) != 0 || tree.root.blocks(captureNode)))
+        {
+            cancelPress();
+        }
+        if (captureNode is null)
+        {
+            return false;
+        }
+        captureButtons |= bit;
+        captureNode.onPointer(e);
+        return true;
     }
 
     /// Cancels the press the captured node holds, and returns the event it got.
@@ -1978,8 +2006,7 @@ class Host : Services
         if (item !is null && item.holdsAt(longFrom.pos) && item.pickUp(longFrom.pos))
         {
             pickedUp = true;
-            captureNode = target;
-            target.pressed = true;
+            capture(target, buttonBit(longFrom.button));
             target.markNeedsPaint();
             return;
         }
@@ -2036,14 +2063,14 @@ class Host : Services
         {
             return;
         }
-        captureNode = target;
-        target.pressed = true;
+        capture(target, buttonBit(e.button));
         target.onPointer(e);
         target.markNeedsPaint();
     }
 
-    /// Handles a release: delivered to the captured node, or after a slide to the node under it, then hover is
-    /// recomputed. A slid release over nothing interactive closes the popups it is outside of, as a press would.
+    /// Handles a release: delivered to the captured node, or after a slide to the node under it. Hover is recomputed
+    /// once the last button of the captured node is up. A slid release over nothing interactive closes the popups it is
+    /// outside of, as a press would.
     private void release(ref PointerEvent e)
     {
         longArmed = false;
@@ -2081,6 +2108,20 @@ class Host : Services
             return;
         }
         Node c = captureNode;
+        if (c !is null)
+        {
+            uint bit = buttonBit(e.button);
+            if ((captureButtons & bit) == 0)
+            {
+                return; // its press went elsewhere
+            }
+            captureButtons &= ~bit;
+            if (captureButtons != 0)
+            {
+                c.onPointer(e);
+                return;
+            }
+        }
         captureNode = null;
         if (c !is null)
         {
@@ -2243,7 +2284,7 @@ class Host : Services
         tooltips.hush();
         if (captureNode is n)
         {
-            lockButtons = buttonsDown;
+            lockButtons = captureButtons;
             captureNode = null;
         }
         else if (captureNode !is null)
@@ -2310,7 +2351,7 @@ class Host : Services
         lockNode.onPointer(e);
     }
 
-    /// Bit of pointer button `b` in `buttonsDown` and `lockButtons`.
+    /// Bit of pointer button `b` in `captureButtons` and `lockButtons`.
     private static uint buttonBit(ubyte b)
     {
         return 1u << (b & 31);
@@ -2607,14 +2648,6 @@ class Host : Services
     private void pointer(PointerKind kind, Point p, ubyte clicks, ubyte button, ubyte mods, PointerSource from,
         MonoTime time, Point delta)
     {
-        if (kind == PointerKind.down)
-        {
-            buttonsDown |= buttonBit(button);
-        }
-        else if (kind == PointerKind.up)
-        {
-            buttonsDown &= ~buttonBit(button);
-        }
         if (lockNode !is null)
         {
             source = from;
@@ -4179,4 +4212,118 @@ unittest
     h.lockPointer(a);
     h.setRoot(new Screen("c", &log));
     expect("alock afree ", false, "the node left the tree");
+}
+
+// A node holding one button gets every other press and its release too, wherever they land. The capture ends with the
+// last button up. A lost release cancels, and a popup that blocks the node takes the next press from it.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.containers : column;
+    import dentrite.headless : HeadlessPlatform;
+    import std.conv : text;
+
+    static final class Pad : Node
+    {
+        string* log; /// presses, releases and cancels seen
+        string name; /// name written to `log`
+        bool menu;   /// opens a context menu on a right press
+
+        /// Create a node writing to `log`.
+        this(string name, string* log)
+        {
+            this.name = name;
+            this.log = log;
+            interactive = true;
+        }
+
+        /// Fixed size.
+        protected override Size performLayout(Constraints c)
+        {
+            return Size(50, 20);
+        }
+
+        /// Log buttons and cancels.
+        override bool onPointer(ref const PointerEvent e)
+        {
+            if (e.kind == PointerKind.down || e.kind == PointerKind.up)
+            {
+                *log ~= text(name, e.kind == PointerKind.down ? "+" : "-", e.button, " ");
+            }
+            else if (e.kind == PointerKind.cancel)
+            {
+                *log ~= name ~ "x ";
+            }
+            return true;
+        }
+
+        /// Log the menu.
+        override bool onContextMenu(Point p, bool keyboard)
+        {
+            *log ~= menu ? name ~ "m " : "";
+            return menu;
+        }
+    }
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    Host h = new Host(new HeadlessPlatform(200, 100, 1), new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    string log;
+    Pad a = new Pad("a", &log);
+    Pad b = new Pad("b", &log);
+    h.setRoot(column()(a, b));
+    h.frame();
+    Point onA = Point(a.bounds.x + 5, a.bounds.y + 5);
+    Point onB = Point(b.bounds.x + 5, b.bounds.y + 5);
+
+    /// Check what was logged since the last call, and whether `a` is pressed.
+    void expect(string want, bool pressed, string what)
+    {
+        assert(log == want && a.pressed == pressed && b.pressed == false, what ~ ": " ~ log);
+        log = null;
+    }
+
+    b.menu = true;
+    h.inject(PointerKind.down, onA, 1, 1);
+    h.inject(PointerKind.down, onB, 1, 3);
+    h.inject(PointerKind.up, onB, 1, 1);
+    expect("a+1 a+3 a-1 ", true, "still held by the right button, no menu for b");
+    h.inject(PointerKind.up, onB, 1, 3);
+    assert(b.hovered && a.hovered == false);
+    expect("a-3 ", false, "both releases arrive");
+
+    h.inject(PointerKind.down, onB, 1, 3);
+    h.inject(PointerKind.down, onA, 1, 1);
+    h.inject(PointerKind.up, onA, 1, 3);
+    expect("bm a+1 ", true, "the release of a press that opened a menu goes nowhere");
+    h.inject(PointerKind.up, onA, 1, 1);
+    expect("a-1 ", false, "released after it");
+
+    h.inject(PointerKind.down, onA, 1, 1);
+    h.inject(PointerKind.down, onA, 1, 1);
+    h.inject(PointerKind.up, onA, 1, 1);
+    expect("a+1 ax a+1 a-1 ", false, "a lost release is made up for");
+
+    h.inject(PointerKind.down, onA, 1, 1);
+    h.inject(PointerKind.down, onA, 1, 3);
+    Event lost = { kind: EventKind.focusLost };
+    h.handle(lost);
+    h.inject(PointerKind.up, onA, 1, 1);
+    h.inject(PointerKind.up, onA, 1, 3);
+    expect("a+1 a+3 ax ", false, "one cancel for both as the window lost focus");
+
+    Popup pop = new Popup(new Pad("p", &log));
+    pop.anchor = a;
+    h.inject(PointerKind.down, onA, 1, 1);
+    pop.open();
+    h.frame();
+    h.inject(PointerKind.down, Point(190, 90), 1, 3);
+    h.inject(PointerKind.up, Point(190, 90), 1, 3);
+    h.inject(PointerKind.up, onA, 1, 1);
+    assert(pop.isOpen == false);
+    expect("a+1 ax ", false, "a popup is in the way");
 }

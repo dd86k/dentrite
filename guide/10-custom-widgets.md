@@ -213,7 +213,8 @@ What each part is for:
   saw the press gets the moves and the release. Inside a view that scrolls
   by dragging, a touch press arrives late, and a drag that starts after it
   sends `cancel` and no release, as does the window losing focus: undo what
-  the press started there. A node
+  the press started there. Other buttons pressed meanwhile go to the same
+  node, wherever the pointer is, so check `button`. A node
   that drags itself, such as a canvas, sets `drags` so its presses are not
   held back and drags its way stay with it. One with items to drag inside a
   scroll view implements `HoldDrag`, so a long touch picks them up.
