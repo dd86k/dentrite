@@ -33,6 +33,9 @@ Known gaps, by area.
   A refusal is only logged.
 - `Services.lockPointer`: tried on X11 and sway only. Motion is raw, without
   the system's pointer acceleration.
+- `Host.fullscreen`: tried on X11 and sway only. Borderless on the window's own
+  display, no exclusive display modes. Hiding a fullscreen window can lose the
+  size or place it had before, and so can starting in fullscreen on Wayland.
 - File drops: no dropped text. A drag over the window shows whether it holds
   files only at the drop. Hovering has been tried on X11 and Wayland only.
 - `Host.colorScheme` comes from SDL, `unknown` where it cannot tell, such as

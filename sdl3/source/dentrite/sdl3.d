@@ -510,7 +510,8 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         int w = toWindow(o.width);
         int h = toWindow(o.height);
         ulong flags = SDL_WINDOW_RESIZABLE | (useGL ? SDL_WINDOW_OPENGL : 0)
-            | (forced > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (o.hidden ? SDL_WINDOW_HIDDEN : 0);
+            | (forced > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (o.hidden ? SDL_WINDOW_HIDDEN : 0)
+            | (o.fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
         win = SDL_CreateWindow(o.title.toStringz, w, h, flags);
         if (useGL)
         {
@@ -708,13 +709,14 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         platform.showFileDialog(win, kind, filters, start, done);
     }
 
-    /// Display work area in physical pixels from the window's top left, empty if SDL does not know it.
+    /// Display work area in physical pixels from the window's top left, or the whole display in fullscreen. Empty if
+    /// SDL does not know it.
     /// NOTE: on Wayland the window position reads as 0, 0, so the area is a guess the compositor corrects.
     Rect popupArea()
     {
         SDL_Rect u;
         uint d = SDL_GetDisplayForWindow(win);
-        if (d == 0 || SDL_GetDisplayUsableBounds(d, &u) == false)
+        if (d == 0 || (fullscreen() ? SDL_GetDisplayBounds(d, &u) : SDL_GetDisplayUsableBounds(d, &u)) == false)
         {
             return Rect.init;
         }
@@ -842,6 +844,21 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
     bool visible()
     {
         return (SDL_GetWindowFlags(win) & SDL_WINDOW_HIDDEN) == 0;
+    }
+
+    /// Asks for borderless fullscreen on the window's display, or for the size and place it had before.
+    void setFullscreen(bool on)
+    {
+        if (SDL_SetWindowFullscreen(win, on) == false)
+        {
+            logLine(Severity.warning, "SDL_SetWindowFullscreen: ", error());
+        }
+    }
+
+    /// True while in fullscreen.
+    bool fullscreen()
+    {
+        return (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0;
     }
 
     /// Sets the smallest size the user can resize to, in logical pixels, 0 for no limit.
@@ -1511,6 +1528,8 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         case SDL_EventType.windowResized:
         case SDL_EventType.windowPixelSizeChanged:
         case SDL_EventType.windowDisplayScaleChanged:
+        case SDL_EventType.windowEnterFullscreen:
+        case SDL_EventType.windowLeaveFullscreen:
             if (from !is null)
             {
                 break;
@@ -1817,6 +1836,18 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
     bool visible()
     {
         return main.visible();
+    }
+
+    /// Asks for fullscreen for the main window or ends it, see `SdlWindow.setFullscreen`.
+    void setFullscreen(bool on)
+    {
+        main.setFullscreen(on);
+    }
+
+    /// True while the main window is in fullscreen.
+    bool fullscreen()
+    {
+        return main.fullscreen();
     }
 
     /// Smallest size the user can resize the main window to, in logical pixels, 0 for no limit.

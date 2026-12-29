@@ -22,7 +22,7 @@ import dentrite.node;
 import dentrite.overlay : Popup, PopupStyle;
 import dentrite.platform;
 import dentrite.png : encodePNG;
-import dentrite.signals : Computed, Signal, computed, signal;
+import dentrite.signals : Computed, Signal, batch, computed, signal;
 import dentrite.text;
 import dentrite.theme : Theme, checkTheme;
 import dentrite.widgets.button : ButtonStyle;
@@ -730,6 +730,7 @@ class Host : Services
     private Shown[] shown;          /// popups in windows of their own, bottom first
     private uint pointerSurface;    /// surface of the last pointer event, 0 for the main window
     private Signal!Size sizeNow;    /// window size in logical pixels, for `windowSize`
+    private Signal!bool filling;    /// window in fullscreen, for `fullscreen`
     private void delegate(string) textHandler; /// see `onText`
 
     /// Takes over `p` and `r` as the main window, loads fonts and the theme.
@@ -781,6 +782,7 @@ class Host : Services
         clock = FrameClock(o.maxFps);
         hidden = o.hidden;
         sizeNow = signal(Size.init);
+        filling = signal(false);
         app.hosts ~= this;
         updateSize();
     }
@@ -878,7 +880,11 @@ class Host : Services
         Rect area = popupWindows is null || visible == false ? Rect.init : popupWindows.popupArea();
         tree.root.screen = Rect(area.x / scale, area.y / scale, area.w / scale, area.h / scale);
         requestFrame();
-        sizeNow.set(tree.viewport);
+        WindowControl c = cast(WindowControl) platformWindow;
+        batch(() {
+            sizeNow.set(tree.viewport);
+            filling.set(c !is null && c.fullscreen());
+        });
     }
 
     // Services
@@ -2792,6 +2798,24 @@ class Host : Services
         updateSize();
     }
 
+    /// True while the window is in fullscreen, tracked by the running effect or computed. The system can change it
+    /// too, such as by a window manager's shortcut.
+    bool fullscreen()
+    {
+        return filling.get;
+    }
+
+    /// Asks for fullscreen on the window's display, or for the size and place it had before. The system may do it
+    /// later or refuse, `fullscreen()` tells once it is done.
+    void fullscreen(bool on)
+    {
+        if (WindowControl c = cast(WindowControl) platformWindow)
+        {
+            c.setFullscreen(on);
+            updateSize();
+        }
+    }
+
     /// Sets the smallest size the user can resize the window to, in logical pixels, 0 for no limit.
     void minimumSize(int w, int h)
     {
@@ -3266,6 +3290,42 @@ unittest
     resize(320, 200);
     assert(narrow && tall == false && runs == 4);
     assert(h.windowSize == Size(320, 200));
+}
+
+// `fullscreen` asks the platform, follows changes made by the system, and reruns its readers once along with the
+// size. A second window can start in it.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.signals : Scope, effect, effectScope;
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    HeadlessPlatform p = new HeadlessPlatform(500, 300);
+    Host h = new Host(p, new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    bool[] seen;
+    float width;
+    scope Scope s = effectScope(() {
+        effect(() { seen ~= h.fullscreen; width = h.windowSize.w; });
+    });
+    p.size = Metrics(1920, 1080, 1);
+    h.fullscreen = true;
+    assert(p.filling && seen == [false, true] && width == 1920);
+    p.size = Metrics(500, 300, 1);
+    p.filling = false;
+    Event e = Event(EventKind.resized);
+    h.handle(e);
+    assert(h.fullscreen == false && seen == [false, true, false], "ended by the system");
+
+    WindowOptions o2;
+    o2.fullscreen = true;
+    Host h2 = h.openWindow(o2);
+    assert(h2.fullscreen && h.fullscreen == false);
 }
 
 // A touch swipe on a button in a scroll view scrolls from where it passed `dragStart` without pressing the button,

@@ -53,6 +53,7 @@ enum uint SDL_PIXELFORMAT_ABGR8888 = 0x16762004; /// bytes R, G, B, A in memory 
 
 enum uint SDL_INIT_VIDEO = 0x20; /// video and events
 
+enum ulong SDL_WINDOW_FULLSCREEN = 0x1;            /// in fullscreen
 enum ulong SDL_WINDOW_OPENGL = 0x2;                /// usable with a GL context
 enum ulong SDL_WINDOW_HIDDEN = 0x8;                /// not shown until `SDL_ShowWindow`
 enum ulong SDL_WINDOW_RESIZABLE = 0x20;            /// user resizable
@@ -92,6 +93,8 @@ enum SDL_EventType : uint
     windowFocusLost = 0x20F,
     windowCloseRequested = 0x210,
     windowDisplayScaleChanged = 0x214,
+    windowEnterFullscreen = 0x217,
+    windowLeaveFullscreen = 0x218,
     keyDown = 0x300,
     keyUp = 0x301,
     textEditing = 0x302,
@@ -307,6 +310,7 @@ bool SDL_HideWindow(SDL_Window* window);                /// unmaps a window
 ulong SDL_GetWindowFlags(SDL_Window* window);           /// SDL_WINDOW_* bits
 int SDL_GetSystemTheme();                                /// SDL_SYSTEM_THEME_*: 0 unknown, 1 light, 2 dark
 bool SDL_RestoreWindow(SDL_Window* window);             /// unminimizes
+bool SDL_SetWindowFullscreen(SDL_Window* window, bool fullscreen); /// asks for borderless fullscreen or ends it
 bool SDL_RaiseWindow(SDL_Window* window);               /// brings to front and asks for focus
 bool SDL_SetWindowTitle(SDL_Window* window, const(char)* title); /// sets the title bar text
 bool SDL_SetWindowMinimumSize(SDL_Window* window, int w, int h); /// smallest size, 0 for no limit
@@ -321,6 +325,7 @@ bool SDL_SetWindowSize(SDL_Window* window, int w, int h);           /// resizes,
 SDL_Window* SDL_CreatePopupWindow(SDL_Window* parent, int x, int y, int w, int h, ulong flags);
 SDL_Window* SDL_GetKeyboardFocus();                     /// window with keyboard focus, or null
 uint SDL_GetDisplayForWindow(SDL_Window* window);       /// display holding most of the window, 0 on failure
+bool SDL_GetDisplayBounds(uint displayID, SDL_Rect* rect); /// display area, screen coordinates
 bool SDL_GetDisplayUsableBounds(uint displayID, SDL_Rect* rect); /// display area minus panels, screen coordinates
 /// Size of the decorations around the window.
 bool SDL_GetWindowBordersSize(SDL_Window* window, int* top, int* left, int* bottom, int* right);

@@ -81,8 +81,8 @@ struct, variants included. Set `o.themePath` to a theme file to change it,
 see [chapter 8](08-themes.md). The examples use
 `examples/themes/dark.theme`, which is a good file to copy.
 
-Once open, `w.title`, `w.visible`, `w.minimumSize` and `w.icon`, which
-takes one image per size, change the window. `loadPNG(path)` and
+Once open, `w.title`, `w.visible`, `w.fullscreen`, `w.minimumSize` and
+`w.icon`, which takes one image per size, change the window. `loadPNG(path)` and
 `decodePNG(bytes)` from `dentrite.png` read an icon without SDL3_image.
 `WindowOptions.minWidth` and `minHeight` set the minimum size up front.
 `w.sdlWindow` gives the SDL window for anything else, but use the setters

@@ -30,6 +30,7 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
     AccessUpdate[] accessUpdates; /// updates sent while listening, oldest first
     string title;        /// last title set
     bool hidden;         /// true while hidden
+    bool filling;        /// true while in fullscreen, `size` stays as is
     int[2] minSize;      /// last minimum size, width then height
     Image[] icon;        /// last icon set, one image per size
     HeadlessTray[] trays; /// tray icons opened, closed ones included
@@ -129,6 +130,18 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
         return hidden == false;
     }
 
+    /// Records whether the window is in fullscreen.
+    void setFullscreen(bool on)
+    {
+        filling = on;
+    }
+
+    /// `filling`.
+    bool fullscreen()
+    {
+        return filling;
+    }
+
     /// Records the minimum size.
     void setMinimumSize(int w, int h)
     {
@@ -201,6 +214,7 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
         w.size = Metrics(cast(int)(o.width * k), cast(int)(o.height * k), k);
         w.title = o.title;
         w.hidden = o.hidden;
+        w.filling = o.fullscreen;
         w.minSize = [o.minWidth, o.minHeight];
         w.drawer = new SoftwareRenderer;
         windows ~= w;
@@ -282,6 +296,7 @@ final class HeadlessWindow : TopWindow, WindowControl, InputGrab
     int presented;       /// frames presented
     string title;        /// last title set
     bool hidden;         /// true while hidden
+    bool filling;        /// true while in fullscreen, `size` stays as is
     int[2] minSize;      /// last minimum size, width then height
     Image[] icon;        /// last icon set, one image per size
     bool keysGrabbed;    /// true while the system's keys are grabbed
@@ -363,6 +378,18 @@ final class HeadlessWindow : TopWindow, WindowControl, InputGrab
     bool visible()
     {
         return hidden == false;
+    }
+
+    /// Records whether the window is in fullscreen.
+    void setFullscreen(bool on)
+    {
+        filling = on;
+    }
+
+    /// `filling`.
+    bool fullscreen()
+    {
+        return filling;
     }
 
     /// Records the minimum size.

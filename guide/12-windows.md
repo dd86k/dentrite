@@ -11,8 +11,8 @@ thread, so a signal read by nodes in two windows updates both.
 `Host.openWindow` takes `WindowOptions` and returns the new window's
 `Host`. With SDL3, `new Window(owner, o)` does the same and gives a
 `Window`, for `sdlWindow`. A second window reads its title, sizes, `scale`,
-`maxFps`, `hidden`, `accessibility`, `popupWindows` and `scrollDrag` from
-the options. Fonts, the theme and the renderer follow the main window.
+`maxFps`, `hidden`, `fullscreen`, `accessibility`, `popupWindows` and
+`scrollDrag` from the options. Fonts, the theme and the renderer follow the main window.
 
 <!-- src="examples/source/guide/windows.d" from="    void show(Host main)" -->
 ```d
@@ -56,6 +56,36 @@ apps that want that save the size themselves.
 Closing the main window ends `run`, and `close()` on it closes every other
 window too. An app that wants to ask about unsaved work in other windows
 does it from the main window's `onCloseRequest`.
+
+## Fullscreen
+
+`h.fullscreen = true` asks for fullscreen on the display the window is on,
+borderless and at the desktop's resolution. False brings back the size and
+place it had. `WindowOptions.fullscreen` starts in it.
+
+`h.fullscreen` tells the actual state. Some systems switch a moment later or
+refuse, and the user can switch from the window manager, so read it instead
+of keeping a flag. Effects that read it rerun when it changes:
+
+<!-- src="examples/source/guide/windows.d" from="Node screenView(" -->
+```d
+/// `content` under `bar`, or alone while `h` is in fullscreen. F11 switches.
+Node screenView(Host h, Node bar, Node content)
+{
+    Command toggle = command("&Fullscreen", () { h.fullscreen = h.fullscreen == false; }, keys: "F11");
+    Node main = expanded(content);
+    Flex holder = column()();
+    effect(() {
+        holder.setChildren(h.fullscreen ? [main] : [bar, main]);
+    });
+    return shortcuts([toggle], window: true)(holder);
+}
+```
+
+A menu bar fires its shortcuts only while it is in the tree, so with the bar
+gone the F11 command needs `shortcuts` around the content. A focused node
+that takes every key, such as a remote screen, has to return false from
+`onKey` for that key, else nothing leaves fullscreen.
 
 ## Frames
 

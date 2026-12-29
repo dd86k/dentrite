@@ -1,6 +1,7 @@
 /// Chapter 12: a second window sharing the main window's state.
 module guide.windows;
 
+import dentrite.command;
 import dentrite.containers;
 import dentrite.host : Host;
 import dentrite.node;
@@ -66,6 +67,44 @@ Node counterWithInspector(Host h, Inspector ins)
             button("Inspector", onClick: () { ins.show(h); }),
         ),
     ));
+}
+
+/// `content` under `bar`, or alone while `h` is in fullscreen. F11 switches.
+Node screenView(Host h, Node bar, Node content)
+{
+    Command toggle = command("&Fullscreen", () { h.fullscreen = h.fullscreen == false; }, keys: "F11");
+    Node main = expanded(content);
+    Flex holder = column()();
+    effect(() {
+        holder.setChildren(h.fullscreen ? [main] : [bar, main]);
+    });
+    return shortcuts([toggle], window: true)(holder);
+}
+
+/// F11 hides the bar and brings it back, and so does the system ending fullscreen.
+unittest
+{
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.platform : Event, EventKind;
+    import guide.harness;
+
+    Host h = testHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    scope Scope root = effectScope(() { h.setRoot(screenView(h, label("Bar"), label("Screen"))); });
+    h.frame();
+    assert(shows(h, Role.label, "Bar"));
+    h.injectKey(Key.f11);
+    h.frame();
+    assert(h.fullscreen && shows(h, Role.label, "Bar") == false && shows(h, Role.label, "Screen"));
+
+    (cast(HeadlessPlatform) h.platform).filling = false;
+    Event e = Event(EventKind.resized);
+    h.handle(e);
+    h.frame();
+    assert(shows(h, Role.label, "Bar"));
 }
 
 /// Both windows show the shared count, either one changes it, and closing the inspector leaves the main window.

@@ -62,6 +62,8 @@ MenuBar menus(Host w, Gallery g)
             menuItem("&Paste", g.note("Paste"), keys: "Ctrl+V"),
         ),
         menu("&View")(
+            menuItem("&Fullscreen", () { w.fullscreen = w.fullscreen == false; }, keys: "F11",
+                checked: () => w.fullscreen),
             menuItem("&Word wrap", () { g.wrap.set(g.wrap.peek == false); }, checked: &g.wrap.get),
             menuSeparator(),
             menuItem("Reload &theme", &w.reloadTheme, keys: "Ctrl+R"),

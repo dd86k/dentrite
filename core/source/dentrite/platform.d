@@ -23,8 +23,8 @@ enum RendererKind
 }
 
 /// Window settings, read by the platform and the host. A window opened next to the main one with `Host.openWindow`
-/// reads only `title`, the sizes, `scale`, `maxFps`, `hidden`, `cachePaint`, `accessibility`, `popupWindows` and
-/// `scrollDrag`, the rest is shared with the main window.
+/// reads only `title`, the sizes, `scale`, `maxFps`, `hidden`, `fullscreen`, `cachePaint`, `accessibility`,
+/// `popupWindows` and `scrollDrag`, the rest is shared with the main window.
 struct WindowOptions
 {
     string title = "dentrite";   /// window title
@@ -48,6 +48,7 @@ struct WindowOptions
     /// sections fail it.
     void delegate(Theme) checkTheme;
     bool hidden;                 /// do not show, for screenshots
+    bool fullscreen;             /// start in fullscreen, `width` and `height` apply once it ends
     bool cachePaint = true;      /// reuse unchanged layers, false repaints everything every frame for comparisons
     /// Exposes the UI to screen readers, see `dentrite.access`. The SDL3 platform loads AccessKit for it at run
     /// time and goes on without it if missing.
@@ -84,7 +85,7 @@ enum EventKind
     none,        /// nothing the host needs
     close,       /// the user asked to close the window, see `Host.onCloseRequest`
     quit,        /// the system asked the app to quit, such as on a signal or logout
-    resized,     /// size or scale changed, `Platform.metrics` has the new values
+    resized,     /// size, scale or fullscreen changed, `Platform.metrics` has the new sizes
     exposed,     /// contents lost, draw again
     pointerLeft, /// pointer left the window
     focusLost,   /// window lost keyboard focus
@@ -172,6 +173,8 @@ interface WindowControl
     void setTitle(string title);       /// sets the title bar text
     void setVisible(bool on);          /// shows, unminimizes and raises the window, or hides it
     bool visible();                    /// true unless hidden
+    void setFullscreen(bool on);       /// asks for fullscreen or ends it, `EventKind.resized` follows once done
+    bool fullscreen();                 /// true while in fullscreen
     void setMinimumSize(int w, int h); /// smallest size the user can resize to, 0 for no limit
     void setIcon(Image[] icons);       /// sets the icon the window system shows, one image per size
 }
@@ -283,8 +286,8 @@ interface TopWindow : PlatformWindow
 /// Platform that can open top-level windows past the main one, see `Host.openWindow`.
 interface Windows
 {
-    /// Opens a window with the title, sizes, `scale`, `hidden`, `accessibility` and `popupWindows` of `o`, or
-    /// null if it failed.
+    /// Opens a window with the title, sizes, `scale`, `hidden`, `fullscreen`, `accessibility` and `popupWindows` of
+    /// `o`, or null if it failed.
     TopWindow openWindow(ref const WindowOptions o);
 }
 
