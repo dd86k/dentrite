@@ -121,6 +121,7 @@ struct Event
     ubyte mods;          /// `Mod` flags, combined with `|`
     PointerSource source; /// `pointer`: device it came from
     MonoTime time;       /// `pointer`: when it happened, `MonoTime.init` for when it is handled
+    Point delta;         /// `pointer`: motion of a move in mouse counts, read while the pointer is locked
     float dx = 0;        /// `wheel`: notches, positive moves content left
     float dy = 0;        /// `wheel`: notches, positive moves content up
     uint key;            /// `key`: Key value or another key code
@@ -173,6 +174,13 @@ interface WindowControl
     bool visible();                    /// true unless hidden
     void setMinimumSize(int w, int h); /// smallest size the user can resize to, 0 for no limit
     void setIcon(Image[] icons);       /// sets the icon the window system shows, one image per size
+}
+
+/// Platform window that can take the system's keys and lock the pointer. Both apply while it has keyboard focus.
+interface InputGrab
+{
+    bool grabKeys(bool on);    /// takes keys such as Alt+Tab from the system or gives them back, false if refused
+    bool lockPointer(bool on); /// hides the pointer and reports moves in `Event.delta`, false if refused
 }
 
 /// Light or dark system appearance, from `Appearance`.

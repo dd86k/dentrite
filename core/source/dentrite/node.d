@@ -227,7 +227,8 @@ enum PointerKind
     up,     /// button released, sent to the node that saw the press
     enter,  /// became the hovered node
     leave,  /// stopped being the hovered node
-    cancel, /// the press was taken by a drag that scrolls or the window lost focus, no release follows. Undo it
+    cancel, /// the press was taken by a drag that scrolls, the window lost focus or a pointer lock ended with buttons
+            /// held. No release follows, undo it
 }
 
 /// Device behind a pointer event.
@@ -260,6 +261,9 @@ struct PointerEvent
     ubyte mods;           /// `Mod` flags, combined with `|`
     PointerSource source; /// device it came from
     MonoTime time;        /// when it happened, set by the window
+    /// `move` while the pointer is locked: raw motion in mouse counts, unscaled and maybe fractional, `pos` stays.
+    /// See `Services.lockPointer`.
+    Point delta;
 }
 
 /// Drag directions, see `Node.drags`.
@@ -395,6 +399,10 @@ interface Services
     /// release, as a menu bar title hands a drag to the menu it opened. NOTE: meant for a node that opens a
     /// popup which blocks what is below, else a release on a button clicks it.
     void slidePress();
+    /// Locks the pointer to `n`: it hides, stays in place, and every move, button and wheel goes to `n`, moves as
+    /// `PointerEvent.delta`. Null lets go. Also ends when the window loses focus, `n` leaves the tree or a popup
+    /// covers it, see `Node.onPointerLock`. True if `n` now holds it.
+    bool lockPointer(Node n);
 }
 
 /// Node with work between layout and paint, such as an island running its pass.
@@ -824,6 +832,8 @@ abstract class Node
     bool keepFocus;      /// a press inside leaves focus where it is, as on a menu bar
     bool textInput;      /// wants text input events while focused
     TextKind textKind;   /// kind of text it takes, for the on-screen keyboard and input methods
+    /// While focused, asks the system for the keys it keeps, such as Alt+Tab and Super. Leave a key that gets out.
+    bool grabsKeys;
     bool hasContextMenu; /// opens a context menu for its content, so screen readers offer it on the nodes inside
     bool longPress;      /// hears a touch or pen press held still, see `onLongPress`
     CursorShape cursor;  /// cursor shape while hovered
@@ -834,6 +844,7 @@ abstract class Node
     bool hoverInside;    /// pointer is over it or a node inside, set by the window, which repaints interactive ones
     bool pressed;        /// pointer pressed on it and not released yet, set by the window
     bool focused;        /// has keyboard focus, set by the window
+    bool pointerLocked;  /// holds the pointer, set by the window, see `Services.lockPointer`
     bool repaintBoundary; /// paints into its own layer even when not a relayout boundary. Set before attaching
     Scope owner;         /// scope owning the effects and scopes disposed with the node
     string accessName;   /// name for screen readers where the node has none, such as an icon button
@@ -1241,6 +1252,11 @@ abstract class Node
     {
     }
 
+    /// Called when the node gains or loses the pointer lock. Buttons still held get a `cancel` first.
+    void onPointerLock(bool gained)
+    {
+    }
+
     /// Called on the ancestors of `n`, innermost first, when `n` gains keyboard focus.
     void onFocusWithin(Node n)
     {
@@ -1549,6 +1565,7 @@ unittest
         void holdKey(Node n, ref const KeyEvent e) {}
         bool openUrl(string url) { return false; }
         void slidePress() {}
+        bool lockPointer(Node n) { return false; }
     }
 
     Clock clock = new Clock;

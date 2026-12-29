@@ -87,6 +87,8 @@ unittest
   parents, then the window's shortcuts: `injectKey('s', Mod.ctrl)`.
 - `injectKeyUp(scan)` releases a key pressed with a scancode:
   `injectKey('w', 0, Scancode.w)`.
+- `injectMotion(delta)` moves a locked pointer. `HeadlessPlatform` has
+  `pointerLocked` and `keysGrabbed` to check, and `grabless` to refuse both.
 - `injectText("...")` types into the focused node.
 - `injectWheel(point, dy)` scrolls.
 - `setFocus(node)` moves focus directly.

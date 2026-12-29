@@ -14,7 +14,7 @@ import dentrite.text : GlyphAtlas;
 
 /// Fixed size framebuffer with events queued by the app.
 final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, Trays, PopupWindows, Appearance,
-    Urls, Windows
+    Urls, Windows, InputGrab
 {
     Metrics size;        /// framebuffer size and scale
     Event[] queue;       /// events `wait` hands out, oldest first
@@ -41,6 +41,9 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
     bool urlless;        /// true to refuse every URL, as a system without a handler
     HeadlessWindow[] windows; /// windows opened past the main one, closed ones included
     bool windowless;     /// true to answer `openWindow` with null, as a system with one window
+    bool keysGrabbed;    /// true while the system's keys are grabbed
+    bool pointerLocked;  /// true while the pointer is locked
+    bool grabless;       /// true to refuse both, as a system without grabs
 
     /// Platform `w` by `h` logical pixels at `scale`.
     this(int w, int h, float scale = 1)
@@ -223,6 +226,20 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
         textKind = on ? kind : TextKind.plain;
     }
 
+    /// Records whether the system's keys are grabbed, false when `grabless`.
+    bool grabKeys(bool on)
+    {
+        keysGrabbed = on && grabless == false;
+        return keysGrabbed == on;
+    }
+
+    /// Records whether the pointer is locked, false when `grabless`.
+    bool lockPointer(bool on)
+    {
+        pointerLocked = on && grabless == false;
+        return pointerLocked == on;
+    }
+
     /// System appearance set in `scheme`.
     ColorScheme colorScheme()
     {
@@ -256,7 +273,7 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
 
 /// Top-level window recorded by `HeadlessPlatform`, drawn in software. Its events carry `Event.window` set to
 /// `id`.
-final class HeadlessWindow : TopWindow, WindowControl
+final class HeadlessWindow : TopWindow, WindowControl, InputGrab
 {
     Metrics size;        /// framebuffer size and scale
     CursorShape cursor;  /// last cursor set
@@ -267,6 +284,8 @@ final class HeadlessWindow : TopWindow, WindowControl
     bool hidden;         /// true while hidden
     int[2] minSize;      /// last minimum size, width then height
     Image[] icon;        /// last icon set, one image per size
+    bool keysGrabbed;    /// true while the system's keys are grabbed
+    bool pointerLocked;  /// true while the pointer is locked
     bool closed;         /// true once closed
     SoftwareRenderer drawer; /// draws its frames
 
@@ -300,6 +319,20 @@ final class HeadlessWindow : TopWindow, WindowControl
     void setCursor(CursorShape shape)
     {
         cursor = shape;
+    }
+
+    /// Records whether the system's keys are grabbed.
+    bool grabKeys(bool on)
+    {
+        keysGrabbed = on;
+        return true;
+    }
+
+    /// Records whether the pointer is locked.
+    bool lockPointer(bool on)
+    {
+        pointerLocked = on;
+        return true;
     }
 
     /// Records whether text input is on.

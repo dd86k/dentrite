@@ -361,3 +361,94 @@ final class GuestKeys : Node
 - A node that leaves the tree gets no more releases. If something outside
   tracks its keys, release them in `onDetach`.
 - Taking every key also takes Tab, so leave a key that gets out.
+
+## Taking the keyboard and mouse
+
+The desktop keeps keys such as Alt+Tab and Super for itself, and the pointer
+stops at the edge of the screen. The screen of a virtual machine wants both:
+
+<!-- src="examples/source/guide/capture.d" from="final class GuestMouse" -->
+```d
+/// Mouse of a guest: a click captures it, Right Ctrl lets go.
+final class GuestMouse : Node
+{
+    private void delegate(Point by, uint buttons) send; /// motion since the last call, and a bit per button held
+    private uint buttons; /// buttons held in the guest
+
+    /// Creates a node calling `send` for each motion and button change.
+    this(void delegate(Point by, uint buttons) send)
+    {
+        this.send = send;
+        interactive = true;
+        focusable = true;
+    }
+
+    /// Fills the space it is offered.
+    protected override Size performLayout(Constraints c)
+    {
+        return Size(c.maxW, c.maxH);
+    }
+
+    /// Captures on the first click, which the guest does not see, then forwards everything.
+    override bool onPointer(ref const PointerEvent e)
+    {
+        if (pointerLocked == false)
+        {
+            if (e.kind == PointerKind.up && e.button == 1)
+            {
+                tree.services.lockPointer(this);
+            }
+            return true;
+        }
+        if (e.kind == PointerKind.down)
+        {
+            buttons |= 1 << e.button;
+        }
+        else if (e.kind == PointerKind.up)
+        {
+            buttons &= ~(1 << e.button);
+        }
+        send(e.delta, buttons);
+        return true;
+    }
+
+    /// Takes the system's keys along with the mouse, and lets go of every button with it.
+    override void onPointerLock(bool gained)
+    {
+        grabsKeys = gained;
+        if (gained == false && buttons != 0)
+        {
+            buttons = 0;
+            send(Point.init, 0);
+        }
+    }
+
+    /// Lets go on Right Ctrl, and takes the other keys while captured.
+    override bool onKey(ref const KeyEvent e)
+    {
+        if (pointerLocked == false)
+        {
+            return false;
+        }
+        if (e.scan == Scancode.rightCtrl)
+        {
+            tree.services.lockPointer(null);
+        }
+        return true;
+    }
+}
+```
+
+- `grabsKeys` asks the system for its keys while the node has focus and
+  gives them back when focus moves on. They arrive in `onKey` like any other.
+  Some systems keep a few or refuse, see `LIMITATIONS.md`.
+- `services.lockPointer(node)` hides the pointer and sends every move, button
+  and wheel to the node. It returns false where the platform cannot. Null
+  lets go, and the pointer shows up where it was.
+- A locked pointer has no position to follow. `delta` holds the raw motion in
+  mouse counts, not scaled for the display. It can be a fraction, so carry the
+  rest over when sending whole counts.
+- The lock also ends when the window loses focus, a popup such as a dialog
+  opens over the node, or the node leaves the tree. `onPointerLock` tells, and
+  buttons still held get one `cancel` before it.
+- Show the key that gets out, such as in the window title.

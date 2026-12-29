@@ -26,6 +26,13 @@ Known gaps, by area.
   open the tray again. Linux needs an AppIndicator library and a desktop
   showing StatusNotifier items. Outside Windows the loop wakes every 50 ms
   while a tray shows, as SDL runs it only while pumping events.
+- `Node.grabsKeys`: tried on X11 and sway only. Windows keeps Ctrl+Alt+Del
+  and Win+L. On macOS SDL does nothing unless built with
+  `SDL_MAC_NO_SANDBOX`. Wayland needs a compositor with
+  `zwp_keyboard_shortcuts_inhibit_manager_v1`, which may ask the user first.
+  A refusal is only logged.
+- `Services.lockPointer`: tried on X11 and sway only. Motion is raw, without
+  the system's pointer acceleration.
 - File drops: no dropped text. A drag over the window shows whether it holds
   files only at the drop. Hovering has been tried on X11 and Wayland only.
 - `Host.colorScheme` comes from SDL, `unknown` where it cannot tell, such as

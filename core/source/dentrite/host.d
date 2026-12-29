@@ -691,6 +691,9 @@ class Host : Services
     private int pixelH;             /// framebuffer height
     private Node hoverNode;         /// node under the pointer
     private Node captureNode;       /// node that saw the press
+    private uint buttonsDown;       /// pointer buttons held, a bit per number
+    private Node lockNode;          /// node holding the pointer, see `lockPointer`
+    private uint lockButtons;       /// buttons held whose press `lockNode` saw, a bit per number
     private bool sliding;           /// the held press let go of its node, see `slidePress`
     private bool holding;           /// `held` waits to see if a drag scroller takes it, see `DragScroller`
     private PointerEvent held;      /// left press held back
@@ -714,6 +717,7 @@ class Host : Services
     private bool textInputOn;       /// platform text input enabled
     private bool fileOver;          /// something is dragged over the window, see `onFileHover`
     private TextKind textKindOn;    /// kind of text platform text input is for
+    private bool keysGrabbed;       /// platform asked for the system's keys
     private string composing;       /// input method text not committed yet
     private Rect inputArea;         /// caret last given to the input method
     private bool keyboardFocus;     /// focus last moved by Tab
@@ -958,7 +962,23 @@ class Host : Services
             }
         }
         syncTextInput();
+        syncKeyGrab();
         requestFrame();
+    }
+
+    /// Takes the system's keys or gives them back, to match the focused node.
+    private void syncKeyGrab()
+    {
+        bool want = focusNode !is null && focusNode.grabsKeys;
+        if (want == keysGrabbed)
+        {
+            return;
+        }
+        keysGrabbed = want;
+        if (InputGrab g = cast(InputGrab) platformWindow)
+        {
+            g.grabKeys(want);
+        }
     }
 
     /// Starts, stops or restarts platform text input to match the focused node, ending any composition.
@@ -1055,6 +1075,10 @@ class Host : Services
             n.pressed = false;
             captureNode = null;
         }
+        if (n is lockNode)
+        {
+            endLock();
+        }
         heldKeys = heldKeys.remove!((HeldKey k) => k.taker is n);
         if (n is focusNode)
         {
@@ -1144,7 +1168,11 @@ class Host : Services
             tree.flush();
             boundaries += tree.boundaryLayouts;
         }
-        if (pointerIn && captureNode is null && holding == false)
+        if (lockNode !is null && popupOver(lockNode))
+        {
+            endLock();
+        }
+        if (pointerIn && lockNode is null && captureNode is null && holding == false)
         {
             setHover(interactiveAt(mouse));
             if (sliding == false && source != PointerSource.touch)
@@ -1184,6 +1212,7 @@ class Host : Services
         }
         tree.paintRequested = false;
         syncTextInput();
+        syncKeyGrab();
         placeInputArea();
         updateAccess();
         MonoTime t4 = MonoTime.currTime;
@@ -1462,13 +1491,10 @@ class Host : Services
             break;
         case EventKind.focusLost:
             tooltips.hush();
-            reach = Point(0, 0);
-            holding = false;
-            longArmed = false;
-            pickedUp = false;
-            mayTake = false;
+            endLock();
+            dropPress();
+            buttonsDown = 0;
             endComposition(focusNode);
-            sliding = false;
             if (captureNode !is null)
             {
                 PointerEvent c = cancelPress();
@@ -1487,7 +1513,7 @@ class Host : Services
                 break;
             }
             pointerSurface = e.surface;
-            pointer(e.pointer, to, e.clicks, e.button, e.mods, e.source, e.time);
+            pointer(e.pointer, to, e.clicks, e.button, e.mods, e.source, e.time, e.delta);
             break;
         case EventKind.wheel:
             Point at;
@@ -1724,6 +1750,10 @@ class Host : Services
     /// take goes to it once it moved far enough, and a held press gets nothing until then.
     private void pointerMoved()
     {
+        if (lockNode !is null)
+        {
+            return;
+        }
         if ((holding || (mayTake && captureNode !is null)) && decideDrag())
         {
             return;
@@ -1747,7 +1777,10 @@ class Host : Services
                 captureNode.markNeedsPaint();
             }
             captureNode.onPointer(move);
-            showCursor(captureNode.cursor);
+            if (captureNode !is null)
+            {
+                showCursor(captureNode.cursor);
+            }
             return;
         }
         setHover(interactiveAt(mouse));
@@ -1901,6 +1934,17 @@ class Host : Services
             deliverPress(held);
         }
         return false;
+    }
+
+    /// Forgets what the press under way may still turn into: a drag that scrolls, a long press or a slide.
+    private void dropPress()
+    {
+        reach = Point(0, 0);
+        holding = false;
+        mayTake = false;
+        longArmed = false;
+        pickedUp = false;
+        sliding = false;
     }
 
     /// Cancels the press the captured node holds, and returns the event it got.
@@ -2080,6 +2124,12 @@ class Host : Services
             routeWheel(WheelEvent(e.pos, e.dx, 0, e.mods));
             return;
         }
+        if (lockNode !is null)
+        {
+            e.pos = mouse;
+            lockNode.onWheel(e);
+            return;
+        }
         for (Node n = reachableAt(e.pos); n !is null; n = n.parent)
         {
             if (n.onWheel(e))
@@ -2173,6 +2223,97 @@ class Host : Services
         captureNode.markNeedsPaint();
         captureNode = null;
         sliding = true;
+    }
+
+    /// Locks the pointer to `n`, null lets go. A press `n` holds goes on, any other is cancelled. True if `n` now
+    /// holds it, false also under a popup or where the platform can not.
+    bool lockPointer(Node n)
+    {
+        if (n is lockNode)
+        {
+            return n !is null;
+        }
+        endLock();
+        InputGrab g = cast(InputGrab) platformWindow;
+        if (n is null || n.tree !is tree || popupOver(n) || g is null || g.lockPointer(true) == false)
+        {
+            return false;
+        }
+        dropPress();
+        tooltips.hush();
+        if (captureNode is n)
+        {
+            lockButtons = buttonsDown;
+            captureNode = null;
+        }
+        else if (captureNode !is null)
+        {
+            cancelPress();
+        }
+        if (hoverNode !is n)
+        {
+            setHover(null);
+        }
+        lockNode = n;
+        n.pointerLocked = true;
+        n.onPointerLock(true);
+        requestFrame();
+        return lockNode is n;
+    }
+
+    /// True if a popup that grabs input is open and `n` is not in it, which then wants the pointer.
+    private bool popupOver(Node n)
+    {
+        Popup p = tree.root.grabber();
+        return p !is null && n.isInside(p) == false;
+    }
+
+    /// Lets go of the pointer, cancelling the buttons the node holds. Hover follows at the next frame.
+    private void endLock()
+    {
+        Node n = lockNode;
+        if (n is null)
+        {
+            return;
+        }
+        lockNode = null;
+        n.pointerLocked = false;
+        (cast(InputGrab) platformWindow).lockPointer(false);
+        if (lockButtons != 0)
+        {
+            lockButtons = 0;
+            n.pressed = false;
+            PointerEvent c = PointerEvent(PointerKind.cancel, mouse, 1, 0, 0, source, pointerTime);
+            n.onPointer(c);
+        }
+        n.onPointerLock(false);
+        requestFrame();
+    }
+
+    /// Sends pointer event `e` to the node holding the pointer, a release only if it saw the press.
+    private void lockedPointer(ref const PointerEvent e)
+    {
+        uint bit = buttonBit(e.button);
+        if (e.kind == PointerKind.down)
+        {
+            lockButtons |= bit;
+        }
+        else if (e.kind == PointerKind.up)
+        {
+            if ((lockButtons & bit) == 0)
+            {
+                return;
+            }
+            lockButtons &= ~bit;
+        }
+        lockNode.pressed = lockButtons != 0;
+        lockNode.onPointer(e);
+    }
+
+    /// Bit of pointer button `b` in `buttonsDown` and `lockButtons`.
+    private static uint buttonBit(ubyte b)
+    {
+        return 1u << (b & 31);
     }
 
     /// Sends a key `from` did not use to its parents, then to the window.
@@ -2448,13 +2589,40 @@ class Host : Services
         PointerSource from = PointerSource.mouse, MonoTime time = MonoTime.init)
     {
         pointerIn = true;
-        pointer(kind, p, clicks, button, mods, from, time);
+        pointer(kind, p, clicks, button, mods, from, time, Point.init);
     }
 
-    /// Handles pointer event `kind` at logical `p` from device `from` at `time`, now when unset.
-    private void pointer(PointerKind kind, Point p, ubyte clicks, ubyte button, ubyte mods, PointerSource from,
-        MonoTime time)
+    /// Sends synthetic motion of the locked pointer, `delta` in mouse counts, for scripted runs. Does nothing while
+    /// it is not locked.
+    void injectMotion(Point delta)
     {
+        if (lockNode !is null)
+        {
+            pointer(PointerKind.move, mouse, 0, 0, 0, PointerSource.mouse, MonoTime.init, delta);
+        }
+    }
+
+    /// Handles pointer event `kind` at logical `p` from device `from` at `time`, now when unset. A locked pointer
+    /// moves by `delta` and ignores `p`.
+    private void pointer(PointerKind kind, Point p, ubyte clicks, ubyte button, ubyte mods, PointerSource from,
+        MonoTime time, Point delta)
+    {
+        if (kind == PointerKind.down)
+        {
+            buttonsDown |= buttonBit(button);
+        }
+        else if (kind == PointerKind.up)
+        {
+            buttonsDown &= ~buttonBit(button);
+        }
+        if (lockNode !is null)
+        {
+            source = from;
+            pointerTime = time == MonoTime.init ? MonoTime.currTime : time;
+            PointerEvent locked = PointerEvent(kind, mouse, button, clicks, mods, from, pointerTime, delta);
+            lockedPointer(locked);
+            return;
+        }
         if (kind == PointerKind.down)
         {
             reach = from == PointerSource.touch && button == 1 ? reachFrom(p) - p : Point(0, 0);
@@ -3861,4 +4029,154 @@ unittest
     h.setRoot(new Taker("n", &log, true));
     h.injectKeyUp(Scancode.w);
     expect("a+ ", "the taker left the tree");
+}
+
+// A focused node with `grabsKeys` holds the system's keys until focus moves on. A locked pointer sends everything to
+// its node, wherever it points, until let go, the window loses focus, a popup covers the node or the node leaves.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.containers : column;
+    import dentrite.headless : HeadlessPlatform;
+    import std.conv : text;
+
+    static final class Screen : Node
+    {
+        string* log;      /// events seen, hover left out
+        string name;      /// name written to `log`
+        bool locksOnDown; /// locks the pointer on a press
+
+        /// Create a node writing to `log`.
+        this(string name, string* log)
+        {
+            this.name = name;
+            this.log = log;
+            interactive = true;
+            focusable = true;
+        }
+
+        /// Fixed size.
+        protected override Size performLayout(Constraints c)
+        {
+            return Size(50, 20);
+        }
+
+        /// Log moves of a locked pointer, buttons and cancels.
+        override bool onPointer(ref const PointerEvent e)
+        {
+            if (e.kind == PointerKind.move && pointerLocked)
+            {
+                *log ~= text(name, e.delta.x, ",", e.delta.y, " ");
+            }
+            else if (e.kind == PointerKind.down || e.kind == PointerKind.up)
+            {
+                *log ~= text(name, e.kind == PointerKind.down ? "+" : "-", e.button, " ");
+            }
+            else if (e.kind == PointerKind.cancel)
+            {
+                *log ~= name ~ "x ";
+            }
+            if (e.kind == PointerKind.down && locksOnDown)
+            {
+                tree.services.lockPointer(this);
+            }
+            return true;
+        }
+
+        /// Log the wheel.
+        override bool onWheel(ref const WheelEvent e)
+        {
+            *log ~= name ~ "w ";
+            return true;
+        }
+
+        /// Log the lock.
+        override void onPointerLock(bool gained)
+        {
+            assert(gained == pointerLocked);
+            *log ~= name ~ (gained ? "lock " : "free ");
+        }
+    }
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    HeadlessPlatform p = new HeadlessPlatform(200, 100, 1);
+    Host h = new Host(p, new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    string log;
+    Screen a = new Screen("a", &log);
+    Screen b = new Screen("b", &log);
+    h.setRoot(column()(a, b));
+    h.frame();
+    Point onA = Point(a.bounds.x + 5, a.bounds.y + 5);
+    Point onB = Point(b.bounds.x + 5, b.bounds.y + 5);
+    Event lost = { kind: EventKind.focusLost };
+
+    /// Check what was logged since the last call, and whether the platform's pointer is locked.
+    void expect(string want, bool locked, string what)
+    {
+        assert(log == want && p.pointerLocked == locked, what ~ ": " ~ log);
+        log = null;
+    }
+
+    a.grabsKeys = true;
+    h.setFocus(a);
+    assert(p.keysGrabbed);
+    h.setFocus(b);
+    assert(p.keysGrabbed == false);
+    b.grabsKeys = true;
+    h.frame();
+    assert(p.keysGrabbed, "set while focused");
+    h.setFocus(null);
+    assert(p.keysGrabbed == false);
+
+    a.locksOnDown = true;
+    h.inject(PointerKind.move, onA);
+    h.inject(PointerKind.down, onA);
+    h.injectMotion(Point(3, -2.5));
+    h.inject(PointerKind.up, onB);
+    assert(a.pressed == false);
+    h.injectWheel(onB, 10);
+    h.inject(PointerKind.down, onB, 1, 3);
+    h.inject(PointerKind.down, onB, 1, 1);
+    h.inject(PointerKind.up, onB, 1, 3);
+    assert(a.pressed && b.hovered == false);
+    h.inject(PointerKind.up, onB, 1, 1);
+    expect("a+1 alock a3,-2.5 a-1 aw a+3 a+1 a-3 a-1 ", true, "everything goes to a, two buttons at once too");
+
+    h.inject(PointerKind.down, onA);
+    assert(h.lockPointer(null) == false && a.pressed == false);
+    h.inject(PointerKind.up, onA);
+    h.injectMotion(Point(1, 1));
+    expect("a+1 ax afree ", false, "let go with a button held, whose release goes nowhere");
+
+    a.locksOnDown = false;
+    h.inject(PointerKind.down, onB);
+    assert(h.lockPointer(a) && b.pressed == false);
+    h.inject(PointerKind.up, onB);
+    expect("b+1 bx alock ", true, "the press of another node is cancelled");
+
+    h.handle(lost);
+    expect("afree ", false, "the window lost focus");
+
+    h.lockPointer(a);
+    Popup pop = new Popup(new Screen("p", &log));
+    pop.anchor = a;
+    pop.open();
+    h.frame();
+    expect("alock afree ", false, "a popup covers the node");
+    assert(h.lockPointer(a) == false);
+    pop.close();
+
+    p.grabless = true;
+    assert(h.lockPointer(a) == false && a.pointerLocked == false);
+    expect("", false, "refused by the platform");
+    p.grabless = false;
+
+    h.lockPointer(a);
+    h.setRoot(new Screen("c", &log));
+    expect("alock afree ", false, "the node left the tree");
 }

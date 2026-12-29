@@ -405,6 +405,10 @@ bool SDL_ShowSimpleMessageBox(uint flags, const(char)* title, const(char)* messa
 
 SDL_Cursor* SDL_CreateSystemCursor(SDL_SystemCursor id); /// stock cursor
 bool SDL_SetCursor(SDL_Cursor* cursor);                 /// active cursor
+uint SDL_GetMouseState(float* x, float* y);             /// pointer in window coordinates, returns the buttons
+void SDL_WarpMouseInWindow(SDL_Window* window, float x, float y); /// moves the pointer
+bool SDL_SetWindowRelativeMouseMode(SDL_Window* window, bool enabled); /// hides the pointer, reports raw motion
+bool SDL_SetWindowKeyboardGrab(SDL_Window* window, bool grabbed); /// takes system keys while focused
 
 /// File type offered by a file dialog.
 struct SDL_DialogFileFilter

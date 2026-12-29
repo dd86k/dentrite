@@ -481,7 +481,7 @@ unittest
 /// Top-level SDL window with a GL 3.3 context or a software surface, its popups, text input and screen reader
 /// bridge. The main one belongs to `SdlPlatform`, which answers for it, the others come from
 /// `SdlPlatform.openWindow`.
-final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, FileDialogs
+final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, FileDialogs, InputGrab
 {
     Renderer drawer;                 /// draws into this window, made along with it
 
@@ -498,6 +498,8 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
     private bool textOn;             /// text input started
     private TextKind textKind;       /// kind of text input started for
     private SdlPopup[] popups;       /// popup windows open, parents before their children
+    private float lockX = 0;         /// pointer when it was locked, in window coordinates
+    private float lockY = 0;         /// pointer when it was locked, in window coordinates
 
     /// Opens a window for `o` on `p`, with GL if `useGL` and SDL can, else in software. The main window loads GL
     /// and waits for vertical blank if `o.vsync`, the others never wait.
@@ -881,6 +883,38 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         }
     }
 
+    /// Takes keys such as Alt+Tab from the system while the window has focus, or gives them back. False if the
+    /// system refused.
+    bool grabKeys(bool on)
+    {
+        if (SDL_SetWindowKeyboardGrab(win, on))
+        {
+            return true;
+        }
+        logLine(Severity.warning, "no keyboard grab, ", error());
+        return false;
+    }
+
+    /// Hides the pointer and reports raw motion while the window has focus, or puts it back where it was. False if
+    /// the system refused.
+    bool lockPointer(bool on)
+    {
+        if (on)
+        {
+            SDL_GetMouseState(&lockX, &lockY);
+        }
+        else if (SDL_GetKeyboardFocus() is win)
+        {
+            SDL_WarpMouseInWindow(win, lockX, lockY); // SDL moves its position along inside the window
+        }
+        if (SDL_SetWindowRelativeMouseMode(win, on))
+        {
+            return true;
+        }
+        logLine(Severity.warning, "no pointer lock, ", error());
+        return false;
+    }
+
     /// Starts or stops SDL text events, on the popup windows too, as the topmost popup menu takes keyboard focus.
     void textInput(bool on, TextKind kind)
     {
@@ -1002,7 +1036,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
 /// SDL3 platform: the main window, every window's events, file dialogs, tray icons and the clipboard. The
 /// main window's calls go to its `SdlWindow`.
 final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, Trays, PopupWindows, Appearance,
-    Urls, Windows
+    Urls, Windows, InputGrab
 {
     Renderer renderer;              /// renderer drawing into the main window, created along with it
     /// Called with every SDL event on the UI thread, before the library handles it.
@@ -1042,6 +1076,8 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         {
             SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
         }
+        // NOTE: else Alt+Tab minimizes a fullscreen window that grabs keys.
+        SDL_SetHint("SDL_ALLOW_ALT_TAB_WHILE_GRABBED", "0");
         enforce(SDL_Init(SDL_INIT_VIDEO), "SDL_Init: " ~ error());
         wakeEvent = SDL_RegisterEvents(3);
         accessEvent = wakeEvent + 1;
@@ -1508,6 +1544,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
             e.kind = EventKind.pointer;
             e.pointer = PointerKind.move;
             e.pos = top.toPixels(s.motion.x, s.motion.y);
+            e.delta = Point(s.motion.xrel, s.motion.yrel);
             stamp(e, s.motion.which, s.motion.timestamp);
             break;
         case SDL_EventType.mouseButtonDown:
@@ -1792,6 +1829,18 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
     void setIcon(Image[] icons)
     {
         main.setIcon(icons);
+    }
+
+    /// Takes the system's keys for the main window or gives them back, see `SdlWindow.grabKeys`.
+    bool grabKeys(bool on)
+    {
+        return main.grabKeys(on);
+    }
+
+    /// Locks the pointer to the main window or lets go, see `SdlWindow.lockPointer`.
+    bool lockPointer(bool on)
+    {
+        return main.lockPointer(on);
     }
 
     /// Starts or stops text events in the main window, see `SdlWindow.textInput`.
