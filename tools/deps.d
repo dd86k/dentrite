@@ -519,7 +519,9 @@ bool buildSdl(Tools tools, string src, string outDir)
     {
         throw new Exception(tools.msvc ? "no cmake, install Visual Studio's C++ CMake tools" : "no cmake on PATH");
     }
+    step("cmake: " ~ cmake);
     string ninja = toolPath(tools, "ninja");
+    step("ninja: " ~ (ninja.length > 0 ? ninja : "none, using CMake's default generator"));
     string dir = buildPath(outDir, "obj", "sdl3");
     string prefix = buildPath(dir, "install");
     string[] cmd = [cmake, "-S", src, "-B", dir];
@@ -992,7 +994,10 @@ int main(string[] args)
         if (sdl3.length > 0)
         {
             install(sdl, sdlFiles, outDir);
-            checkDubLibs(readText(buildPath(sdl.dir, "sdl3.pc")), buildPath(home, "dub.sdl"));
+            // dub turns the dub.sdl of packages it downloads into dub.json
+            string sdlRecipe = buildPath(home, "dub.sdl");
+            string recipe = exists(sdlRecipe) ? sdlRecipe : buildPath(home, "dub.json");
+            checkDubLibs(readText(buildPath(sdl.dir, "sdl3.pc")), recipe);
         }
     }
     catch (Exception e)
