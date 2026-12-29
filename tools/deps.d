@@ -1,8 +1,11 @@
 #!/usr/bin/env rdmd
-/// Builds static FreeType, HarfBuzz and SDL3 libraries from source into `deps/`, where dub looks for them on
-/// Windows, and on Linux with the `dentrite:sdl3/static` configuration. `--out` puts them elsewhere. Run
-/// `rdmd tools/deps.d --freetype --harfbuzz --sdl3` from any shell, or `ldc2 -run tools/deps.d` with the same
-/// options. `--help` lists them.
+/// Builds static FreeType, HarfBuzz and SDL3 libraries from source, once per user, and copies them into the
+/// `deps/` directory of dentrite, where dub looks for them on Windows, and on Linux with the
+/// `dentrite:sdl3/static` configuration. `--out` copies them elsewhere. Run `dub run dentrite:deps` from a project
+/// using dentrite, or `rdmd tools/deps.d` (or `ldc2 -run tools/deps.d`) from a checkout. `--help` lists the options.
+///
+/// Sources and built libraries stay in `%LOCALAPPDATA%\dentrite\deps`, or `~/.cache/dentrite/deps` elsewhere. A
+/// library is built again when its version, the C runtime or this file changes, or with `--force`.
 ///
 /// On Windows it compiles with cl, taken from PATH or else from the newest Visual Studio found by vswhere. The
 /// static C runtime (/MT) matches LDC's default, `--md` switches to /MD for `-link-defaultlib-shared`. Elsewhere
@@ -18,10 +21,13 @@ module deps;
 import std.algorithm.searching : all, any, canFind, endsWith, startsWith;
 import std.ascii : isDigit;
 import std.array : join, replace, split;
+import std.digest : LetterCase, toHexString;
+import std.digest.sha : sha256Of;
 import std.file : copy, exists, isDir, mkdirRecurse, read, readText, remove, rename, rmdirRecurse, write;
 import std.format : format;
 import std.getopt : defaultGetoptPrinter, getopt, GetoptResult;
-import std.path : absolutePath, buildNormalizedPath, buildPath, dirName, dirSeparator, pathSplitter;
+import std.json : JSONValue, parseJSON;
+import std.path : absolutePath, buildNormalizedPath, buildPath, dirName, dirSeparator, expandTilde, pathSplitter;
 import std.process : Config, environment, execute, spawnProcess, wait;
 import std.stdio : stderr, stdout, writefln, writeln;
 import std.string : indexOf, lineSplitter, strip;
@@ -42,6 +48,27 @@ enum harfbuzzDefault = "15.2.0";
 enum sdl3Default = "3.4.20";
 /// User agent for downloads.
 enum userAgent = "dentrite-deps";
+/// File marking a finished cache entry.
+enum doneMark = "done";
+
+version (Windows)
+{
+    /// Files FreeType installs.
+    immutable string[] freetypeFiles = ["freetype.lib"];
+    /// Files HarfBuzz installs.
+    immutable string[] harfbuzzFiles = ["harfbuzz.lib"];
+    /// Files SDL3 installs.
+    immutable string[] sdlFiles = ["SDL3-static.lib", "SDL3.lib", "SDL3.dll"];
+}
+else
+{
+    /// Files FreeType installs.
+    immutable string[] freetypeFiles = ["libfreetype.a"];
+    /// Files HarfBuzz installs.
+    immutable string[] harfbuzzFiles = ["libharfbuzz.a"];
+    /// Files SDL3 installs.
+    immutable string[] sdlFiles = ["libSDL3.a"];
+}
 
 /// FreeType module classes kept from the source tree's module list.
 immutable string[] freetypeModules = [
@@ -99,6 +126,13 @@ struct Tools
     string[string] env;  /// whole environment for the tools, null to inherit
 }
 
+/// Cache directory of one library build.
+struct Entry
+{
+    string dir;  /// where the libraries go
+    bool ready;  /// built before, nothing to do
+}
+
 /// Prints the start of stage `what`.
 void stage(string what)
 {
@@ -113,13 +147,124 @@ void step(string msg)
     stdout.flush();
 }
 
+/// True when `what` is a version to download, false for a source directory.
+bool isVersion(string what)
+{
+    return what.all!(c => isDigit(c) || c == '.');
+}
+
+/// Directory shared by every project of this user for sources and built libraries.
+string cacheDir()
+{
+    version (Windows)
+    {
+        string base = environment.get("LOCALAPPDATA", "");
+        if (base.length == 0)
+        {
+            throw new Exception("LOCALAPPDATA is not set, no place for the cache");
+        }
+    }
+    else
+    {
+        string base = environment.get("XDG_CACHE_HOME", "");
+        if (base.length == 0)
+        {
+            base = expandTilde("~/.cache");
+        }
+    }
+    return buildPath(base, "dentrite", "deps");
+}
+
+/// Hash of this file, which holds every compiler flag and pinned version. Line endings don't count.
+string recipeHash()
+{
+    string text = readText(__FILE_FULL_PATH__).replace("\r", "");
+    return toHexString!(LetterCase.lower)(sha256Of(text))[0 .. 8].idup;
+}
+
+/// Cache entry of `name` built from `versions`, emptied unless it is ready. An entry with a source directory in
+/// `versions` is never ready, as its files may have changed.
+Entry openEntry(string cache, string name, string[] versions, bool sharedCrt, bool force)
+{
+    bool pinned = versions.all!(v => isVersion(v));
+    string[] key = [name] ~ (pinned ? versions : ["local"]);
+    version (Windows)
+    {
+        key ~= sharedCrt ? "md" : "mt";
+    }
+    Entry e;
+    e.dir = buildPath(cache, (key ~ recipeHash()).join("-"));
+    e.ready = pinned && force == false && exists(buildPath(e.dir, doneMark));
+    if (e.ready)
+    {
+        stage(name ~ ": built before, " ~ e.dir);
+        return e;
+    }
+    if (exists(e.dir))
+    {
+        rmdirRecurse(e.dir);
+    }
+    mkdirRecurse(e.dir);
+    return e;
+}
+
+/// Delete the object files of a finished build, and mark it ready for the next run unless `keep` is false.
+void closeEntry(Entry e, bool keep = true)
+{
+    rmdirRecurse(buildPath(e.dir, "obj"));
+    if (keep)
+    {
+        write(buildPath(e.dir, doneMark), "");
+    }
+}
+
+/// Folder of the dentrite that the dub project in the current directory uses, or `own`, the one with this tool,
+/// outside of a project.
+/// NOTE: `dub run dentrite:deps` runs the newest dentrite installed, the project may have selected another.
+string dentriteDir(string own)
+{
+    string cwd = buildNormalizedPath(absolutePath("."));
+    if (cwd == own || ["dub.sdl", "dub.json", "package.json"].any!(f => exists(f)) == false)
+    {
+        return own;
+    }
+    stage("Project: " ~ cwd);
+    Tuple!(int, "status", string, "output") r = execute(["dub", "describe"], null, Config.stderrPassThrough);
+    if (r.status != 0)
+    {
+        throw new Exception("dub describe failed, --out DIR skips it");
+    }
+    JSONValue j = parseJSON(r.output);
+    foreach (ref JSONValue p; j["packages"].array)
+    {
+        string name = p["name"].str;
+        if (name == "dentrite" || name.startsWith("dentrite:"))
+        {
+            string dir = buildNormalizedPath(p["path"].str);
+            step(format("dentrite %s in %s", p["version"].str, dir));
+            return dir;
+        }
+    }
+    throw new Exception("the project in " ~ cwd ~ " does not use dentrite, pass --out DIR");
+}
+
+/// Copy `files` of cache entry `e` into `outDir`.
+void install(Entry e, const(string)[] files, string outDir)
+{
+    foreach (string f; files)
+    {
+        step(f);
+        copy(buildPath(e.dir, f), buildPath(outDir, f));
+    }
+}
+
 /// Source tree of library `label` for `what`: version `what` downloaded and unpacked into `srcDir` once, or else
 /// directory `what`. `url` takes the version with dots replaced by `sep`. `marker` is a file every tree has.
 /// `keep` lists the directories unpacked, all of them when null.
 string sources(string label, string what, string srcDir, string url, string sep, string marker, string[] keep)
 {
     string tree;
-    if (what.all!(c => isDigit(c) || c == '.') == false)
+    if (isVersion(what) == false)
     {
         if (exists(what) == false || isDir(what) == false)
         {
@@ -320,8 +465,8 @@ void build(Tools tools, string label, string name, string[] files, string[] incl
 }
 
 /// Builds SDL3 from `src` with CMake as a static library, on Windows also as SDL3.dll with its import library,
-/// copies them into `outDir` and checks the libraries it links against those `dubFile` names.
-void buildSdl(Tools tools, string src, string outDir, string dubFile)
+/// and copies them with sdl3.pc into `outDir`. False when missing headers left features out.
+bool buildSdl(Tools tools, string src, string outDir)
 {
     stage("SDL: configure");
     string cmake = toolPath(tools, "cmake");
@@ -332,11 +477,6 @@ void buildSdl(Tools tools, string src, string outDir, string dubFile)
     string ninja = toolPath(tools, "ninja");
     string dir = buildPath(outDir, "obj", "sdl3");
     string prefix = buildPath(dir, "install");
-    // CMake's cache would keep settings from an earlier run
-    if (exists(dir))
-    {
-        rmdirRecurse(dir);
-    }
     string[] cmd = [cmake, "-S", src, "-B", dir];
     if (ninja.length > 0)
     {
@@ -363,16 +503,21 @@ void buildSdl(Tools tools, string src, string outDir, string dubFile)
     run(tools, [cmake, "--build", dir, "--config", "Release"]);
     run(tools, [cmake, "--install", dir, "--config", "Release"], true);
     string[] files = tools.msvc ? ["lib/SDL3-static.lib", "lib/SDL3.lib", "bin/SDL3.dll"] : ["lib/libSDL3.a"];
+    files ~= "lib/pkgconfig/sdl3.pc";
     stage("SDL: copy into " ~ outDir);
     foreach (string f; files)
     {
         step(f);
         copy(buildPath(prefix, f), buildPath(outDir, pathSplitter(f).back));
     }
-    checkDubLibs(readText(buildPath(prefix, "lib", "pkgconfig", "sdl3.pc")), dubFile);
     version (linux)
     {
-        checkSdlFeatures(readText(buildPath(dir, "include-config-release", "build_config", "SDL_build_config.h")));
+        return checkSdlFeatures(readText(buildPath(dir, "include-config-release", "build_config",
+            "SDL_build_config.h")));
+    }
+    else
+    {
+        return true;
     }
 }
 
@@ -408,8 +553,8 @@ version (linux)
     ];
 
     /// Warns about features CMake left out of SDL, read from `config`, the generated SDL_build_config.h, and
-    /// prints the command installing their headers.
-    void checkSdlFeatures(string config)
+    /// prints the command installing their headers. True when nothing was left out.
+    bool checkSdlFeatures(string config)
     {
         stage("SDL: features");
         string[] defined;
@@ -436,7 +581,7 @@ version (linux)
         if (apt.length == 0)
         {
             step("X11, Wayland, D-Bus, input methods and audio all built");
-            return;
+            return true;
         }
         string[] ids = distroIds();
         string sudo = getuid() == 0 ? "" : "sudo ";
@@ -456,7 +601,8 @@ version (linux)
         {
             writefln("Debian names them: %-(%s %)", apt);
         }
-        writeln("Then build SDL again.");
+        writeln("Then run this again.");
+        return false;
     }
 
     /// ID then ID_LIKE entries of /etc/os-release, or none without it.
@@ -665,15 +811,15 @@ string run(Tools tools, string[] cmd, bool capture = false, bool skipFirst = fal
     return null;
 }
 
-/// Parses options, then fetches and builds what was asked.
+/// Parse options, build what the cache lacks, then copy the libraries into the output directory.
 int main(string[] args)
 {
     string freetype;
     string harfbuzz;
     string sdl3;
-    string root = dirName(dirName(absolutePath(__FILE_FULL_PATH__)));
-    string outDir = buildPath(root, "deps");
+    string outDir;
     bool md;
+    bool force;
     // getopt would take the next argument as the value of a bare flag
     foreach (ref string a; args[1 .. $])
     {
@@ -702,53 +848,107 @@ int main(string[] args)
                 ~ "directory. Takes FreeType's headers from the FreeType sources.", &harfbuzz,
             "sdl3", "Build SDL3 with CMake: a version to download (" ~ sdl3Default ~ " when bare) or a source "
                 ~ "directory.", &sdl3,
-            "out", "Output directory, deps/ at the repository root by default.", &outDir,
-            "md", "Link the C runtime as a DLL (/MD), for LDC's -link-defaultlib-shared.", &md);
+            "out", "Output directory. By default, deps/ of the dentrite used by the project in the current "
+                ~ "directory, or of the one with this tool outside of a project.", &outDir,
+            "md", "Link the C runtime as a DLL (/MD), for LDC's -link-defaultlib-shared.", &md,
+            "force", "Build again what was built before.", &force);
     }
     catch (Exception e)
     {
         stderr.writeln(e.msg);
         return 1;
     }
-    if (opts.helpWanted || args.length > 1 || (freetype.length == 0 && harfbuzz.length == 0 && sdl3.length == 0))
+    if (opts.helpWanted || args.length > 1)
     {
-        defaultGetoptPrinter("Builds static FreeType, HarfBuzz and SDL3 for dentrite.\n"
-            ~ "Usage: rdmd tools/deps.d [--freetype[=VERSION|DIR]] [--harfbuzz[=VERSION|DIR]] "
-            ~ "[--sdl3[=VERSION|DIR]]", opts.options);
+        defaultGetoptPrinter("Builds static FreeType, HarfBuzz and SDL3 for dentrite, all three when none is named.\n"
+            ~ "Usage: dub run dentrite:deps -- [--freetype[=VERSION|DIR]] [--harfbuzz[=VERSION|DIR]] "
+            ~ "[--sdl3[=VERSION|DIR]] [--out=DIR] [--md] [--force]", opts.options);
         return opts.helpWanted ? 0 : 1;
+    }
+    if (freetype.length == 0 && harfbuzz.length == 0 && sdl3.length == 0)
+    {
+        freetype = freetypeDefault;
+        harfbuzz = harfbuzzDefault;
+        sdl3 = sdl3Default;
     }
     try
     {
-        Tools tools = findTools(md, outDir);
-        string srcDir = buildPath(outDir, "src");
+        string root = buildNormalizedPath(dirName(dirName(absolutePath(__FILE_FULL_PATH__))));
+        string home = outDir.length > 0 ? root : dentriteDir(root);
+        outDir = outDir.length > 0 ? absolutePath(outDir) : buildPath(home, "deps");
+        string cache = cacheDir();
+        string srcDir = buildPath(cache, "src");
         mkdirRecurse(srcDir);
-        if (freetype.length > 0 || harfbuzz.length > 0)
+        mkdirRecurse(outDir);
+        string ftVersion = freetype.length > 0 ? freetype : freetypeDefault;
+        Entry ft;
+        Entry hb;
+        Entry sdl;
+        if (freetype.length > 0)
         {
-            string ftSource = sources("FreeType", freetype.length > 0 ? freetype : freetypeDefault, srcDir,
+            ft = openEntry(cache, "freetype", [ftVersion], md, force);
+        }
+        if (harfbuzz.length > 0)
+        {
+            hb = openEntry(cache, "harfbuzz", [harfbuzz, ftVersion], md, force);
+        }
+        if (sdl3.length > 0)
+        {
+            sdl = openEntry(cache, "sdl3", [sdl3], md, force);
+        }
+        bool needFt = freetype.length > 0 && ft.ready == false;
+        bool needHb = harfbuzz.length > 0 && hb.ready == false;
+        bool needSdl = sdl3.length > 0 && sdl.ready == false;
+        // A machine with everything in the cache needs no compiler
+        Tools tools;
+        if (needFt || needHb || needSdl)
+        {
+            tools = findTools(md, cache);
+        }
+        if (needFt || needHb)
+        {
+            string ftSource = sources("FreeType", ftVersion, srcDir,
                 "https://github.com/freetype/freetype/archive/refs/tags/VER-%s.zip", "-", "src/base/ftinit.c",
                 ["include/", "src/", freetypeWindowsSystem]);
-            if (freetype.length > 0)
+            if (needFt)
             {
                 string zlibSource = sources("zlib", zlibVersion, srcDir,
                     "https://github.com/madler/zlib/archive/refs/tags/v%s.zip", ".", "inflate.c", null);
                 string pngSource = sources("libpng", libpngVersion, srcDir,
                     "https://github.com/pnggroup/libpng/archive/refs/tags/v%s.zip", ".",
                     "scripts/pnglibconf.h.prebuilt", null);
-                buildFreetype(tools, ftSource, zlibSource, pngSource, outDir);
+                buildFreetype(tools, ftSource, zlibSource, pngSource, ft.dir);
+                closeEntry(ft);
             }
-            if (harfbuzz.length > 0)
+            if (needHb)
             {
                 string hbSource = sources("HarfBuzz", harfbuzz, srcDir,
                     "https://github.com/harfbuzz/harfbuzz/archive/refs/tags/%s.zip", ".", "src/harfbuzz.cc",
                     ["include/", "src/"]);
-                buildHarfbuzz(tools, hbSource, ftSource, outDir);
+                buildHarfbuzz(tools, hbSource, ftSource, hb.dir);
+                closeEntry(hb);
             }
         }
-        if (sdl3.length > 0)
+        if (needSdl)
         {
             string sdlSource = sources("SDL", sdl3, srcDir,
                 "https://github.com/libsdl-org/SDL/archive/refs/tags/release-%s.zip", ".", "include/SDL3/SDL.h", null);
-            buildSdl(tools, sdlSource, outDir, buildPath(root, "dub.sdl"));
+            bool complete = buildSdl(tools, sdlSource, sdl.dir);
+            closeEntry(sdl, complete);
+        }
+        stage("Copy into " ~ outDir);
+        if (freetype.length > 0)
+        {
+            install(ft, freetypeFiles, outDir);
+        }
+        if (harfbuzz.length > 0)
+        {
+            install(hb, harfbuzzFiles, outDir);
+        }
+        if (sdl3.length > 0)
+        {
+            install(sdl, sdlFiles, outDir);
+            checkDubLibs(readText(buildPath(sdl.dir, "sdl3.pc")), buildPath(home, "dub.sdl"));
         }
     }
     catch (Exception e)

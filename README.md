@@ -86,19 +86,37 @@ on Windows).
 ### Static libraries
 
 On Linux and Windows, SDL3, FreeType and HarfBuzz can be linked in from
-`deps/` (SDL needs CMake, uses Ninja when found):
+`deps/` (SDL needs CMake, uses Ninja when found). From a project using
+dentrite, once and after each dentrite upgrade:
 
 ```sh
-rdmd tools/deps.d --sdl3 --freetype --harfbuzz  # each takes =VERSION or =path/to/source
+dub run dentrite:deps
 dub build --override-config=dentrite:sdl3/static
-dub test -c unittest-static                        # test every subpackage against it
 ```
 
-An application can pick it in its own `dub.sdl`, see `examples/template/`. With
-`--out DIR`, the libraries go elsewhere, such as out of a dub package cache,
-and the application adds `-LDIR` (Linux) or `/LIBPATH:DIR` (Windows) to its
-`lflags`. On Windows, it then copies `SDL3.dll` itself for the dynamic
-configuration.
+It builds the libraries from source, then copies them into `deps/` of the
+dentrite release the project selected. Builds are kept per user, in
+`%LOCALAPPDATA%\dentrite\deps` or `~/.cache/dentrite/deps`, so the next project
+or upgrade is only a copy unless the library versions or build options changed.
+That folder can be deleted at any time.
+
+dub doesn't find `dentrite:deps` when the project takes dentrite by `path=`.
+Run `rdmd path/to/dentrite/tools/deps.d` from the project instead. From this
+repository:
+
+```sh
+dub run :deps                      # or rdmd tools/deps.d
+dub test -c unittest-static        # test every subpackage against it
+```
+
+Options go after `--`. `--sdl3`, `--freetype` and `--harfbuzz` build only those
+named, and each takes `=VERSION` or `=path/to/source`. `--force` builds again.
+
+An application can pick the static configuration in its own `dub.sdl`, see
+`examples/template/`. With `--out DIR`, the libraries go elsewhere, for projects
+without dentrite too, and the application adds `-LDIR` (Linux) or
+`/LIBPATH:DIR` (Windows) to its `lflags`. On Windows, it then copies `SDL3.dll`
+itself for the dynamic configuration.
 
 The tool warns when SDL lists a system library the `static` configuration in
 `dub.sdl` lacks. On Linux, it warns when SDL was built without X11, Wayland,
@@ -109,12 +127,12 @@ builds `SDL3.lib` and `SDL3.dll` for the dynamic configuration.
 ### Windows
 
 - dub links `SDL3.lib`, `freetype.lib`, `harfbuzz.lib`, also from `deps/`.
-- `rdmd tools/deps.d --freetype --harfbuzz` builds static FreeType and
-  HarfBuzz into `deps/` (needs Visual Studio C++ tools). FreeType gets zlib
-  and libpng compiled in, for color emoji.
-- `rdmd tools/deps.d --sdl3` builds `SDL3.lib` and `SDL3.dll`, or take them
-  from SDL's VC release. DLLs in `deps/`, such as `SDL3.dll` and the
-  optional `SDL3_image.dll`, are copied next to the program.
+- `dub run dentrite:deps` builds all of them, see above. It needs Visual
+  Studio's C++ tools, with CMake for SDL. FreeType gets zlib and libpng
+  compiled in, for color emoji.
+- `SDL3.lib` and `SDL3.dll` can also come from SDL's VC release. DLLs in
+  `deps/`, such as `SDL3.dll` and the optional `SDL3_image.dll`, are copied
+  next to the program.
 
 ## Modules
 

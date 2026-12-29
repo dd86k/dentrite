@@ -42,7 +42,7 @@ jobs:
           key: deps-${{ runner.os }}-${{ hashFiles('tools/deps.d') }}
       - name: FreeType, HarfBuzz and SDL3
         if: steps.deps.outputs.cache-hit != 'true'
-        run: $DC -run tools/deps.d --freetype --harfbuzz --sdl3
+        run: dub run :deps
       - name: Library, static libraries
         run: dub test -c unittest-static
       - name: Template
@@ -82,8 +82,7 @@ jobs:
           key: deps-${{ runner.os }}-${{ hashFiles('tools/deps.d') }}
       - name: FreeType, HarfBuzz and SDL3
         if: steps.deps.outputs.cache-hit != 'true'
-        run: |
-          & $env:DC -run tools/deps.d --freetype --harfbuzz --sdl3
+        run: dub run :deps
       - name: Library
         run: dub test
       - name: Library, static libraries
