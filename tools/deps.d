@@ -18,6 +18,8 @@
 /// most by default.
 module deps;
 
+import core.thread : Thread;
+import core.time : seconds;
 import std.algorithm.searching : all, any, canFind, endsWith, startsWith;
 import std.ascii : isDigit;
 import std.array : join, replace, split;
@@ -258,6 +260,31 @@ void install(Entry e, const(string)[] files, string outDir)
     }
 }
 
+/// Download `link` to `path` with curl. A file saved there by hand is used in its place on the next run.
+void download(string link, string path)
+{
+    // --retry leaves out dropped and refused connections, --retry-all-errors is missing from older Windows curl
+    enum int attempts = 4;
+    int status;
+    foreach (int n; 1 .. attempts + 1)
+    {
+        status = wait(spawnProcess(["curl", "-fL", "--retry", "2", "-A", userAgent, "-o", path ~ ".part", link]));
+        if (status == 0)
+        {
+            rename(path ~ ".part", path);
+            return;
+        }
+        // 22 is an HTTP error such as 404
+        if (status == 22 || n == attempts)
+        {
+            break;
+        }
+        step(format("curl failed with code %s, attempt %s of %s", status, n + 1, attempts));
+        Thread.sleep(seconds(2 * n));
+    }
+    throw new Exception(format("curl failed with code %s, save %s as %s and run this again", status, link, path));
+}
+
 /// Source tree of library `label` for `what`: version `what` downloaded and unpacked into `srcDir` once, or else
 /// directory `what`. `url` takes the version with dots replaced by `sep`. `marker` is a file every tree has.
 /// `keep` lists the directories unpacked, all of them when null.
@@ -285,8 +312,7 @@ string sources(string label, string what, string srcDir, string url, string sep,
         {
             string link = format(url, what.replace(".", sep));
             step("download " ~ link);
-            run(Tools.init, ["curl", "-fL", "--retry", "2", "-A", userAgent, "-o", zip ~ ".part", link]);
-            rename(zip ~ ".part", zip);
+            download(link, zip);
         }
         tree = unzip(zip, srcDir, keep);
     }
@@ -932,7 +958,8 @@ int main(string[] args)
         if (needSdl)
         {
             string sdlSource = sources("SDL", sdl3, srcDir,
-                "https://github.com/libsdl-org/SDL/archive/refs/tags/release-%s.zip", ".", "include/SDL3/SDL.h", null);
+                "https://github.com/libsdl-org/SDL/releases/download/release-%1$s/SDL3-%1$s.zip", ".",
+                "include/SDL3/SDL.h", null);
             bool complete = buildSdl(tools, sdlSource, sdl.dir);
             closeEntry(sdl, complete);
         }
