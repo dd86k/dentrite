@@ -69,6 +69,156 @@ enum Key : uint
     menu = 0x40000065,
 }
 
+/// Physical keys, named by their place on a US keyboard whatever the layout. Values are SDL3 scancodes, which up to
+/// 231 are USB HID keyboard usages. Keys not listed pass through as is.
+enum Scancode : ushort
+{
+    none = 0, /// unknown key
+    a = 4,
+    b = 5,
+    c = 6,
+    d = 7,
+    e = 8,
+    f = 9,
+    g = 10,
+    h = 11,
+    i = 12,
+    j = 13,
+    k = 14,
+    l = 15,
+    m = 16,
+    n = 17,
+    o = 18,
+    p = 19,
+    q = 20,
+    r = 21,
+    s = 22,
+    t = 23,
+    u = 24,
+    v = 25,
+    w = 26,
+    x = 27,
+    y = 28,
+    z = 29,
+    digit1 = 30,
+    digit2 = 31,
+    digit3 = 32,
+    digit4 = 33,
+    digit5 = 34,
+    digit6 = 35,
+    digit7 = 36,
+    digit8 = 37,
+    digit9 = 38,
+    digit0 = 39,
+    enter = 40,
+    escape = 41,
+    backspace = 42,
+    tab = 43,
+    space = 44,
+    minus = 45,
+    equals = 46,
+    leftBracket = 47,
+    rightBracket = 48,
+    backslash = 49,
+    nonUsHash = 50, /// ISO key next to Enter, `backslash` on most platforms
+    semicolon = 51,
+    apostrophe = 52,
+    grave = 53, /// left of `digit1`
+    comma = 54,
+    period = 55,
+    slash = 56,
+    capsLock = 57,
+    f1 = 58,
+    f2 = 59,
+    f3 = 60,
+    f4 = 61,
+    f5 = 62,
+    f6 = 63,
+    f7 = 64,
+    f8 = 65,
+    f9 = 66,
+    f10 = 67,
+    f11 = 68,
+    f12 = 69,
+    printScreen = 70,
+    scrollLock = 71,
+    pause = 72,
+    insert = 73,
+    home = 74,
+    pageUp = 75,
+    delete_ = 76,
+    end = 77,
+    pageDown = 78,
+    right = 79,
+    left = 80,
+    down = 81,
+    up = 82,
+    numLock = 83,
+    kpDivide = 84,
+    kpMultiply = 85,
+    kpMinus = 86,
+    kpPlus = 87,
+    kpEnter = 88,
+    kp1 = 89,
+    kp2 = 90,
+    kp3 = 91,
+    kp4 = 92,
+    kp5 = 93,
+    kp6 = 94,
+    kp7 = 95,
+    kp8 = 96,
+    kp9 = 97,
+    kp0 = 98,
+    kpPeriod = 99,
+    nonUsBackslash = 100, /// ISO key next to the left Shift
+    menu = 101, /// context menu key
+    power = 102,
+    kpEquals = 103,
+    f13 = 104,
+    f14 = 105,
+    f15 = 106,
+    f16 = 107,
+    f17 = 108,
+    f18 = 109,
+    f19 = 110,
+    f20 = 111,
+    f21 = 112,
+    f22 = 113,
+    f23 = 114,
+    f24 = 115,
+    mute = 127,
+    volumeUp = 128,
+    volumeDown = 129,
+    kpComma = 133,
+    international1 = 135, /// Ro
+    international2 = 136, /// Katakana and Hiragana
+    international3 = 137, /// Yen
+    international4 = 138, /// Henkan
+    international5 = 139, /// Muhenkan
+    international6 = 140,
+    international7 = 141,
+    international8 = 142,
+    international9 = 143,
+    lang1 = 144, /// Hangul and English
+    lang2 = 145, /// Hanja
+    lang3 = 146, /// Katakana
+    lang4 = 147, /// Hiragana
+    lang5 = 148, /// Zenkaku and Hankaku
+    lang6 = 149,
+    lang7 = 150,
+    lang8 = 151,
+    lang9 = 152,
+    sysReq = 154,
+    leftCtrl = 224,
+    leftShift = 225,
+    leftAlt = 226,
+    leftGui = 227,
+    rightCtrl = 228,
+    rightShift = 229,
+    rightAlt = 230, /// AltGr on many layouts
+    rightGui = 231,
+}
+
 /// Pointer event kinds.
 enum PointerKind
 {
@@ -202,12 +352,14 @@ struct WheelEvent
     ubyte mods; /// `Mod` flags, combined with `|`
 }
 
-/// Key press.
+/// Key press or release.
 struct KeyEvent
 {
-    uint key;    /// Key value or another key code
-    ubyte mods;  /// `Mod` flags, combined with `|`
-    bool repeat; /// auto-repeat
+    uint key;       /// Key value or another key code
+    ubyte mods;     /// `Mod` flags, combined with `|`
+    bool repeat;    /// auto-repeat
+    Scancode scan;  /// physical key
+    bool cancelled; /// `onKeyUp`: the window lost focus with the key held. Undo the press, do not act on it
 }
 
 /// Mouse cursor shapes a node can ask for.
@@ -236,6 +388,8 @@ interface Services
     bool focusVisible();             /// focus last moved by keyboard, so rings should show
     void forget(Node n);             /// drops hover, capture and focus held by `n`, which is leaving the tree
     void passKey(Node from, KeyEvent e); /// sends a key `from` did not use to its parents, then to the window
+    /// Gives `n` the release of press `e`. For a node that hands its keys to `n` within its own `onKey`.
+    void holdKey(Node n, ref const KeyEvent e);
     bool openUrl(string url);        /// opens `url` with the system's handler, false if it could not
     /// Lets go of the held press: until the release, hover follows the pointer and the node under it gets the
     /// release, as a menu bar title hands a drag to the menu it opened. NOTE: meant for a node that opens a
@@ -1049,6 +1203,12 @@ abstract class Node
         return false;
     }
 
+    /// Release of a key whose press this node took in `onKey` or `onKeyPreview`, wherever focus is by then. `key` is
+    /// the one from the press. Not sent for keys without a scancode or once the node left the tree.
+    void onKeyUp(ref const KeyEvent e)
+    {
+    }
+
     /// Committed text for the focused node. True if handled.
     bool onText(string s)
     {
@@ -1386,6 +1546,7 @@ unittest
         bool focusVisible() { return false; }
         void forget(Node n) {}
         void passKey(Node from, KeyEvent e) {}
+        void holdKey(Node n, ref const KeyEvent e) {}
         bool openUrl(string url) { return false; }
         void slidePress() {}
     }

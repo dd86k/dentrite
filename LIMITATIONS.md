@@ -95,6 +95,8 @@ Known gaps, by area.
   their named instances. A name its own font cannot draw shows in the UI
   font, the preview shows missing glyphs as boxes. Families are read once
   per dialog, fonts installed later need a new one.
+- fcitx5 on Wayland repeats a held key as releases and presses, so while text
+  input is on `Node.onKeyUp` runs for each repeat.
 - With `Host.onText` set and focus outside text fields, an input method's
   composition shows nowhere, only its commit reaches the handler.
 - `ui.withStyle` edits do not reach island labels, which resolve their style

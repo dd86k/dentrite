@@ -222,6 +222,8 @@ What each part is for:
 - `onKeyPreview` sees keys from the root down before the focused node
   does. A wrapper uses it to take keys from its content, such as Up, Down
   and Enter for an autocomplete popup over a text area.
+- `onKeyUp` gets the release of each key the node took, see
+  [Key releases](#key-releases-and-physical-keys).
 - `focusRing` is true when focus came from the keyboard, the time to draw a
   ring.
 - `describe` tells screen readers what the node is. `accessAction` runs
@@ -291,3 +293,71 @@ bool rating(Ui ui, ref int value, int stars = 5, string file = __FILE__, size_t 
   the next pass.
 - `ui.again = true` asks for another pass before painting, since the value
   changed after the node was declared.
+
+## Key releases and physical keys
+
+Most widgets act on the press and need only `onKey`. A game, an emulator or
+a remote screen also needs to know when a key comes up, and which physical
+key it was:
+
+<!-- src="examples/source/guide/keys.d" from="final class GuestKeys" -->
+```d
+/// Sends every key to a guest while focused, except Right Ctrl, which lets go of the keyboard.
+final class GuestKeys : Node
+{
+    private void delegate(Scancode scan, bool down) send; /// key change for the guest
+
+    /// Creates a node calling `send` for each key that goes down or up.
+    this(void delegate(Scancode scan, bool down) send)
+    {
+        this.send = send;
+        interactive = true;
+        focusable = true;
+    }
+
+    /// Fills the space it is offered.
+    protected override Size performLayout(Constraints c)
+    {
+        return Size(c.maxW, c.maxH);
+    }
+
+    /// Takes the key, so Tab and shortcuts go to the guest too. The guest makes its own repeats.
+    override bool onKey(ref const KeyEvent e)
+    {
+        if (e.scan == Scancode.none)
+        {
+            return false;
+        }
+        if (e.scan == Scancode.rightCtrl)
+        {
+            tree.services.setFocus(null);
+            return true;
+        }
+        if (e.repeat == false)
+        {
+            send(e.scan, true);
+        }
+        return true;
+    }
+
+    /// Releases the key in the guest, also when the window lost focus.
+    override void onKeyUp(ref const KeyEvent e)
+    {
+        if (e.scan != Scancode.rightCtrl)
+        {
+            send(e.scan, false);
+        }
+    }
+}
+```
+
+- The node that took the press gets the release, even if focus moved in
+  between. A press nobody took, or one used by a shortcut, has no release.
+- `scan` names the key by its place on a US keyboard, `key` follows the
+  layout. Use `scan` for positions such as WASD, `key` for shortcuts.
+- `cancelled` is set when the window lost focus with the key held. Undo the
+  press there, as with a pointer `cancel`. A button acting on release would
+  do nothing.
+- A node that leaves the tree gets no more releases. If something outside
+  tracks its keys, release them in `onDetach`.
+- Taking every key also takes Tab, so leave a key that gets out.

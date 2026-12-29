@@ -85,6 +85,8 @@ unittest
   and flings.
 - `injectKey(key, mods)` sends a key to the focused node, then its
   parents, then the window's shortcuts: `injectKey('s', Mod.ctrl)`.
+- `injectKeyUp(scan)` releases a key pressed with a scancode:
+  `injectKey('w', 0, Scancode.w)`.
 - `injectText("...")` types into the focused node.
 - `injectWheel(point, dy)` scrolls.
 - `setFocus(node)` moves focus directly.

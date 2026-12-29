@@ -1238,6 +1238,10 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
         {
             if (n.onKey(e))
             {
+                if (tree !is null && tree.services !is null)
+                {
+                    tree.services.holdKey(n, e);
+                }
                 return true;
             }
         }
@@ -3000,4 +3004,49 @@ unittest
     assert(r.list.moving == false);
     r.host.inject(PointerKind.up, r.at(2.8), 1, 1, 0, PointerSource.touch);
     assert(r.moves == 0);
+}
+
+// A row that took a key from its list gets the release, not the list.
+unittest
+{
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    static final class KeyRow : Node
+    {
+        int ups; /// releases seen
+
+        /// Fixed size.
+        protected override Size performLayout(Constraints c)
+        {
+            return Size(10, 10);
+        }
+
+        /// Take W.
+        override bool onKey(ref const KeyEvent e)
+        {
+            return e.scan == Scancode.w;
+        }
+
+        /// Count the release.
+        override void onKeyUp(ref const KeyEvent e)
+        {
+            ++ups;
+        }
+    }
+
+    Host h = menuHost(200, 100);
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!int sel = signal(1);
+    VirtualList!(int, int) list = virtualList!(int, int)(() => [0, 1], (int i) => i,
+        (int delegate() it) => cast(Node) new KeyRow, sel);
+    h.setRoot(scroll()(list));
+    h.frame();
+    h.setFocus(list);
+    h.injectKey('w', 0, Scancode.w);
+    h.injectKeyUp(Scancode.w);
+    assert((cast(KeyRow) list[1]).ups == 1 && (cast(KeyRow) list[0]).ups == 0);
 }

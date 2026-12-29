@@ -11,7 +11,7 @@ import dentrite.access : AccessRequest;
 import dentrite.draw : FrameMesh;
 import dentrite.geom;
 import dentrite.image : Image;
-import dentrite.node : CursorShape, PointerKind, PointerSource, ScrollDrag, TextKind;
+import dentrite.node : CursorShape, PointerKind, PointerSource, Scancode, ScrollDrag, TextKind;
 import dentrite.text : FontFile, FontKind, GlyphAtlas;
 import dentrite.theme : Theme;
 
@@ -91,6 +91,7 @@ enum EventKind
     pointer,     /// pointer moved or a button changed
     wheel,       /// wheel turned
     key,         /// key pressed
+    keyUp,       /// key released
     text,        /// text typed
     compose,     /// text an input method has not committed yet, empty when it ends
     wake,        /// `wakeUi` from another thread
@@ -124,6 +125,8 @@ struct Event
     float dy = 0;        /// `wheel`: notches, positive moves content up
     uint key;            /// `key`: Key value or another key code
     bool repeat;         /// `key`: auto-repeat
+    Scancode scan;       /// `key` and `keyUp`: physical key, which pairs a release with its press
+    bool cancelled;      /// `keyUp`: the key is still down, the window lost focus
     string text;         /// `text` and `compose`: UTF-8
     string[] paths;      /// `fileDrop`: the dropped files
     int start = -1;      /// `compose`: first code point the input method is converting, or the caret, -1 if unset

@@ -769,3 +769,61 @@ unittest
     t.flush();
     assert(isl.size == Size(100, 60) && wide.size == Size(30, 40));
 }
+
+// A key the island did not use is released to the parent that took it, also when it came up before the pass.
+unittest
+{
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    static final class Parent : Node
+    {
+        string log; /// `+` per press, `-` per release
+
+        /// Wrap `content`.
+        this(Node content)
+        {
+            add(content);
+        }
+
+        /// The content's size.
+        protected override Size performLayout(Constraints c)
+        {
+            return children[0].layout(c);
+        }
+
+        /// Take every key.
+        override bool onKey(ref const KeyEvent e)
+        {
+            log ~= '+';
+            return true;
+        }
+
+        /// Log the release.
+        override void onKeyUp(ref const KeyEvent e)
+        {
+            log ~= '-';
+        }
+    }
+
+    Host h = menuHost(100, 100);
+    scope (exit)
+    {
+        h.close();
+    }
+    Island isl = island((Ui ui) { ui.canvas(null, 10, 10); });
+    Parent p = new Parent(isl);
+    h.setRoot(p);
+    h.frame();
+    h.setFocus(isl);
+    h.injectKey('w', 0, Scancode.w);
+    h.frame();
+    assert(p.log == "+", "still down");
+    h.injectKeyUp(Scancode.w);
+    assert(p.log == "+-");
+    h.injectKey('w', 0, Scancode.w);
+    h.injectKeyUp(Scancode.w);
+    assert(p.log == "+-", "waits for the pass");
+    h.frame();
+    assert(p.log == "+-+-");
+}

@@ -48,7 +48,7 @@ import dentrite.widgets.tooltip : TooltipStyle, Tooltips;
 import dentrite.widgets.tree : TreeStyle;
 import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.mutation : remove;
-import std.algorithm.searching : all, any, canFind;
+import std.algorithm.searching : all, any, canFind, countUntil;
 import std.math : PI, abs, ceil, cos, round, sin;
 import std.meta : AliasSeq;
 import std.utf : stride;
@@ -717,6 +717,7 @@ class Host : Services
     private string composing;       /// input method text not committed yet
     private Rect inputArea;         /// caret last given to the input method
     private bool keyboardFocus;     /// focus last moved by Tab
+    private HeldKey[] heldKeys;     /// keys down whose press a node took
     private bool closed;            /// `close` already ran
     private AccessAdapter accessAdapter; /// platform side when `WindowOptions.accessibility` is set
     private ulong accessFocus;      /// focus id last sent to the adapter
@@ -1054,6 +1055,7 @@ class Host : Services
             n.pressed = false;
             captureNode = null;
         }
+        heldKeys = heldKeys.remove!((HeldKey k) => k.taker is n);
         if (n is focusNode)
         {
             setFocus(null);
@@ -1472,6 +1474,10 @@ class Host : Services
                 PointerEvent c = cancelPress();
                 settle(c);
             }
+            while (heldKeys.length > 0)
+            {
+                releaseKey(heldKeys[0].scan, 0, true);
+            }
             tree.root.dismissAll();
             break;
         case EventKind.pointer:
@@ -1491,7 +1497,10 @@ class Host : Services
             }
             break;
         case EventKind.key:
-            key(KeyEvent(e.key, e.mods, e.repeat));
+            key(KeyEvent(e.key, e.mods, e.repeat, e.scan));
+            break;
+        case EventKind.keyUp:
+            releaseKey(e.scan, e.mods, e.cancelled);
             break;
         case EventKind.text:
             composing = null;
@@ -2084,6 +2093,10 @@ class Host : Services
     private void key(KeyEvent e)
     {
         tooltips.hush();
+        if (e.repeat == false)
+        {
+            releaseKey(e.scan, e.mods, true); // its release got lost
+        }
         // NOTE: some platforms still send the keys an input method uses, such as Enter to commit.
         if (composing.length > 0)
         {
@@ -2112,7 +2125,41 @@ class Host : Services
         {
             return false;
         }
-        return previewKey(n.parent, e) || n.onKeyPreview(e);
+        if (previewKey(n.parent, e))
+        {
+            return true;
+        }
+        if (n.onKeyPreview(e) == false)
+        {
+            return false;
+        }
+        holdKey(n, e);
+        return true;
+    }
+
+    /// Gives `n` the release of press `e`, unless a node it handed the key to has it already.
+    void holdKey(Node n, ref const KeyEvent e)
+    {
+        if (e.repeat || e.scan == Scancode.none || n.tree !is tree
+            || heldKeys.any!((ref const HeldKey k) => k.scan == e.scan))
+        {
+            return;
+        }
+        heldKeys ~= HeldKey(e.scan, e.key, n);
+    }
+
+    /// Sends the release of `scan` to the node that took its press, if one did.
+    private void releaseKey(Scancode scan, ubyte mods, bool cancelled)
+    {
+        ptrdiff_t i = heldKeys.countUntil!((ref const HeldKey k) => k.scan == scan);
+        if (i < 0)
+        {
+            return;
+        }
+        HeldKey k = heldKeys[i];
+        heldKeys = heldKeys.remove(i);
+        KeyEvent e = KeyEvent(k.key, mods, false, scan, cancelled);
+        k.taker.onKeyUp(e);
     }
 
     /// Lets go of the held press: hover follows the pointer and the node under it gets the release.
@@ -2131,9 +2178,17 @@ class Host : Services
     /// Sends a key `from` did not use to its parents, then to the window.
     void passKey(Node from, KeyEvent e)
     {
-        if (from.tree is tree)
+        if (from.tree !is tree)
         {
-            routeKey(from.parent, e);
+            return;
+        }
+        size_t before = heldKeys.length;
+        heldKeys = heldKeys.remove!((HeldKey k) => k.scan == e.scan && k.taker is from);
+        bool down = heldKeys.length < before;
+        routeKey(from.parent, e);
+        if (down == false && e.repeat == false)
+        {
+            releaseKey(e.scan, e.mods, false); // came up before `from` passed it on
         }
     }
 
@@ -2145,6 +2200,7 @@ class Host : Services
         {
             if (n.onKey(e))
             {
+                holdKey(n, e);
                 return;
             }
         }
@@ -2577,12 +2633,27 @@ class Host : Services
         handle(e);
     }
 
-    /// Sends a synthetic key press, for scripted runs.
-    void injectKey(uint k, ubyte m = 0)
+    /// Sends a synthetic key press, for scripted runs. Only one with a scancode can be released.
+    void injectKey(uint k, ubyte m = 0, Scancode scan = Scancode.none)
     {
-        Event e = { kind: EventKind.key, key: k, mods: m };
+        Event e = { kind: EventKind.key, key: k, mods: m, scan: scan };
         handle(e);
     }
+
+    /// Sends a synthetic key release, for scripted runs.
+    void injectKeyUp(Scancode scan, ubyte m = 0)
+    {
+        Event e = { kind: EventKind.keyUp, mods: m, scan: scan };
+        handle(e);
+    }
+}
+
+/// Key down whose press a node took.
+private struct HeldKey
+{
+    Scancode scan; /// physical key
+    uint key;      /// `KeyEvent.key` of the press
+    Node taker;    /// node that took the press and gets the release
 }
 
 /// Byte offset of code point `n` in `s`, clamped to its length.
@@ -3662,4 +3733,132 @@ unittest
     h.key(KeyEvent(Key.up));
     h.key(KeyEvent(Key.down));
     assert(log == "oioioi" && a.caret.line == 0, "Down taken before the text area");
+}
+
+// The node that took a press gets its release, wherever focus went, cancelled when the window loses focus. Presses
+// nobody took, keys without a scancode and nodes gone from the tree get none, and a repeat does not take a key.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.containers : column;
+    import dentrite.headless : HeadlessPlatform;
+
+    static final class Taker : Node
+    {
+        string* log;  /// presses and releases seen
+        string name;  /// name written to `log`
+        bool takes;   /// takes every key in `onKey`
+        bool preview; /// takes every key in `onKeyPreview`
+
+        /// Create a node writing to `log`, around `content` if given.
+        this(string name, string* log, bool takes, Node content = null)
+        {
+            this.name = name;
+            this.log = log;
+            this.takes = takes;
+            if (content !is null)
+            {
+                add(content);
+            }
+        }
+
+        /// Fixed size, or the content's.
+        protected override Size performLayout(Constraints c)
+        {
+            return children.length > 0 ? children[0].layout(c) : Size(10, 10);
+        }
+
+        /// Log and take the press.
+        override bool onKey(ref const KeyEvent e)
+        {
+            if (takes)
+            {
+                *log ~= name ~ (e.repeat ? "r " : "+ ");
+            }
+            return takes;
+        }
+
+        /// Take the press on its way down.
+        override bool onKeyPreview(ref const KeyEvent e)
+        {
+            return preview;
+        }
+
+        /// Log the release.
+        override void onKeyUp(ref const KeyEvent e)
+        {
+            assert(e.key == 'w' && e.scan == Scancode.w && e.repeat == false);
+            *log ~= name ~ (e.cancelled ? "x " : "- ");
+        }
+    }
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    Host h = new Host(new HeadlessPlatform(200, 100, 1), new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    string log;
+    Taker a = new Taker("a", &log, true);
+    Taker b = new Taker("b", &log, true);
+    Taker idle = new Taker("i", &log, false);
+    Taker outer = new Taker("o", &log, false, column()(a, b, idle));
+    h.setRoot(outer);
+    h.frame();
+
+    /// Check what was logged since the last call.
+    void expect(string want, string what)
+    {
+        assert(log == want, what ~ ": " ~ log);
+        log = null;
+    }
+
+    h.setFocus(a);
+    h.injectKey('w', 0, Scancode.w);
+    h.setFocus(b);
+    h.key(KeyEvent('w', 0, true, Scancode.w));
+    h.injectKeyUp(Scancode.w);
+    h.injectKeyUp(Scancode.w);
+    expect("a+ br a- ", "the release follows the press, once");
+
+    h.key(KeyEvent('w', 0, true, Scancode.w));
+    h.injectKeyUp(Scancode.w);
+    h.injectKey('w');
+    h.injectKeyUp(Scancode.none);
+    expect("br b+ ", "no release for a repeat alone or an unknown key");
+
+    h.injectKey('w', 0, Scancode.w);
+    h.injectKey('w', 0, Scancode.w);
+    h.injectKeyUp(Scancode.w);
+    expect("b+ bx b+ b- ", "a lost release is made up for");
+
+    h.injectKey('w', 0, Scancode.w);
+    h.injectCompose("´");
+    h.injectKeyUp(Scancode.w);
+    h.injectCompose("");
+    expect("b+ b- ", "released while an input method composes");
+
+    Event lost = { kind: EventKind.focusLost };
+    h.injectKey('w', 0, Scancode.w);
+    h.handle(lost);
+    h.injectKeyUp(Scancode.w);
+    expect("b+ bx ", "cancelled as the window lost focus");
+
+    outer.preview = true;
+    h.injectKey('w', 0, Scancode.w);
+    h.injectKeyUp(Scancode.w);
+    expect("o- ", "taken on the way down");
+    outer.preview = false;
+
+    h.setFocus(idle);
+    h.injectKey('w', 0, Scancode.w);
+    h.injectKeyUp(Scancode.w);
+    expect("", "nobody took it");
+
+    h.setFocus(a);
+    h.injectKey('w', 0, Scancode.w);
+    h.setRoot(new Taker("n", &log, true));
+    h.injectKeyUp(Scancode.w);
+    expect("a+ ", "the taker left the tree");
 }

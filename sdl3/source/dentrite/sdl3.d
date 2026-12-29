@@ -18,7 +18,7 @@ import dentrite.draw : FrameMesh;
 import dentrite.geom;
 import dentrite.image : Image;
 import dentrite.log;
-import dentrite.node : CursorShape, Mod, PointerKind, PointerSource, TextKind;
+import dentrite.node : CursorShape, Mod, PointerKind, PointerSource, Scancode, TextKind;
 import dentrite.platform;
 import dentrite.text : GlyphAtlas;
 import dentrite.wlshm : ShmSurface;
@@ -464,6 +464,18 @@ unittest
     SDL_LogOutputFunction f;
     SDL_GetLogOutputFunction(&f, null);
     assert(f is &sdlLog);
+}
+
+// Only the key ups SDL makes up when the app loses focus count as cancelled, not A on macOS, whose scancode is 0
+unittest
+{
+    SDL_KeyboardEvent k;
+    assert(SdlPlatform.resetByFocus(k));
+    k.which = 1;
+    assert(SdlPlatform.resetByFocus(k) == false);
+    k.which = 0;
+    k.raw = 25;
+    assert(SdlPlatform.resetByFocus(k) == false);
 }
 
 /// Top-level SDL window with a GL 3.3 context or a software surface, its popups, text input and screen reader
@@ -1520,7 +1532,15 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
             e.key = s.key.key;
             e.mods = modsOf(s.key.mod);
             e.repeat = s.key.repeat;
+            e.scan = cast(Scancode) s.key.scancode;
             deadKey(s.key, e, top);
+            break;
+        case SDL_EventType.keyUp:
+            e.kind = EventKind.keyUp;
+            e.key = s.key.key;
+            e.mods = modsOf(s.key.mod);
+            e.scan = cast(Scancode) s.key.scancode;
+            e.cancelled = resetByFocus(s.key);
             break;
         case SDL_EventType.textEditing:
             if (deadShown && *s.edit.text == 0)
@@ -1683,6 +1703,13 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         e = Event.init;
         e.kind = EventKind.compose;
         e.text = accent is null ? "" : accent;
+    }
+
+    /// True if SDL made up key up `k` as the app lost focus, which it sends ahead of `windowFocusLost`. Real ones
+    /// have a platform scancode or a keyboard, on macOS A has scancode 0.
+    private static bool resetByFocus(ref const SDL_KeyboardEvent k)
+    {
+        return k.raw == 0 && k.which == 0;
     }
 
     /// Mod bits from SDL's modifier bits.
