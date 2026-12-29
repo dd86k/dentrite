@@ -5,7 +5,7 @@
 /// using dentrite, or `rdmd tools/deps.d` (or `ldc2 -run tools/deps.d`) from a checkout. `--help` lists the options.
 ///
 /// Sources and built libraries stay in `%LOCALAPPDATA%\dentrite\deps`, or `~/.cache/dentrite/deps` elsewhere. A
-/// library is built again when its version, the C runtime or this file changes, or with `--force`.
+/// library is built again when its version, sources, defines or compiler flags change, or with `--force`.
 ///
 /// On Windows it compiles with cl, taken from PATH or else from the newest Visual Studio found by vswhere. The
 /// static C runtime (/MT) matches LDC's default, `--md` switches to /MD for `-link-defaultlib-shared`. Elsewhere
@@ -177,16 +177,60 @@ string cacheDir()
     return buildPath(base, "dentrite", "deps");
 }
 
-/// Hash of this file, which holds every compiler flag and pinned version. Line endings don't count.
-string recipeHash()
+/// Compiler flags for C, or C++ with `cpp`, without defines and include directories.
+string[] compileFlags(bool msvc, bool sharedCrt, bool cpp)
 {
-    string text = readText(__FILE_FULL_PATH__).replace("\r", "");
-    return toHexString!(LetterCase.lower)(sha256Of(text))[0 .. 8].idup;
+    if (msvc)
+    {
+        string[] flags = ["/nologo", "/c", "/O2", "/DNDEBUG", sharedCrt ? "/MD" : "/MT", "/utf-8",
+            "/D_CRT_SECURE_NO_WARNINGS", "/D_CRT_NONSTDC_NO_WARNINGS"];
+        return cpp ? flags ~ ["/std:c++17", "/bigobj", "/EHs-c-", "/GR-"] : flags;
+    }
+    string[] flags = ["-c", "-O2", "-DNDEBUG", "-fPIC"];
+    return cpp ? flags ~ ["-std=c++17", "-fno-exceptions", "-fno-rtti"] : flags;
 }
 
-/// Cache entry of `name` built from `versions`, emptied unless it is ready. An entry with a source directory in
-/// `versions` is never ready, as its files may have changed.
-Entry openEntry(string cache, string name, string[] versions, bool sharedCrt, bool force)
+/// Defines HarfBuzz is built with.
+string[] harfbuzzDefines(bool msvc)
+{
+    // Without it, std::mutex in place of pthread needs libstdc++
+    return harfbuzzFreetypeDefines.dup ~ (msvc ? null : ["HAVE_PTHREAD"]);
+}
+
+/// CMake options for SDL3, without paths.
+string[] sdlOptions(bool msvc, bool sharedCrt)
+{
+    // The lib directory is pinned so a distribution's lib64 can't move the archive. Only Windows needs the DLL,
+    // Linux has a system SDL3 for the dynamic configuration.
+    string[] options = ["-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_LIBDIR=lib",
+        "-DSDL_SHARED=" ~ (msvc ? "ON" : "OFF"), "-DSDL_STATIC=ON", "-DSDL_TESTS=OFF", "-DSDL_TEST_LIBRARY=OFF",
+        "-DSDL_EXAMPLES=OFF"];
+    if (msvc)
+    {
+        // NOTE: cl can't write its precompiled header on a VM shared folder
+        return options ~ ["-DCMAKE_MSVC_RUNTIME_LIBRARY=" ~ (sharedCrt ? "MultiThreadedDLL" : "MultiThreaded"),
+            "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON"];
+    }
+    return options ~ "-DCMAKE_POSITION_INDEPENDENT_CODE=ON";
+}
+
+/// Everything besides its version that decides how FreeType comes out, for its cache key.
+/// NOTE: a build change made outside of the lists and functions named in these recipes needs a new entry here.
+string[] freetypeRecipe(bool msvc, bool sharedCrt)
+{
+    return [zlibVersion, libpngVersion, msvc ? freetypeWindowsSystem : ""] ~ freetypeModules ~ freetypeSources
+        ~ zlibSources ~ libpngSources ~ freetypeDefines ~ compileFlags(msvc, sharedCrt, false);
+}
+
+/// Same for HarfBuzz.
+string[] harfbuzzRecipe(bool msvc, bool sharedCrt)
+{
+    return harfbuzzDefines(msvc) ~ compileFlags(msvc, sharedCrt, true);
+}
+
+/// Cache entry of `name` built from `versions` with `recipe`, emptied unless it is ready. An entry with a source
+/// directory in `versions` is never ready, as its files may have changed.
+Entry openEntry(string cache, string name, string[] versions, string[] recipe, bool sharedCrt, bool force)
 {
     bool pinned = versions.all!(v => isVersion(v));
     string[] key = [name] ~ (pinned ? versions : ["local"]);
@@ -194,8 +238,9 @@ Entry openEntry(string cache, string name, string[] versions, bool sharedCrt, bo
     {
         key ~= sharedCrt ? "md" : "mt";
     }
+    key ~= toHexString!(LetterCase.lower)(sha256Of(recipe.join("\n")))[0 .. 8].idup;
     Entry e;
-    e.dir = buildPath(cache, (key ~ recipeHash()).join("-"));
+    e.dir = buildPath(cache, key.join("-"));
     e.ready = pinned && force == false && exists(buildPath(e.dir, doneMark));
     if (e.ready)
     {
@@ -422,10 +467,8 @@ void buildFreetype(Tools tools, string src, string zlibSrc, string pngSrc, strin
 /// `outDir`.
 void buildHarfbuzz(Tools tools, string src, string ftSrc, string outDir)
 {
-    // Without it, std::mutex in place of pthread needs libstdc++
-    string[] defines = harfbuzzFreetypeDefines.dup ~ (tools.msvc ? null : ["HAVE_PTHREAD"]);
     build(tools, "HarfBuzz", "harfbuzz", [buildPath(src, "src/harfbuzz.cc")], [buildPath(ftSrc, "include")],
-        defines, true, outDir);
+        harfbuzzDefines(tools.msvc), true, outDir);
 }
 
 /// Compiles `files` as C or C++ with `includes` and `defines`, then archives them as library `name` in `outDir`.
@@ -442,39 +485,15 @@ void build(Tools tools, string label, string name, string[] files, string[] incl
     {
         string base = pathSplitter(f).back;
         string obj = buildPath(objDir, base[0 .. base.indexOf('.')] ~ (tools.msvc ? ".obj" : ".o"));
-        string[] cmd;
-        if (tools.msvc)
+        string[] cmd = (cpp ? tools.cxx : tools.cc) ~ compileFlags(tools.msvc, tools.sharedCrt, cpp);
+        cmd ~= tools.msvc ? ["/Fo" ~ obj] : ["-o", obj];
+        foreach (string d; defines)
         {
-            cmd = [cpp ? tools.cxx : tools.cc, "/nologo", "/c", "/O2", "/DNDEBUG", tools.sharedCrt ? "/MD" : "/MT",
-                "/utf-8", "/D_CRT_SECURE_NO_WARNINGS", "/D_CRT_NONSTDC_NO_WARNINGS", "/Fo" ~ obj];
-            if (cpp)
-            {
-                cmd ~= ["/std:c++17", "/bigobj", "/EHs-c-", "/GR-"];
-            }
-            foreach (string d; defines)
-            {
-                cmd ~= "/D" ~ d;
-            }
-            foreach (string i; includes)
-            {
-                cmd ~= "/I" ~ i;
-            }
+            cmd ~= (tools.msvc ? "/D" : "-D") ~ d;
         }
-        else
+        foreach (string i; includes)
         {
-            cmd = [cpp ? tools.cxx : tools.cc, "-c", "-O2", "-DNDEBUG", "-fPIC", "-o", obj];
-            if (cpp)
-            {
-                cmd ~= ["-std=c++17", "-fno-exceptions", "-fno-rtti"];
-            }
-            foreach (string d; defines)
-            {
-                cmd ~= "-D" ~ d;
-            }
-            foreach (string i; includes)
-            {
-                cmd ~= "-I" ~ i;
-            }
+            cmd ~= (tools.msvc ? "/I" : "-I") ~ i;
         }
         step(format("[%s/%s] %s", n + 1, files.length, base));
         // cl names each file it compiles, which the step line already did
@@ -508,21 +527,11 @@ bool buildSdl(Tools tools, string src, string outDir)
     {
         cmd ~= ["-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=" ~ ninja];
     }
-    // The lib directory is pinned so a distribution's lib64 can't move the archive. Only Windows needs the DLL,
-    // Linux has a system SDL3 for the dynamic configuration.
-    cmd ~= ["-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=" ~ prefix, "-DCMAKE_INSTALL_LIBDIR=lib",
-        "-DSDL_SHARED=" ~ (tools.msvc ? "ON" : "OFF"), "-DSDL_STATIC=ON", "-DSDL_TESTS=OFF",
-        "-DSDL_TEST_LIBRARY=OFF", "-DSDL_EXAMPLES=OFF"];
+    cmd ~= "-DCMAKE_INSTALL_PREFIX=" ~ prefix;
+    cmd ~= sdlOptions(tools.msvc, tools.sharedCrt);
     if (tools.msvc)
     {
-        // NOTE: cl can't write its precompiled header on a VM shared folder
-        cmd ~= ["-DCMAKE_C_COMPILER=" ~ tools.cc, "-DCMAKE_CXX_COMPILER=" ~ tools.cxx,
-            "-DCMAKE_MSVC_RUNTIME_LIBRARY=" ~ (tools.sharedCrt ? "MultiThreadedDLL" : "MultiThreaded"),
-            "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON"];
-    }
-    else
-    {
-        cmd ~= "-DCMAKE_POSITION_INDEPENDENT_CODE=ON";
+        cmd ~= ["-DCMAKE_C_COMPILER=" ~ tools.cc, "-DCMAKE_CXX_COMPILER=" ~ tools.cxx];
     }
     run(tools, cmd);
     stage("SDL: compile");
@@ -907,20 +916,28 @@ int main(string[] args)
         mkdirRecurse(srcDir);
         mkdirRecurse(outDir);
         string ftVersion = freetype.length > 0 ? freetype : freetypeDefault;
+        version (Windows)
+        {
+            enum bool msvc = true;
+        }
+        else
+        {
+            enum bool msvc = false;
+        }
         Entry ft;
         Entry hb;
         Entry sdl;
         if (freetype.length > 0)
         {
-            ft = openEntry(cache, "freetype", [ftVersion], md, force);
+            ft = openEntry(cache, "freetype", [ftVersion], freetypeRecipe(msvc, md), md, force);
         }
         if (harfbuzz.length > 0)
         {
-            hb = openEntry(cache, "harfbuzz", [harfbuzz, ftVersion], md, force);
+            hb = openEntry(cache, "harfbuzz", [harfbuzz, ftVersion], harfbuzzRecipe(msvc, md), md, force);
         }
         if (sdl3.length > 0)
         {
-            sdl = openEntry(cache, "sdl3", [sdl3], md, force);
+            sdl = openEntry(cache, "sdl3", [sdl3], sdlOptions(msvc, md), md, force);
         }
         bool needFt = freetype.length > 0 && ft.ready == false;
         bool needHb = harfbuzz.length > 0 && hb.ready == false;
