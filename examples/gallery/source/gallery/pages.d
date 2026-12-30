@@ -77,9 +77,10 @@ final class Gallery
 {
     Signal!string lastAction; /// label of the menu item chosen last
     Signal!bool wrap;         /// "Word wrap" in the View menu
-    Host host;                /// window, for dialogs
+    Host host;                /// window, for dialogs and the theme
+    string themePath;         /// theme file for both looks, or null for the one of the look in use
 
-    /// Creates the signals, with window `h` for dialogs.
+    /// Creates the signals, with window `h` for dialogs and the theme.
     this(Host h)
     {
         lastAction = signal("none yet");
@@ -91,6 +92,29 @@ final class Gallery
     void delegate() note(string label)
     {
         return () { lastAction.set(label); };
+    }
+
+    /// Loads the theme file for the look in use, keeping the old theme if it has errors. An effect running this
+    /// follows the look.
+    void loadTheme()
+    {
+        import dentrite.log : Severity, logLine;
+        import dentrite.theme : Theme;
+        import std.file : readText;
+
+        string path = host.lightLook ? "themes/light.theme" : "themes/dark.theme";
+        if (themePath.length > 0)
+        {
+            path = themePath;
+        }
+        try
+        {
+            host.setTheme(new Theme(readText(path), path));
+        }
+        catch (Exception e)
+        {
+            logLine(Severity.error, "theme not loaded: ", e.msg);
+        }
     }
 }
 
@@ -1228,16 +1252,17 @@ Node islandsPage()
 /// corner `radius`.
 private void paintDots(ref PaintContext ctx, Rect r, bool grid, const Point[] dots, float radius, float size)
 {
-    ctx.list.rect(r, Color(0x17, 0x17, 0x1a, 0xff), 4);
+    Color line = ctx.style!ListStyle(null).rowHover;
+    ctx.list.rect(r, ctx.style!TextBoxStyle(null).fill, 4);
     if (grid)
     {
         for (float x = r.x + 20; x < r.right; x += 20)
         {
-            ctx.list.vline(x, r.y, r.bottom, Color(0xff, 0xff, 0xff, 0x0c));
+            ctx.list.vline(x, r.y, r.bottom, line);
         }
         for (float y = r.y + 20; y < r.bottom; y += 20)
         {
-            ctx.list.hline(r.x, r.right, y, Color(0xff, 0xff, 0xff, 0x0c));
+            ctx.list.hline(r.x, r.right, y, line);
         }
     }
     foreach (Point p; dots)

@@ -5,6 +5,7 @@ import dentrite.access : AccessNode, AccessUpdate;
 import dentrite.containers;
 import dentrite.host : Host;
 import dentrite.node;
+import dentrite.platform : BaseLook;
 import dentrite.signals;
 import dentrite.theme : Theme;
 import dentrite.widgets.label;
@@ -24,6 +25,7 @@ Node galleryUi(Host w, Gallery g, Page[] ps, Signal!size_t current)
         built ~= expanded(pageView(p));
         items ~= sideItem(current, i, p.name);
     }
+    effect(&g.loadTheme);
     Flex holder = column()();
     effect(() { holder.setChildren([built[current.get]]); });
     return column()(
@@ -42,9 +44,17 @@ Node sideItem(Signal!size_t current, size_t i, string name)
     return listItem(onClick: () { current.set(i); }, selected: () => current.get == i)(label(name));
 }
 
-/// Menu bar: items that show up as the last action on the Menus page, word wrap, theme reload and quitting.
+/// Menu bar: items that show up as the last action on the Menus page, word wrap, the look and quitting.
 MenuBar menus(Host w, Gallery g)
 {
+    Signal!BaseLook look = signal(w.baseLook);
+    effect(() { w.baseLook = look.get; });
+    /// Item choosing look `to`.
+    MenuItem lookItem(string label, BaseLook to)
+    {
+        return menuItem(label, () { look.set(to); }, checked: () => look.get == to);
+    }
+
     return menuBar(
         menu("&File")(
             menuItem("&New", g.note("New"), keys: "Ctrl+N"),
@@ -66,7 +76,9 @@ MenuBar menus(Host w, Gallery g)
                 checked: () => w.fullscreen),
             menuItem("&Word wrap", () { g.wrap.set(g.wrap.peek == false); }, checked: &g.wrap.get),
             menuSeparator(),
-            menuItem("Reload &theme", &w.reloadTheme, keys: "Ctrl+R"),
+            menu("&Look")(lookItem("&System", BaseLook.follow), lookItem("&Light", BaseLook.light),
+                lookItem("&Dark", BaseLook.dark)),
+            menuItem("Reload &theme", &g.loadTheme, keys: "Ctrl+R"),
         ),
     );
 }
@@ -83,17 +95,18 @@ unittest
     assert(fileName("Check boxes") == "check-boxes" && fileName("Dock") == "dock");
 }
 
-/// Every page builds, lays out and paints with the theme, and switching pages swaps the content.
+/// Every page builds, lays out and paints, in the dark and light look by turns, and switching pages swaps the
+/// content.
 unittest
 {
     import dentrite.backend.software : SoftwareRenderer;
     import dentrite.headless : HeadlessPlatform;
+    import dentrite.geom : Color;
     import dentrite.platform : WindowOptions;
 
     WindowOptions o;
     o.fonts = ["../../fonts/Inter-Regular.otf", "../../fonts/Inter-SemiBold.otf",
         "../../fonts/JetBrainsMono-Regular.ttf"];
-    o.themePath = "themes/dark.theme";
     o.checkTheme = (Theme t) { t.check!GalleryStyles(); };
     Host h = new Host(new HeadlessPlatform(1100, 760), new SoftwareRenderer, o);
     scope (exit)
@@ -120,9 +133,15 @@ unittest
         return ts;
     }
 
+    float titleSize = h.tree.style!TextStyle("title").size;
+    Color darkText = h.tree.style!TextStyle("name0").color;
     foreach (size_t i, Page p; ps)
     {
         current.set(i);
+        h.baseLook = i % 2 == 0 ? BaseLook.dark : BaseLook.light;
+        TextStyle name = h.tree.style!TextStyle("name0");
+        assert((name.color == darkText) == (i % 2 == 0), "the theme of the look");
+        assert(h.tree.style!TextStyle("title").size == titleSize);
         h.frame();
         string[] ts = titles(h.tree.content);
         assert(ts.length > 0 && ts[0] == p.name, p.name);

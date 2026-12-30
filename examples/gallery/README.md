@@ -18,7 +18,8 @@ dub build
 dub test                               # builds and lays out every page headless
 ```
 
-Ctrl+R reloads `themes/dark.theme`, F12 writes a screenshot.
+The gallery follows the system's light or dark look. View > Look or `--look light` picks one. Ctrl+R reloads
+the theme file of the look in use, F12 writes a screenshot.
 
 ## Screenshots
 
@@ -40,3 +41,4 @@ Coordinates are logical pixels, and the page content starts at x = 171.
 | `source/gallery/shell.d` | Menu bar, page list and page switching, with a test building every page. |
 | `source/gallery/pages.d` | The pages. |
 | `themes/dark.theme` | The debugger's theme without its code view section, plus `[text.title]`. |
+| `themes/light.theme` | The gallery's sizes and own variants, over the built-in light look. |

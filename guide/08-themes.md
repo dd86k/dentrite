@@ -51,6 +51,35 @@ error names the file and line.
 `w.setTheme(new Theme(text, name))` applies a theme built in code, checked
 the same way.
 
+## Light and dark
+
+The defaults in code are dark. `baseLook` picks the built-in look under
+your theme:
+
+```d
+o.baseLook = BaseLook.follow; // light or dark as the system, dark if it does not say
+w.baseLook = BaseLook.light;  // or pick one yourself, such as from a menu
+```
+
+The light look only sets colors, so sizes stay the same. Your theme goes on
+top as it does over the defaults: `[button]` in your theme changes plain
+buttons and leaves the light colors of `[button.primary]`. A theme that
+sets dark colors stays dark over either look, so give each look its own
+file:
+
+```d
+effect(() {
+    string path = w.lightLook ? "themes/light.theme" : "themes/dark.theme";
+    w.setTheme(new Theme(readText(path), path));
+});
+```
+
+`w.lightLook` says which look is in use, and effects reading it rerun when
+it changes. Ctrl+R only reloads `themePath`, so bind it to a reload of your
+own here, as the gallery does. Styles of your own have no built-in light
+colors, set them in the light file. The built-in one is `lightTheme` in
+`dentrite.lighttheme`, a good start for a full light theme.
+
 ## Touch sizes
 
 Fingers need bigger targets than a mouse. `touchSized` puts a touch theme

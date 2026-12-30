@@ -21,7 +21,8 @@ int main(string[] args)
 
     float scale = 0;
     string size = "1100x760";
-    string theme = "themes/dark.theme";
+    string theme;
+    BaseLook look = BaseLook.follow;
     string page;
     string shot;
     string shots;
@@ -32,7 +33,8 @@ int main(string[] args)
     GetoptResult help = getopt(args,
         "scale", "Forced scale, such as 1.5. Default: the display's.", &scale,
         "size", "Logical window size, WxH.", &size,
-        "theme", "Theme file.", &theme,
+        "look", "dark, light, or follow for the system's. Default: follow.", &look,
+        "theme", "Theme file for either look. Default: themes/dark.theme or themes/light.theme.", &theme,
         "page", "Page to open, by name or file name, such as check-boxes.", &page,
         "shot", "Write a PNG after --script, then exit.", &shot,
         "shots", "Write one PNG per page into this directory, then exit.", &shots,
@@ -56,11 +58,12 @@ int main(string[] args)
     o.touchSizes = touch ? TouchSizes.on : TouchSizes.follow;
     o.fonts = ["../../fonts/Inter-Regular.otf", "../../fonts/Inter-SemiBold.otf",
         "../../fonts/JetBrainsMono-Regular.ttf"];
-    o.themePath = theme;
+    o.baseLook = look;
     o.checkTheme = (Theme t) { t.check!GalleryStyles(); };
-    
+
     scope Window w = new Window(o);
     Gallery g = new Gallery(w);
+    g.themePath = theme;
     Page[] ps = pages(g);
     Signal!size_t current = signal(size_t(0));
     if (page.length > 0)

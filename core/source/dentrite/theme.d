@@ -250,15 +250,21 @@ void apply(T)(ref T s, const Section sec, const Color[string] palette, string fi
 /// `T.applyVariant` if any, then `T.section.variant`. Empty `sections` give the look without a theme.
 T resolve(T)(const Section[] sections, const Color[string] palette, string variant, string file)
 {
+    return staged!T(variant, (ref T s, string name) { applyNamed(s, name, sections, palette, file); });
+}
+
+/// Style `T` for `variant`, its steps in the order `resolve` gives, `section` applying those of a given name.
+private T staged(T)(string variant, scope void delegate(ref T, string) section)
+{
     T s;
-    applyNamed(s, T.section, sections, palette, file);
+    section(s, T.section);
     if (variant.length > 0)
     {
         static if (__traits(hasMember, T, "applyVariant"))
         {
             T.applyVariant(s, variant);
         }
-        applyNamed(s, T.section ~ "." ~ variant, sections, palette, file);
+        section(s, T.section ~ "." ~ variant);
     }
     return s;
 }
@@ -387,6 +393,7 @@ final class Theme
     private Color[string] palette; /// tokens of `[palette]`
     private Object[string] caches; /// `Cache!T` by `T.mangleof`
     private Theme under;           /// theme resolved before these sections, or null
+    private Theme base;            /// theme whose sections of a name apply before those here, or null
 
     /// Resolved styles of type `T` by variant.
     private static final class Cache(T)
@@ -417,6 +424,34 @@ final class Theme
         return t;
     }
 
+    /// This theme with `base` in place of the style defaults. Unlike with `over`, a variant of `base` still beats
+    /// the plain section here. `base` keeps its own palette, is not made by `over` and is not checked by `check`.
+    package Theme basedOn(Theme base)
+    {
+        Theme t = new Theme(null, file);
+        t.sections = sections;
+        t.palette = palette;
+        if (under is null)
+        {
+            t.base = base;
+        }
+        else
+        {
+            t.under = under.basedOn(base);
+        }
+        return t;
+    }
+
+    /// Applies the sections called `name` of `base`, then those here.
+    private void applyBased(T)(ref T s, string name)
+    {
+        if (base !is null)
+        {
+            base.applyBased(s, name);
+        }
+        applyNamed(s, name, sections, palette, file);
+    }
+
     /// Style `T` for `variant`, resolved on first use.
     T style(T)(string variant)
     {
@@ -437,7 +472,7 @@ final class Theme
         T s;
         if (under is null)
         {
-            s = resolve!T(sections, palette, variant, file);
+            s = staged!T(variant, &applyBased!T);
         }
         else
         {
@@ -626,4 +661,20 @@ unittest
     t.check!Probe();
     Theme bad = new Theme(sample ~ "[probe]\nsize = big\n", "base.theme").over(new Theme("", "top.theme"));
     assert(thrown({ bad.check!Probe(); }) == "base.theme(15): big is not a float");
+}
+
+// A base stands in for the defaults: its variants beat the plain section above it, palettes stay apart, and it
+// goes below both themes of an `over`.
+unittest
+{
+    Theme base = new Theme(sample, "base.theme");
+    Theme mine = new Theme("[palette]\ngray.900 = #ffffff\n[probe]\nsize = 20\nlines = under\n", "mine.theme");
+    Theme t = mine.basedOn(base);
+    assert(t.style!Probe(null).size == 20 && t.style!Probe(null).ink == Color(0x1d, 0x1d, 0x20, 0xff));
+    Probe loud = t.style!Probe("loud");
+    assert(loud.size == 16 && loud.bold && loud.lines == Lines.under);
+    Theme both = mine.over(new Theme("[probe]\nlines = strike\n", "top.theme")).basedOn(base);
+    loud = both.style!Probe("loud");
+    assert(loud.size == 16 && loud.bold && loud.lines == Lines.strike);
+    assert(mine.style!Probe("loud").size == 20, "the theme itself is unchanged");
 }

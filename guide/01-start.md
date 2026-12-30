@@ -81,8 +81,9 @@ What each part does:
   `w.setClipboardImage` replace it.
 
 Without a theme every widget uses the dark look built into its style
-struct, variants included. Set `o.themePath` to a theme file to change it,
-see [chapter 8](08-themes.md). The examples use
+struct, variants included. `o.baseLook = BaseLook.follow` uses the built-in
+light look where the system is light. Set `o.themePath` to a theme file to
+change colors and sizes, see [chapter 8](08-themes.md). The examples use
 `examples/themes/dark.theme`, which is a good file to copy.
 
 Once open, `w.title`, `w.visible`, `w.fullscreen`, `w.minimumSize` and

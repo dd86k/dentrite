@@ -1,0 +1,122 @@
+# Light theme for the widget gallery. Ctrl+R reloads it while running.
+# The built-in light look is under it, so this holds only the gallery's sizes and its own variants.
+# Colors are #rrggbb, #rrggbbaa or a palette token defined above.
+
+[palette]
+gray.900 = #17171a
+gray.500 = #6a6a75
+gray.200 = #dedee3
+blue.500 = #3b82f6
+blue.600 = #2f6bd6
+blue.700 = #2558b0
+green.700 = #1b7a43
+amber.700 = #8f5a00
+red.600 = #b4232a
+white = #ffffff
+
+[text]
+size = 14
+
+[text.mono]
+size = 12.5
+
+[text.monoMuted]
+size = 12.5
+
+[text.heading]
+size = 11.5
+
+[text.title]
+size = 20
+
+[text.changed]
+size = 12.5
+
+# Text page: one OpenType feature each.
+[text.tabular]
+features = tabular
+
+[text.fractions]
+features = fractions
+
+[text.superscript]
+features = superscript
+
+[text.slashedZero]
+features = slashedZero
+
+[text.ss01]
+features = ss01
+
+[text.noContextual]
+font = mono
+size = 12.5
+features = noContextual | noLigatures
+
+# Chat page: names in sender colors, times, the user's own bubbles.
+[text.name0]
+font = uiStrong
+size = 12.5
+color = blue.700
+
+[text.name1]
+font = uiStrong
+size = 12.5
+color = green.700
+
+[text.name2]
+font = uiStrong
+size = 12.5
+color = amber.700
+
+[text.name3]
+font = uiStrong
+size = 12.5
+color = red.600
+
+[text.bubbleTime]
+size = 11.5
+color = gray.500
+
+[text.bubbleMine]
+color = white
+
+[panel.bubble]
+fill = gray.200
+radius = 14
+padX = 12
+padY = 7
+
+[panel.bubbleMine]
+fill = blue.600
+radius = 14
+padX = 12
+padY = 7
+
+# The gallery's own variant, declared with `Variants` in pages.d.
+[button.large]
+padX = 18
+padY = 9
+size = 16
+radius = 6
+
+[textarea.code]
+size = 12.5
+
+# Code without ligatures, for the toggle on the Text areas page.
+[textarea.codePlain]
+font = mono
+size = 12.5
+features = noContextual | noLigatures
+
+# Tags on the Text areas page.
+[span.tag]
+text = blue.700
+fill = fade(blue.500, 20%)
+
+[list]
+padX = 10
+padY = 6
+
+[popup]
+scrim = #00000040

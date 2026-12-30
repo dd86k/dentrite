@@ -44,6 +44,7 @@ struct WindowOptions
     FontFile[] fallbackFontData; /// fallback fonts tried before `fallbackFonts`, by path or bytes
     bool systemFallbacks = true; /// after `fallbackFonts`, try system fonts, see `systemFallbackFonts`
     string themePath;            /// theme file, reloadable with Ctrl+R
+    BaseLook baseLook;           /// built-in look under the theme, see `App.baseLook`
     /// Validates every style the app reads, throws on errors. By default checks `LibraryStyles` only, so app
     /// sections fail it.
     void delegate(Theme) checkTheme;
@@ -61,6 +62,14 @@ struct WindowOptions
     /// to change it later.
     ScrollDrag scrollDrag = ScrollDrag.touch;
     TouchSizes touchSizes; /// when controls take touch sizes, see `App.touchSized`
+}
+
+/// Built-in look under the app's theme, see `App.baseLook`.
+enum BaseLook : ubyte
+{
+    dark,   /// light text on dark backgrounds
+    light,  /// dark text on light backgrounds
+    follow, /// the system's `ColorScheme`, dark while unknown
 }
 
 /// When controls take touch sizes, see `App.touchSized`.

@@ -15,6 +15,7 @@ import dentrite.draw;
 import dentrite.fontfind : systemFallbackFonts;
 import dentrite.image : Image;
 import dentrite.island : IslandStyle;
+import dentrite.lighttheme : lightTheme;
 import dentrite.log : Severity, logLine;
 import dentrite.loop : Alarms, FrameClock;
 public import dentrite.loop : Alarm;
@@ -125,6 +126,7 @@ radius = 11
 `;
 
 static assert(checkTheme!LibraryStyles(touchTheme, "touchTheme"));
+static assert(checkTheme!LibraryStyles(lightTheme, "lightTheme"));
 
 /// Timings and sizes of the last frame.
 struct FrameStats
@@ -167,7 +169,7 @@ private Duration millis(float ms)
 final class App
 {
     Platform platform;   /// window system side, see `Platform`
-    Theme theme;         /// theme of every window, from `setTheme` and `touchSized`
+    Theme theme;         /// theme of every window, from `setTheme`, `baseLook` and `touchSized`
     bool running = true; /// set to false to make `run` return after the current frame
     /// App work at frame start, such as draining mailboxes. Tree changes made here show in the same frame and ask
     /// for no other, `Host.requestFrame` still does. While every window is hidden `run` calls them with no frame
@@ -186,6 +188,9 @@ final class App
     private Signal!ColorScheme schemeNow; /// system appearance, for `colorScheme`
     private Signal!ClipboardOffer offerNow; /// what the clipboard holds, for `clipboardOffer`
     private Theme own;            /// theme from `setTheme` or the theme file, null for the defaults
+    private Theme lightBase;      /// `lightTheme`, null until used
+    private BaseLook lookNow;     /// built-in look asked for
+    private Signal!bool lightNow; /// the light look is under `own`, for `lightLook`
     private Theme touchLayer;     /// theme `touchSized` puts over `own`
     private bool touchOn;         /// controls take touch sizes
 
@@ -206,9 +211,11 @@ final class App
         }
         touchLayer = new Theme(touchTheme, "touchTheme");
         touchOn = o.touchSizes == TouchSizes.on;
-        restyle();
         Appearance look = cast(Appearance) p;
         schemeNow = signal(look is null ? ColorScheme.unknown : look.colorScheme());
+        lookNow = o.baseLook;
+        lightNow = signal(wantsLight);
+        restyle();
         offerNow = signal(ClipboardOffer.init);
     }
 
@@ -466,7 +473,10 @@ final class App
         case EventKind.colorScheme:
             if (Appearance look = cast(Appearance) platform)
             {
-                schemeNow.set(look.colorScheme());
+                batch(() {
+                    schemeNow.set(look.colorScheme());
+                    updateLook();
+                });
                 wantHooks();
             }
             break;
@@ -552,6 +562,44 @@ final class App
         restyle();
     }
 
+    /// Built-in look under the app's theme, as set, see `lightLook` for the one in use.
+    BaseLook baseLook()
+    {
+        return lookNow;
+    }
+
+    /// Puts the built-in light or dark look under the app's theme, or the one the system uses. Fields the theme
+    /// sets win. See `WindowOptions.baseLook` to start with one.
+    void baseLook(BaseLook look)
+    {
+        lookNow = look;
+        batch(&updateLook);
+    }
+
+    /// True while the look under the app's theme is the light one. Effects reading it rerun when it changes, such
+    /// as to swap the app's own theme with `setTheme`.
+    bool lightLook()
+    {
+        return lightNow.get;
+    }
+
+    /// True if `lookNow` asks for the light look.
+    private bool wantsLight()
+    {
+        return lookNow == BaseLook.light || (lookNow == BaseLook.follow && schemeNow.peek == ColorScheme.light);
+    }
+
+    /// Restyles every window if the look changed. Runs in a batch, so effects see the new styles.
+    private void updateLook()
+    {
+        bool light = wantsLight;
+        if (light != lightNow.peek)
+        {
+            lightNow.set(light);
+            restyle();
+        }
+    }
+
     /// True while controls take touch sizes.
     bool touchSized()
     {
@@ -581,13 +629,22 @@ final class App
         }
     }
 
-    /// Restyles every window with the app's theme, under the touch theme while `touchSized`.
+    /// Restyles every window with the app's theme, over the light one while `lightLook` and under the touch theme
+    /// while `touchSized`.
     private void restyle()
     {
         theme = own;
+        if (lightNow.peek)
+        {
+            if (lightBase is null)
+            {
+                lightBase = new Theme(lightTheme, "lightTheme");
+            }
+            theme = own is null ? lightBase : own.basedOn(lightBase);
+        }
         if (touchOn)
         {
-            theme = (own is null ? new Theme(null, "defaults") : own).over(touchLayer);
+            theme = (theme is null ? new Theme(null, "defaults") : theme).over(touchLayer);
         }
         foreach (Host h; hosts)
         {
@@ -2565,6 +2622,24 @@ class Host : Services
         app.setTheme(t);
     }
 
+    /// Built-in look under the theme, see `App.baseLook`.
+    BaseLook baseLook()
+    {
+        return app.baseLook;
+    }
+
+    /// Puts the built-in light or dark look under the theme of every window, see `App.baseLook`.
+    void baseLook(BaseLook look)
+    {
+        app.baseLook = look;
+    }
+
+    /// True while the look under the theme is the light one, see `App.lightLook`.
+    bool lightLook()
+    {
+        return app.lightLook();
+    }
+
     /// True while controls take touch sizes, see `App.touchSized`.
     bool touchSized()
     {
@@ -3929,6 +4004,59 @@ unittest
     assert(clicks == [1, 0, 0], "the mouse does not reach");
     tap(Point(c.bounds.x + 4, c.bounds.y + c.bounds.h + 5), PointerSource.touch);
     assert(clicks == [1, 0, 1], "inside the scroll view");
+}
+
+// The built-in look follows the system or is set, stays under the app's theme and the touch sizes, and effects on
+// `lightLook` run once the styles are in.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.signals : effect;
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    o.baseLook = BaseLook.follow;
+    HeadlessPlatform p = new HeadlessPlatform(200, 100, 1);
+    Host h = new Host(p, new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+
+    /// Switches the system to `s`.
+    void system(ColorScheme s)
+    {
+        p.scheme = s;
+        Event e = Event(EventKind.colorScheme);
+        h.handle(e);
+    }
+
+    enum Color darkBack = WindowStyle.init.background;
+    Color[] backs;
+    effect(() { h.lightLook; backs ~= h.tree.style!WindowStyle(null).background; });
+    assert(h.lightLook == false && h.theme is null, "dark while the system does not say");
+    system(ColorScheme.light);
+    assert(h.lightLook && backs.length == 2 && backs[0] == darkBack && backs[1] != darkBack);
+    Color lightBack = backs[1];
+
+    ButtonStyle primary = h.theme.style!ButtonStyle("primary");
+    h.setTheme(new Theme("[button]\nfill = #ff0000\n", "app.theme"));
+    assert(h.tree.style!ButtonStyle(null).fill == Color(0xff, 0, 0, 0xff), "the app's theme wins");
+    assert(h.tree.style!ButtonStyle("primary").fill == primary.fill, "but leaves variants, as over the defaults");
+    h.touchSized = true;
+    assert(h.tree.style!ButtonStyle(null).padY == 12 && h.tree.style!WindowStyle(null).background == lightBack);
+
+    system(ColorScheme.dark);
+    assert(h.lightLook == false && backs.length == 3 && backs[2] == darkBack);
+    h.baseLook = BaseLook.light;
+    assert(h.lightLook && backs[$ - 1] == lightBack);
+    system(ColorScheme.light);
+    system(ColorScheme.dark);
+    assert(h.lightLook && backs.length == 4, "the system changes nothing unless followed");
+    h.frame();
+    SoftwareRenderer r = cast(SoftwareRenderer) h.renderer;
+    assert(r.pixels[0] == (lightBack.r | lightBack.g << 8 | lightBack.b << 16 | 0xff000000));
 }
 
 // Touch sizes follow the device that pressed, once the press ends, toolbar buttons too. A new app theme stays

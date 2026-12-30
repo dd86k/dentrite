@@ -161,7 +161,8 @@ builds `SDL3.lib` and `SDL3.dll` for the dynamic configuration.
 | `headless.d` | Platform without a window. |
 | `script.d` | Scripted input for headless runs. |
 | `backend/software.d` | CPU renderer. |
-| `theme.d`, `mailbox.d`, `virtual.d` | Theme files, UI thread mailbox, list virtualization. |
+| `theme.d`, `lighttheme.d` | Theme files, the built-in light look. |
+| `mailbox.d`, `virtual.d` | UI thread mailbox, list virtualization. |
 | `c/` | FreeType and HarfBuzz bindings. |
 
 `gl33/source/dentrite/`:

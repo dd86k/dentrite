@@ -59,7 +59,7 @@ Known gaps, by area.
   text is not copied. A paste encodes on the UI thread, about half a second
   for that photo.
 - `Host.colorScheme` comes from SDL, `unknown` where it cannot tell, such as
-  on Linux without an XDG portal.
+  on Linux without an XDG portal. `BaseLook.follow` stays dark there.
 - Tray submenus on SDL before 3.2.16 rely on a workaround that reads SDL's
   private menu struct, see `holdSubmenu` in `sdl3.d`.
 
