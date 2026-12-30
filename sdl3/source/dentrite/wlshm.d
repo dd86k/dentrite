@@ -2,7 +2,9 @@
 /// with GL or Vulkan, which loads the whole driver, about 100 MB with Mesa.
 module dentrite.wlshm;
 
+import dentrite.backend.software : SoftwareRenderer;
 import dentrite.c.sdl;
+import dentrite.draw : PixelRect;
 
 version (linux)
 {
@@ -24,6 +26,7 @@ version (linux)
         uint[] pixels;   /// 0xAARRGGBB, rows top first
         int width;       /// width in pixels
         int height;      /// height in pixels
+        ulong revision;  /// `SoftwareRenderer.revision` it holds, 0 for none
         bool held;       /// the compositor may still read it
     }
 
@@ -96,12 +99,14 @@ version (linux)
             return true;
         }
 
-        /// Shows `pixels`, 0xAABBGGRR rows of a `width` x `height` frame. Does nothing while the window is hidden.
-        void present(const(uint)[] pixels, int width, int height)
+        /// Shows the last frame of `r`, whose revision `shown` is on screen, and updates `shown`. Does nothing
+        /// while the window is hidden.
+        void present(SoftwareRenderer r, ref ulong shown)
         {
             // NOTE: a buffer on a surface SDL has not shown yet is a protocol error, which ends the connection.
-            if (pixels.length == 0 || (SDL_GetWindowFlags(win) & SDL_WINDOW_HIDDEN) != 0)
+            if (r.pixels.length == 0 || (SDL_GetWindowFlags(win) & SDL_WINDOW_HIDDEN) != 0)
             {
+                shown = 0;
                 return;
             }
             if (vsync)
@@ -111,14 +116,43 @@ version (linux)
                 {
                 }
             }
-            Buffer* b = freeBuffer(width, height);
-            if (b is null)
+            uint ver = wl_proxy_get_version(surface);
+            if (r.revision != shown)
             {
-                logLine(Severity.warning, "no wl_shm buffer, frame skipped");
+                Buffer* b = freeBuffer(r.width, r.height);
+                if (b is null)
+                {
+                    logLine(Severity.warning, "no wl_shm buffer, frame skipped");
+                    return;
+                }
+                r.areasSince(b.revision, (PixelRect a) {
+                    foreach (size_t y; a.y .. a.y + a.h)
+                    {
+                        size_t from = y * r.width + a.x;
+                        swapRedBlue(b.pixels[from .. from + a.w], r.pixels[from .. from + a.w]);
+                    }
+                });
+                b.revision = r.revision;
+                b.held = true;
+                wl_proxy_marshal_flags(surface, WL_SURFACE_ATTACH, null, ver, 0, b.proxy, 0, 0);
+                // NOTE: SDL adds damage for the whole surface in its own frame callback, see LIMITATIONS.md
+                if (ver >= 4)
+                {
+                    r.areasSince(shown, (PixelRect a) {
+                        wl_proxy_marshal_flags(surface, WL_SURFACE_DAMAGE_BUFFER, null, ver, 0, a.x, a.y, a.w, a.h);
+                    });
+                }
+                else
+                {
+                    wl_proxy_marshal_flags(surface, WL_SURFACE_DAMAGE, null, ver, 0, 0, 0, int.max, int.max);
+                }
+                shown = r.revision;
+            }
+            else if (vsync == false)
+            {
                 return;
             }
-            swapRedBlue(b.pixels, pixels);
-            uint ver = wl_proxy_get_version(surface);
+            // an unchanged frame still asks when to draw the next
             if (vsync && frame is null)
             {
                 frame = wl_proxy_marshal_flags(surface, WL_SURFACE_FRAME, wl_callback_interface, ver, 0, null);
@@ -127,9 +161,6 @@ version (linux)
                     wl_proxy_add_listener(frame, &frameListener, cast(void*) this);
                 }
             }
-            b.held = true;
-            wl_proxy_marshal_flags(surface, WL_SURFACE_ATTACH, null, ver, 0, b.proxy, 0, 0);
-            wl_proxy_marshal_flags(surface, WL_SURFACE_DAMAGE, null, ver, 0, 0, 0, int.max, int.max);
             wl_proxy_marshal_flags(surface, WL_SURFACE_COMMIT, null, ver, 0);
             wl_display_flush(display);
         }
@@ -319,7 +350,7 @@ else
         }
 
         /// Never called.
-        void present(const(uint)[] pixels, int width, int height)
+        void present(SoftwareRenderer r, ref ulong shown)
         {
         }
 

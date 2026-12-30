@@ -50,7 +50,8 @@ struct WindowOptions
     void delegate(Theme) checkTheme;
     bool hidden;                 /// do not show, for screenshots
     bool fullscreen;             /// start in fullscreen, `width` and `height` apply once it ends
-    bool cachePaint = true;      /// reuse unchanged layers, false repaints everything every frame for comparisons
+    /// Reuse unchanged layers and pixels drawn in software, false repaints everything every frame for comparisons.
+    bool cachePaint = true;
     /// Exposes the UI to screen readers, see `dentrite.access`. The SDL3 platform loads AccessKit for it at run
     /// time and goes on without it if missing.
     bool accessibility;

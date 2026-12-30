@@ -69,7 +69,11 @@ Known gaps, by area.
 - A changed layer uploads its whole mesh, and batches never merge across
   layers, one VAO bind per visible layer.
 - Glyph quads cost about 350 ns each, most of a changed island's cost.
-- Software renderer: one thread, whole frame every time, skips raw views.
+- Software renderer: one thread, skips raw views. Redraws the 64 pixel tiles
+  that changed, so a changed image redraws everywhere it shows, and scrolling
+  the whole view.
+- Software windows on Wayland: SDL marks the whole window as changed on every
+  frame, so the compositor still reads all of it.
 - Software windows on Wayland: only tried on sway.
 
 ## Images

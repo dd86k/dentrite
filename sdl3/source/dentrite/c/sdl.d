@@ -360,8 +360,11 @@ SDL_FunctionPointer SDL_GL_GetProcAddress(const(char)* proc); /// GL entry point
 
 SDL_Surface* SDL_GetWindowSurface(SDL_Window* window);  /// software framebuffer, invalid after a resize
 bool SDL_UpdateWindowSurface(SDL_Window* window);       /// presents the window surface
+/// Presents `count` areas of the window surface.
+bool SDL_UpdateWindowSurfaceRects(SDL_Window* window, const(SDL_Rect)* rects, int count);
 bool SDL_SetWindowSurfaceVSync(SDL_Window* window, int vsync); /// 1 for vsync on surface updates
 SDL_Surface* SDL_CreateSurfaceFrom(int w, int h, uint format, void* pixels, int pitch); /// wraps pixels
+SDL_PropertiesID SDL_GetSurfaceProperties(SDL_Surface* surface); /// properties of a surface, 0 on failure
 void SDL_DestroySurface(SDL_Surface* surface);          /// frees a surface, not wrapped pixels
 bool SDL_AddSurfaceAlternateImage(SDL_Surface* surface, SDL_Surface* image); /// adds another size, referenced
 bool SDL_SetSurfaceBlendMode(SDL_Surface* surface, uint mode); /// how blits from it blend, 0 copies

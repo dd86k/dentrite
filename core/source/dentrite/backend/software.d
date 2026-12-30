@@ -4,6 +4,8 @@
 /// clamped edges, premultiplied blending in the framebuffer's gamma space, alpha included. Custom draw
 /// batches are skipped. NOTE: channels can differ from GL's by a level where colors are interpolated, and by more
 /// in mipmaps, which each GL driver makes its own way.
+///
+/// A frame redraws only the tiles that changed: each tile keeps a hash of the triangles touching it, in draw order.
 module dentrite.backend.software;
 
 import dentrite.draw;
@@ -11,7 +13,9 @@ import dentrite.geom;
 import dentrite.image : Image;
 import dentrite.platform : Renderer;
 import dentrite.text : GlyphAtlas;
+import dentrite.tiles : TileLog, tileSide;
 import std.algorithm.comparison : max, min;
+import std.algorithm.mutation : swap;
 import std.math : abs, ceil, floor, log2, round, sqrt;
 
 version (LittleEndian)
@@ -24,6 +28,8 @@ else
 
 /// Frames an image keeps its mipmaps after they were last drawn.
 private enum ulong keepFrames = 120;
+/// Areas redrawn one by one, more are joined into one.
+private enum size_t maxAreas = 16;
 
 /// Draws frames into `pixels`.
 final class SoftwareRenderer : Renderer
@@ -32,25 +38,67 @@ final class SoftwareRenderer : Renderer
     int width;     /// frame width in physical pixels
     int height;    /// frame height in physical pixels
     private Mipmaps[Image] mipmaps; /// smaller versions of images drawn below half size lately
-    private ulong frame;            /// frames rendered
+    private ulong frame;            /// frames that changed something
+    bool cache = true;              /// false redraws everything every frame, for comparisons
+    private TileLog log;            /// tiles changed in each frame
+    private ulong[] hashes;         /// what each tile of the last frame shows, row by row
+    private ulong[] spare;          /// memory for the hashes of the next frame
+    private ulong[] cells;          /// hashes of the current batch by tile, zeros in between
+    private Image[] shown;          /// images in `hashes`, kept alive so no new one takes their address
+    private Image[] spareShown;     /// memory for the images of the next frame
+    private PixelRect[] damage;     /// areas to redraw
+    private PixelRect[] parts;      /// parts of `damage` inside the current batch
+    private uint background;        /// clear color of the last frame
+    private uint generation;        /// atlas generation of the last frame
 
-    /// Clears to `clear` and draws the triangle batches of `mesh`.
+    /// Clears to `clear` and draws the triangle batches of `mesh`, where that differs from the last frame.
     void render(FrameMesh mesh, GlyphAtlas atlas, Color clear)
     {
-        width = mesh.width;
-        height = mesh.height;
-        if (pixels.length != cast(size_t) width * height)
+        ulong before = log.revision;
+        uint back = clear.r | clear.g << 8 | clear.b << 16 | clear.a << 24;
+        bool whole = cache == false || back != background || atlas.generation != generation;
+        background = back;
+        generation = atlas.generation;
+        if (before == 0 || width != mesh.width || height != mesh.height)
         {
+            width = mesh.width;
+            height = mesh.height;
             pixels = new uint[cast(size_t) width * height];
+            log.resize(width, height);
+            hashes = new ulong[cast(size_t) log.across * log.down];
+            spare = new ulong[hashes.length];
+            cells = new ulong[hashes.length];
         }
-        pixels[] = clear.r | clear.g << 8 | clear.b << 16 | clear.a << 24;
+        else if (whole)
+        {
+            log.changed();
+        }
+        hash(mesh);
+        if (log.revision == before)
+        {
+            log.changed(hashes, spare);
+        }
+        swap(hashes, spare);
+        swap(shown, spareShown);
+        findDamage(before);
+        if (damage.length == 0)
+        {
+            return;
+        }
         ++frame;
+        foreach (PixelRect r; damage)
+        {
+            foreach (size_t y; r.y .. r.y + r.h)
+            {
+                pixels[y * width + r.x .. y * width + r.x + r.w] = back;
+            }
+        }
         Texture glyphs = Texture(null, atlas.width, atlas.height, atlas.pixels);
         PixelRect screen = PixelRect(0, 0, width, height);
         foreach (ref const Batch b; mesh.batches)
         {
             PixelRect clip = intersectPixels(b.clip, screen);
-            if (b.callback !is null || b.layer !is null || clip.empty)
+            if (draws(b, clip) == false)
             {
                 continue;
             }
@@ -59,35 +107,137 @@ final class SoftwareRenderer : Renderer
             if (b.image !is null)
             {
                 Image img = cast(Image) b.image;
-                if (img.empty)
-                {
-                    continue;
-                }
                 tex = Texture(cast(const(uint)[]) img.pixels, img.width, img.height);
                 if (b.minified)
                 {
                     mips = mipmapsOf(img, tex);
                 }
             }
-            const FrameMesh src = b.source is null ? mesh : b.source;
+            parts.length = 0;
+            parts.assumeSafeAppend();
+            foreach (PixelRect r; damage)
+            {
+                PixelRect part = intersectPixels(r, clip);
+                if (part.empty == false)
+                {
+                    parts ~= part;
+                }
+            }
+            if (parts.length == 0)
+            {
+                continue;
+            }
             foreach (uint i; b.start / 3 .. (b.start + b.count) / 3)
             {
-                const(uint)[] t = src.indices[i * 3 .. i * 3 + 3];
-                Vertex[3] v = [src.vertices[t[0]], src.vertices[t[1]], src.vertices[t[2]]];
-                if (b.dx != 0 || b.dy != 0)
+                Vertex[3] v = corners(b, mesh, i);
+                PixelRect reach = pixelsOf(v, clip);
+                foreach (PixelRect part; parts)
                 {
-                    foreach (ref Vertex c; v)
+                    if (intersectPixels(reach, part).empty == false)
                     {
-                        c.x += b.dx;
-                        c.y += b.dy;
+                        triangle(v[0], v[1], v[2], part, tex, mips);
                     }
                 }
-                triangle(v[0], v[1], v[2], clip, tex, mips);
             }
         }
         if (frame % keepFrames == 0)
         {
             dropStale();
+        }
+    }
+
+    /// Changes to `pixels` so far, for `areasSince`.
+    ulong revision() const
+    {
+        return log.revision;
+    }
+
+    /// Calls `fn` with each area of `pixels` changed after revision `since`, everything for 0. None overlap.
+    void areasSince(ulong since, scope void delegate(PixelRect) fn) const
+    {
+        log.areasSince(since, (Rect r) { fn(PixelRect(cast(int) r.x, cast(int) r.y, cast(int) r.w, cast(int) r.h)); });
+    }
+
+    /// Fills `damage` with the areas changed after revision `since`, one around them all past `maxAreas`.
+    private void findDamage(ulong since)
+    {
+        damage.length = 0;
+        damage.assumeSafeAppend();
+        areasSince(since, (PixelRect r) { damage ~= r; });
+        if (damage.length > maxAreas)
+        {
+            int left = width;
+            int top = height;
+            int right;
+            int bottom;
+            foreach (PixelRect r; damage)
+            {
+                left = min(left, r.x);
+                top = min(top, r.y);
+                right = max(right, r.x + r.w);
+                bottom = max(bottom, r.y + r.h);
+            }
+            damage.length = 1;
+            damage[0] = PixelRect(left, top, right - left, bottom - top);
+        }
+    }
+
+    /// Fills `spare` with what each tile shows in `mesh`, and `spareShown` with the images.
+    private void hash(FrameMesh mesh)
+    {
+        spare[] = 0;
+        spareShown.length = 0;
+        spareShown.assumeSafeAppend();
+        int across = log.across;
+        PixelRect screen = PixelRect(0, 0, width, height);
+        foreach (ref const Batch b; mesh.batches)
+        {
+            PixelRect clip = intersectPixels(b.clip, screen);
+            if (draws(b, clip) == false)
+            {
+                continue;
+            }
+            foreach (uint i; b.start / 3 .. (b.start + b.count) / 3)
+            {
+                Vertex[3] v = corners(b, mesh, i);
+                PixelRect r = pixelsOf(v, clip);
+                if (r.empty)
+                {
+                    continue;
+                }
+                ulong h = hashOf(v);
+                foreach (int y; r.y / tileSide .. (r.y + r.h - 1) / tileSide + 1)
+                {
+                    foreach (int x; r.x / tileSide .. (r.x + r.w - 1) / tileSide + 1)
+                    {
+                        ulong* c = &cells[cast(size_t) y * across + x];
+                        *c = mix(*c, h);
+                    }
+                }
+            }
+            ulong source = b.minified;
+            if (b.image !is null)
+            {
+                Image img = cast(Image) b.image;
+                spareShown ~= img;
+                source = mix(mix(source, cast(size_t) cast(void*) img), img.revision);
+            }
+            foreach (int y; clip.y / tileSide .. (clip.y + clip.h - 1) / tileSide + 1)
+            {
+                foreach (int x; clip.x / tileSide .. (clip.x + clip.w - 1) / tileSide + 1)
+                {
+                    size_t i = cast(size_t) y * across + x;
+                    if (cells[i] == 0)
+                    {
+                        continue;
+                    }
+                    // the clip as this tile sees it, so one that grows elsewhere changes nothing here
+                    PixelRect c = intersectPixels(clip, PixelRect(x * tileSide, y * tileSide, tileSide, tileSide));
+                    ulong h = mix(mix(spare[i], c.x | cast(ulong) c.y << 32), c.w | cast(ulong) c.h << 32);
+                    spare[i] = mix(mix(h, source), cells[i]);
+                    cells[i] = 0;
+                }
+            }
         }
     }
 
@@ -248,6 +398,60 @@ final class SoftwareRenderer : Renderer
             }
         }
     }
+}
+
+/// True if `b` draws triangles inside `clip`.
+private bool draws(ref const Batch b, PixelRect clip)
+{
+    return b.callback is null && b.layer is null && clip.empty == false && (b.image is null || b.image.empty == false);
+}
+
+/// Vertices of triangle `i` of the mesh `b` draws from, `mesh` by default, moved to where `b` shows them.
+private Vertex[3] corners(ref const Batch b, const FrameMesh mesh, uint i)
+{
+    const FrameMesh src = b.source is null ? mesh : b.source;
+    const(uint)[] t = src.indices[i * 3 .. i * 3 + 3];
+    Vertex[3] v = [src.vertices[t[0]], src.vertices[t[1]], src.vertices[t[2]]];
+    if (b.dx != 0 || b.dy != 0)
+    {
+        foreach (ref Vertex c; v)
+        {
+            c.x += b.dx;
+            c.y += b.dy;
+        }
+    }
+    return v;
+}
+
+/// Pixels of `clip` triangle `v` may touch, up to a pixel too many on each side.
+private PixelRect pixelsOf(ref const Vertex[3] v, PixelRect clip)
+{
+    long x0 = max(clip.x, cast(long) min(v[0].x, v[1].x, v[2].x) - 1);
+    long y0 = max(clip.y, cast(long) min(v[0].y, v[1].y, v[2].y) - 1);
+    long x1 = min(clip.x + clip.w, cast(long) max(v[0].x, v[1].x, v[2].x) + 2);
+    long y1 = min(clip.y + clip.h, cast(long) max(v[0].y, v[1].y, v[2].y) + 2);
+    return x0 < x1 && y0 < y1 ? PixelRect(cast(int) x0, cast(int) y0, cast(int)(x1 - x0), cast(int)(y1 - y0))
+        : PixelRect.init;
+}
+
+/// Hash of `h` followed by `word`.
+private ulong mix(ulong h, ulong word)
+{
+    h = (h ^ word) * 0x9e3779b97f4a7c15;
+    return h ^ h >> 32;
+}
+
+/// Hash of everything that decides how triangle `v` looks.
+private ulong hashOf(ref const Vertex[3] v)
+{
+    ulong h = 1;
+    foreach (ref const Vertex c; v)
+    {
+        h = mix(h, *cast(const(uint)*)&c.x | cast(ulong)*cast(const(uint)*)&c.y << 32);
+        h = mix(h, *cast(const(uint)*)&c.u | cast(ulong)*cast(const(uint)*)&c.v << 32);
+        h = mix(h, c.rgba);
+    }
+    return h;
 }
 
 /// Fractional bits of fixed point positions.
@@ -540,10 +744,11 @@ private uint average(uint a, uint b, uint c, uint d)
 private void span(bool varyColor, bool varyUV, bool nearest)(uint[] row, ref const Shading s, int x, int y,
     ref const Texture tex, int offU, int offV)
 {
-    float[6] p;
+    // NOTE: stepping from `x` would round differently in a redraw that starts elsewhere
+    float[6] p; // planes at column 0
     foreach (int i; 0 .. 6)
     {
-        p[i] = s.at[i] + s.dx[i] * x + s.dy[i] * y;
+        p[i] = s.at[i] + s.dy[i] * y;
     }
     float[4] t = [255, 255, 255, 255];
     static if (varyUV == false)
@@ -593,13 +798,13 @@ private void span(bool varyColor, bool varyUV, bool nearest)(uint[] row, ref con
         }
         else static if (varyUV)
         {
-            tex.sample(p[4] + s.dx[4] * i, p[5] + s.dx[5] * i, t);
+            tex.sample(p[4] + s.dx[4] * (x + cast(int) i), p[5] + s.dx[5] * (x + cast(int) i), t);
         }
         static if (varyColor || varyUV)
         {
             foreach (int k; 0 .. 4)
             {
-                float c = varyColor ? p[k] + s.dx[k] * i : p[k];
+                float c = varyColor ? p[k] + s.dx[k] * (x + cast(int) i) : p[k];
                 src[k] = c * t[k] * (1 / 255.0f);
             }
         }
@@ -798,4 +1003,102 @@ unittest
         assert((p & 0xff) >= 127, "blended twice");
     }
     assert((r.pixels[40 * 100 + 50] & 0xff) == 127, "solid core");
+}
+
+// A frame redraws the tiles that changed and nothing else, with the same pixels as a full redraw: shapes that move,
+// go away or grow under a clip, gradients cut by tiles, changed images, and a new clear color or size.
+unittest
+{
+    SoftwareRenderer part = new SoftwareRenderer;
+    SoftwareRenderer full = new SoftwareRenderer;
+    full.cache = false;
+    GlyphAtlas atlas = new GlyphAtlas(64, 64);
+    Image img = new Image(8, 8);
+    img.pixels[] = 255;
+    Color back = Color(0, 0, 0, 255);
+    int w = 256;
+
+    /// Draw `paint` with both, compare, and return the areas `part` redrew.
+    PixelRect[] redrawn(scope void delegate(ref DrawList) paint)
+    {
+        DrawList l;
+        paint(l);
+        FrameMesh m = new FrameMesh;
+        Tessellator t;
+        t.run(l, m, w, 192);
+        ulong before = part.revision;
+        part.render(m, atlas, back);
+        full.render(m, atlas, back);
+        assert(part.pixels == full.pixels);
+        PixelRect[] all;
+        part.areasSince(before, (PixelRect r) { all ~= r; });
+        return all;
+    }
+
+    /// A gradient over everything, a square at `x`, and `img`, cut at `right`.
+    PixelRect[] scene(float x, float right = 250)
+    {
+        return redrawn((ref DrawList l) {
+            l.gradient(Rect(0, 0, 256, 192), [GradientStop(0, Color(255, 0, 0, 255)),
+                GradientStop(1, Color(0, 90, 255, 100))]);
+            l.pushClip(Rect(0, 0, right, 192));
+            l.rect(Rect(x, 70, 20, 20), Color(255, 255, 255, 128), 5);
+            l.image(Rect(200, 140, 40, 40), img);
+            l.popClip();
+        });
+    }
+
+    PixelRect all = PixelRect(0, 0, 256, 192);
+    assert(scene(10) == [all], "first frame");
+    assert(scene(10) == [] && part.revision == 1, "same again");
+    assert(scene(12) == [PixelRect(0, 64, 64, 64)], "moved inside a tile");
+    assert(scene(140) == [PixelRect(0, 64, 64, 64), PixelRect(128, 64, 64, 64)], "where it was and where it is");
+    assert(scene(140, 230) == [PixelRect(192, 128, 64, 64)], "clip changed over the image only");
+    img.pixels[0 .. 4] = 0;
+    img.changed();
+    assert(scene(140, 230) == [PixelRect(192, 128, 64, 64)], "image changed");
+    atlas.clear();
+    assert(scene(140, 230) == [all], "atlas cleared");
+    back = Color(0, 0, 9, 255);
+    assert(scene(140, 230) == [all], "clear color");
+    w = 200;
+    assert(scene(140, 230) == [PixelRect(0, 0, 200, 192)], "new size");
+}
+
+// Many scattered changes are redrawn as one area. Any past revision can catch up.
+unittest
+{
+    SoftwareRenderer part = new SoftwareRenderer;
+    SoftwareRenderer full = new SoftwareRenderer;
+    full.cache = false;
+    GlyphAtlas atlas = new GlyphAtlas(64, 64);
+    uint[] copy = new uint[640 * 640];
+    ulong copied;
+    foreach (int n; 0 .. 12)
+    {
+        DrawList l;
+        foreach (int i; 0 .. 100)
+        {
+            // every other tile changes in each frame
+            int c = (i / 10 + i) % 2 == n % 2 ? n : n / 2;
+            l.rect(Rect(i % 10 * 64 + 5, i / 10 * 64 + 5, 30, 30), Color(cast(ubyte)(c * 20), 200, 0, 200), 8);
+        }
+        FrameMesh m = new FrameMesh;
+        Tessellator t;
+        t.run(l, m, 640, 640);
+        part.render(m, atlas, Color(0, 0, 0, 255));
+        full.render(m, atlas, Color(0, 0, 0, 255));
+        assert(part.pixels == full.pixels);
+        if (n % 3 == 2)
+        {
+            part.areasSince(copied, (PixelRect r) {
+                foreach (size_t y; r.y .. r.y + r.h)
+                {
+                    copy[y * 640 + r.x .. y * 640 + r.x + r.w] = part.pixels[y * 640 + r.x .. y * 640 + r.x + r.w];
+                }
+            });
+            copied = part.revision;
+            assert(copy == part.pixels);
+        }
+    }
 }

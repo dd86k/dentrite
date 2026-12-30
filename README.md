@@ -156,13 +156,14 @@ builds `SDL3.lib` and `SDL3.dll` for the dynamic configuration.
 | `bidi.d`, `biditables.d` | Order of mixed left to right and right to left text (UAX #9). |
 | `utf.d` | Steps through text that may hold invalid UTF-8. |
 | `image.d`, `png.d` | Premultiplied RGBA8 images, PNG reading and writing. |
+| `tiles.d` | Which parts of an image or a software frame changed when. |
 | `draw.d` | Draw commands, tessellator, batches, layer compositor. |
 | `host.d` | Window contents: input routing, focus, keys, frames, screenshots. |
 | `platform.d` | `Platform` and `Renderer` interfaces, events, window options. |
 | `loop.d` | Frame scheduling: requests, timers, frame cap. |
 | `headless.d` | Platform without a window. |
 | `script.d` | Scripted input for headless runs. |
-| `backend/software.d` | CPU renderer. |
+| `backend/software.d` | CPU renderer, redraws what changed. |
 | `theme.d`, `lighttheme.d` | Theme files, the built-in light look. |
 | `mailbox.d`, `virtual.d` | UI thread mailbox, list virtualization. |
 | `c/` | FreeType and HarfBuzz bindings. |

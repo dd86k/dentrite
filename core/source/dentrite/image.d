@@ -5,13 +5,12 @@
 /// disposing.
 module dentrite.image;
 
-import dentrite.geom : Rect, Size, intersect;
+import dentrite.geom : Rect, Size;
+import dentrite.tiles : TileLog;
 import std.algorithm.comparison : max, min;
 import std.algorithm.mutation : swap;
-import std.math : ceil, floor, round;
+import std.math : round;
 
-/// Side of the square tiles `Image` tracks changes in, in pixels.
-private enum int tileSide = 64;
 /// Bytes of redrawn sizes an `Image` keeps, besides the last one.
 private enum size_t redrawnBytes = 16 << 20;
 
@@ -21,9 +20,7 @@ final class Image
     ubyte[] pixels;         /// premultiplied R, G, B, A bytes, rows top first, no padding
     immutable int width;    /// pixels across
     immutable int height;   /// pixels down
-    private ulong revision_; /// bumped by `changed`
-    private ulong whole;    /// revision of the last change to the whole image
-    private ulong[] tiles;  /// revision each tile last changed in, row by row, null before the first partial change
+    private TileLog changes; /// what `changed` was told
     private Image delegate(int w, int h) redraw; /// see `drawWith`, null for plain pixels
     private Image[] redrawn; /// sizes made by `redraw`, last used first
 
@@ -33,6 +30,7 @@ final class Image
         assert(w >= 0 && h >= 0);
         width = w;
         height = h;
+        changes = TileLog(w, h);
         pixels = new ubyte[cast(size_t) w * h * 4];
     }
 
@@ -137,98 +135,29 @@ final class Image
     void changed()
     {
         drawWith(null);
-        whole = ++revision_;
+        changes.changed();
     }
 
     /// Tells renderers the pixels in `area` changed, so they upload only the tiles it touches. In image pixels,
     /// clipped to the image.
     void changed(Rect area)
     {
-        Rect r = intersect(area, Rect(0, 0, width, height));
-        if (r.empty)
+        if (changes.changed(area))
         {
-            return;
-        }
-        drawWith(null);
-        ++revision_;
-        int across = tileCount(width);
-        if (tiles is null)
-        {
-            tiles = new ulong[cast(size_t) across * tileCount(height)];
-        }
-        int left = cast(int) floor(r.x) / tileSide;
-        int right = tileCount(cast(int) ceil(r.right));
-        foreach (size_t y; cast(int) floor(r.y) / tileSide .. tileCount(cast(int) ceil(r.bottom)))
-        {
-            tiles[y * across + left .. y * across + right] = revision_;
+            drawWith(null);
         }
     }
 
     /// Changes so far, for renderers.
     ulong revision() const
     {
-        return revision_;
+        return changes.revision;
     }
 
     /// Calls `fn` with each area changed after revision `since`, for renderers. In whole pixels, none overlap.
     void areasSince(ulong since, scope void delegate(Rect) fn) const
     {
-        if (whole > since)
-        {
-            fn(Rect(0, 0, width, height));
-            return;
-        }
-        if (tiles is null)
-        {
-            return;
-        }
-        int across = tileCount(width);
-        // open area, in tiles
-        int left;
-        int top;
-        int right;
-        int bottom;
-
-        /// Pass the open area to `fn`, if any.
-        void flush()
-        {
-            if (right > left)
-            {
-                int x = left * tileSide;
-                int y = top * tileSide;
-                fn(Rect(x, y, min(right * tileSide, width) - x, min(bottom * tileSide, height) - y));
-            }
-        }
-
-        foreach (int y; 0 .. tileCount(height))
-        {
-            const(ulong)[] row = tiles[cast(size_t) y * across .. cast(size_t)(y + 1) * across];
-            int x;
-            while (x < across)
-            {
-                if (row[x] <= since)
-                {
-                    ++x;
-                    continue;
-                }
-                int start = x;
-                while (x < across && row[x] > since)
-                {
-                    ++x;
-                }
-                if (start == left && x == right && y == bottom)
-                {
-                    ++bottom;
-                    continue;
-                }
-                flush();
-                left = start;
-                top = y;
-                right = x;
-                bottom = y + 1;
-            }
-        }
-        flush();
+        changes.areasSince(since, fn);
     }
 
     /// Sets pixel `x, y` to straight alpha `r, g, b, a`, for generated images.
@@ -346,12 +275,6 @@ unittest
     assert(img.at(2) is img && draws == 5);
     img.drawWith((int w, int h) => null);
     assert(img.at(3) is img && img.redraw is null);
-}
-
-/// Tiles needed to cover `length` pixels.
-private int tileCount(int length)
-{
-    return (length + tileSide - 1) / tileSide;
 }
 
 /// Channel `c` times alpha `a`, rounded.

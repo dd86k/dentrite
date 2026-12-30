@@ -14,7 +14,7 @@ import dentrite.backend.software : SoftwareRenderer;
 import dentrite.c.gl : GL_RENDERER, GL_VERSION, glGetString, loadGL;
 import dentrite.c.sdl;
 import dentrite.deadkeys : DeadKeys;
-import dentrite.draw : FrameMesh;
+import dentrite.draw : FrameMesh, PixelRect;
 import dentrite.geom;
 import dentrite.image : Image;
 import dentrite.log;
@@ -317,6 +317,7 @@ private final class SdlPopup : PopupWindow
     ShmSurface shm;           /// shows software frames on Wayland, null to use SDL's surface
     Renderer renderer;        /// draws its frames
     bool shown;               /// shown, which waits for the first frame
+    ulong onScreen;           /// `SoftwareRenderer.revision` the screen shows, 0 for none or lost
 
     /// SDL window id.
     uint id()
@@ -359,7 +360,7 @@ private final class SdlPopup : PopupWindow
         }
         renderer.render(mesh, atlas, Color(0, 0, 0, 0));
         SoftwareRenderer soft = cast(SoftwareRenderer) renderer;
-        blit(win, soft, shm);
+        blit(win, soft, shm, onScreen);
     }
 
     /// Closes the popups above it, frees its renderer and destroys the window. Safe to call twice.
@@ -395,12 +396,16 @@ private final class SdlPopup : PopupWindow
     }
 }
 
-/// Shows the last frame of `r` in `w`, alpha included, through `shm` or else SDL's surface.
-private void blit(SDL_Window* w, SoftwareRenderer r, ShmSurface shm)
+/// Property of SDL's window surface: the `SoftwareRenderer.revision` it holds. A surface SDL made anew has none.
+private enum const(char)* surfaceRevision = "dentrite.revision";
+
+/// Shows the last frame of `r` in `w`, alpha included, through `shm` or else SDL's surface. Copies what changed
+/// since revision `shown`, the one on screen, and updates `shown`.
+private void blit(SDL_Window* w, SoftwareRenderer r, ShmSurface shm, ref ulong shown)
 {
     if (shm !is null)
     {
-        shm.present(r.pixels, r.width, r.height);
+        shm.present(r, shown);
         return;
     }
     SDL_Surface* dst = SDL_GetWindowSurface(w);
@@ -408,16 +413,31 @@ private void blit(SDL_Window* w, SoftwareRenderer r, ShmSurface shm)
     {
         return;
     }
-    SDL_Surface* src = SDL_CreateSurfaceFrom(r.width, r.height, SDL_PIXELFORMAT_ABGR8888, r.pixels.ptr,
-        r.width * 4);
-    if (src is null)
+    SDL_PropertiesID props = SDL_GetSurfaceProperties(dst);
+    ulong held = SDL_GetNumberProperty(props, surfaceRevision, 0);
+    if (held != r.revision)
     {
-        return;
+        SDL_Surface* src = SDL_CreateSurfaceFrom(r.width, r.height, SDL_PIXELFORMAT_ABGR8888, r.pixels.ptr,
+            r.width * 4);
+        if (src is null)
+        {
+            return;
+        }
+        SDL_SetSurfaceBlendMode(src, 0);
+        r.areasSince(held, (PixelRect a) {
+            SDL_Rect at = SDL_Rect(a.x, a.y, a.w, a.h);
+            SDL_BlitSurface(src, &at, dst, &at);
+        });
+        SDL_DestroySurface(src);
+        SDL_SetNumberProperty(props, surfaceRevision, r.revision);
     }
-    SDL_SetSurfaceBlendMode(src, 0);
-    SDL_BlitSurface(src, null, dst, null);
-    SDL_DestroySurface(src);
-    SDL_UpdateWindowSurface(w);
+    // NOTE: a new surface comes from a resize, which clears the window too
+    SDL_Rect[] areas;
+    r.areasSince(held == 0 ? 0 : shown, (PixelRect a) { areas ~= SDL_Rect(a.x, a.y, a.w, a.h); });
+    if (areas.length == 0 || SDL_UpdateWindowSurfaceRects(w, areas.ptr, cast(int) areas.length))
+    {
+        shown = r.revision;
+    }
 }
 
 /// Last SDL error.
@@ -537,6 +557,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
     private SDL_Window* win;         /// SDL window, null once closed
     private SDL_GLContext gl;        /// GL context, null in software
     private ShmSurface shm;          /// shows software frames on Wayland, null to use SDL's surface
+    private ulong onScreen;          /// `SoftwareRenderer.revision` the screen shows, 0 for none or lost
     private uint sdlId;              /// SDL window id
     private uint eventId;            /// `Event.window` of its events, 0 for the main window
     private int windowW;             /// width in window coordinates
@@ -598,7 +619,9 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
                 }
                 SDL_SetWindowSurfaceVSync(win, main && o.vsync ? 1 : 0);
             }
-            drawer = new SoftwareRenderer;
+            SoftwareRenderer r = new SoftwareRenderer;
+            r.cache = o.cachePaint;
+            drawer = r;
         }
         sdlId = SDL_GetWindowID(win);
         eventId = main ? 0 : sdlId;
@@ -727,7 +750,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
             SDL_GL_SwapWindow(win);
             return;
         }
-        blit(win, cast(SoftwareRenderer) drawer, shm);
+        blit(win, cast(SoftwareRenderer) drawer, shm, onScreen);
     }
 
     /// Shows the stock cursor for `shape`, which SDL shares between windows, or hides it.
@@ -1511,6 +1534,19 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         return null;
     }
 
+    /// Records that the screen lost what `popup` showed, or `top` for null, so the next frame shows all of it.
+    private static void lost(SdlWindow top, SdlPopup popup)
+    {
+        if (popup is null)
+        {
+            top.onScreen = 0;
+        }
+        else
+        {
+            popup.onScreen = 0;
+        }
+    }
+
     /// Event for SDL event `s`, kind `none` for one of a window closed since.
     private Event translate(ref SDL_Event s)
     {
@@ -1554,6 +1590,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         case SDL_EventType.windowShown:
         case SDL_EventType.windowMaximized:
         case SDL_EventType.windowRestored:
+            lost(top, from);
             if (from !is null)
             {
                 break;
@@ -1592,6 +1629,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
             }
             break;
         case SDL_EventType.windowExposed:
+            lost(top, from);
             e.kind = EventKind.exposed;
             break;
         case SDL_EventType.windowMouseLeave:

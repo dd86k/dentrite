@@ -79,6 +79,7 @@ enum uint WL_SURFACE_ATTACH = 1;           /// wl_surface request
 enum uint WL_SURFACE_DAMAGE = 2;           /// ditto
 enum uint WL_SURFACE_FRAME = 3;            /// ditto
 enum uint WL_SURFACE_COMMIT = 6;           /// ditto
+enum uint WL_SURFACE_DAMAGE_BUFFER = 9;    /// ditto, since version 4
 enum uint WL_MARSHAL_FLAG_DESTROY = 1;     /// flag that frees the proxy once the request is sent
 enum uint WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 = 1; /// keymap format
 enum uint XKB_KEYMAP_FORMAT_TEXT_V1 = 1;   /// xkb keymap format

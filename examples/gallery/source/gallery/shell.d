@@ -5,7 +5,7 @@ import dentrite.access : AccessNode, AccessUpdate;
 import dentrite.containers;
 import dentrite.host : Host;
 import dentrite.node;
-import dentrite.platform : BaseLook;
+import dentrite.platform : BaseLook, Renderer;
 import dentrite.signals;
 import dentrite.theme : Theme;
 import dentrite.widgets.label;
@@ -14,6 +14,14 @@ import dentrite.widgets.menu;
 import gallery.pages;
 import std.algorithm.searching : canFind;
 import std.string : join, split, toLower;
+
+version (unittest)
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.draw : FrameMesh;
+    import dentrite.geom : Color;
+    import dentrite.text : GlyphAtlas;
+}
 
 /// Gallery window contents: menu bar, page list, and the page `current` selects. Pages are built once.
 Node galleryUi(Host w, Gallery g, Page[] ps, Signal!size_t current)
@@ -95,20 +103,60 @@ unittest
     assert(fileName("Check boxes") == "check-boxes" && fileName("Dock") == "dock");
 }
 
+/// Draws in software and asserts that redrawing only what changed gives the pixels of a full redraw.
+version (unittest) private final class CheckedRenderer : Renderer
+{
+    private SoftwareRenderer part; /// redraws what changed
+    private SoftwareRenderer full; /// redraws everything
+
+    /// Makes both.
+    this()
+    {
+        part = new SoftwareRenderer;
+        full = new SoftwareRenderer;
+        full.cache = false;
+    }
+
+    /// Draws with both and compares.
+    void render(FrameMesh mesh, GlyphAtlas atlas, Color clear)
+    {
+        part.render(mesh, atlas, clear);
+        full.render(mesh, atlas, clear);
+        assert(part.pixels == full.pixels, "stale pixels");
+    }
+
+    /// Last frame as RGBA8 rows.
+    ubyte[] readPixels()
+    {
+        return part.readPixels();
+    }
+
+    /// Name for logs.
+    string description()
+    {
+        return part.description();
+    }
+
+    /// Nothing to free.
+    void dispose()
+    {
+    }
+}
+
 /// Every page builds, lays out and paints, in the dark and light look by turns, and switching pages swaps the
 /// content.
 unittest
 {
-    import dentrite.backend.software : SoftwareRenderer;
     import dentrite.headless : HeadlessPlatform;
-    import dentrite.geom : Color;
-    import dentrite.platform : WindowOptions;
+    import dentrite.geom : Point;
+    import dentrite.node : PointerKind;
+    import dentrite.platform : Event, EventKind, WindowOptions;
 
     WindowOptions o;
     o.fonts = ["../../fonts/Inter-Regular.otf", "../../fonts/Inter-SemiBold.otf",
         "../../fonts/JetBrainsMono-Regular.ttf"];
     o.checkTheme = (Theme t) { t.check!GalleryStyles(); };
-    Host h = new Host(new HeadlessPlatform(1100, 760), new SoftwareRenderer, o);
+    Host h = new Host(new HeadlessPlatform(1100, 760), new CheckedRenderer, o);
     scope (exit)
     {
         h.close();
@@ -145,6 +193,17 @@ unittest
         h.frame();
         string[] ts = titles(h.tree.content);
         assert(ts.length > 0 && ts[0] == p.name, p.name);
+        // hover, scroll and the frames of animations
+        foreach (int y; 1 .. 7)
+        {
+            Event e = { kind: EventKind.pointer, pointer: PointerKind.move, pos: Point(300 + y * 40, y * 100) };
+            h.handle(e);
+            h.frame();
+            e.kind = EventKind.wheel;
+            e.dy = -1;
+            h.handle(e);
+            h.frame();
+        }
         foreach (Page q; ps)
         {
             assert(q.name == p.name || canFind(ts, q.name) == false, "page left attached: " ~ q.name);
