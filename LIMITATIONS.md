@@ -92,9 +92,7 @@ Known gaps, by area.
   style of their own. Span styles pick `mono` or the area's font, not a slot
   from `addFont`. Lines of one style that touch are one block, so
   two such headings in a row get no space between them. Text boxes have no
-  highlighting or marks. Mark messages show only as tooltips, which a
-  keyboard can not reach, and screen readers get neither tokens, span styles
-  nor marks.
+  highlighting or marks.
 - Italics without a font from `Host.setFaces` are slanted upright glyphs, not
   true italics. Weights are not faked, so strong `mono` text needs a font.
   `setFont` does not change the faces of the font it replaces.
@@ -134,6 +132,9 @@ Known gaps, by area.
   or in an island by `forNext: true` on a label declared right before it.
   Over AT-SPI the control gets the name but no labelled-by relation, which
   accesskit-c 0.23 does not map.
+- Text areas: screen readers get neither tokens nor span styles, and a mark
+  only once the caret is in it, not while they read past it. AccessKit's Linux
+  adapter does not pass on error flags of a text range.
 - Character bounds follow code points, not grapheme clusters, and assume left
   to right text. A text area reports none while an input method composes.
 - Table cells carry their row and column, but accesskit-c 0.23 has no AT-SPI

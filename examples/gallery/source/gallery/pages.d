@@ -1638,7 +1638,7 @@ Node textAreasPage()
             ~ "a blank line lines up with its opener, Tab and Shift+Tab indent and outdent the selected lines, "
             ~ "Backspace in the indent goes back to the tab stop before, Alt+Up and Alt+Down move the lines, "
             ~ "Ctrl+D duplicates them, Ctrl+Shift+K deletes them and Ctrl+Tab leaves. Ctrl+Z undoes, "
-            ~ "Ctrl+Shift+Z or Ctrl+Y redoes. "
+            ~ "Ctrl+Shift+Z or Ctrl+Y redoes. F8 and Shift+F8 go through the marks and show their messages. "
             ~ "A double click selects a word, a triple click a line. Selected text moves by dragging "
             ~ "it, or copies with Ctrl.", "muted", wrap: true)),
     );

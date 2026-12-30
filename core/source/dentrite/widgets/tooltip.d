@@ -1,5 +1,5 @@
 /// Tooltips show the text of the node under the pointer, shown under the cursor after a delay, or of the node Tab
-/// moved focus to, shown under that node.
+/// moved focus to, shown under that node. A node can also show one under a part of it (`Services.showTip`).
 ///
 /// Nodes carry the text (`Node.setTooltip`), and a child without its own shows its parent's. The host drives
 /// one `Tooltips` per window: pointer moves and frames update it, presses, keys and the wheel quiet it.
@@ -129,6 +129,8 @@ final class Tooltips
     private Node hovered;    /// node whose text applies under the pointer, or null
     private string hoveredText; /// its text under the pointer at the last update
     private Node anchor;     /// focused node the tooltip goes under, or null to follow the pointer
+    private string delegate() part; /// text for a part of `anchor`, or null for the text of `owner`
+    private Rect partAt;     /// window rect of that part
     private bool quiet;      /// hidden by input until the pointer leaves `owner`
     private Point at;        /// pointer at the last update
     private MonoTime due;    /// when to show, or `MonoTime.init` for not pending
@@ -165,9 +167,14 @@ final class Tooltips
     }
 
     /// Reports the pointer at window point `p` over `hit`, the deepest node there, or null when outside the
-    /// window or blocked.
+    /// window or blocked. A pointer at rest leaves a keyboard tooltip alone, also when content scrolls under it.
     void pointer(Node hit, Point p)
     {
+        if (anchor !is null && p == at && (popup.isOpen || due != MonoTime.init))
+        {
+            refresh();
+            return;
+        }
         at = p;
         Node o = hit;
         string text;
@@ -192,6 +199,7 @@ final class Tooltips
         hovered = o;
         hoveredText = text;
         anchor = null;
+        part = null;
         MonoTime now = MonoTime.currTime;
         TooltipStyle s = tree.style!TooltipStyle();
         bool quick = popup.isOpen || (closed != MonoTime.init && now - closed < msecs(cast(long) s.browse));
@@ -216,6 +224,7 @@ final class Tooltips
         }
         owner = o;
         anchor = o is null ? null : n;
+        part = null;
         quiet = false;
         popup.close();
         due = MonoTime.init;
@@ -224,6 +233,18 @@ final class Tooltips
             TooltipStyle s = tree.style!TooltipStyle();
             schedule(MonoTime.currTime + msecs(cast(long) s.delay));
         }
+    }
+
+    /// Shows `text` under window rect `r`, a part of `n`, at the next frame.
+    void showAt(Node n, Rect r, string delegate() text)
+    {
+        owner = n;
+        anchor = n;
+        part = text;
+        partAt = r;
+        quiet = false;
+        popup.close();
+        schedule(MonoTime.currTime);
     }
 
     /// The pointer reached another part of the same node, such as another tab: a shown tooltip moves to the pointer
@@ -241,10 +262,10 @@ final class Tooltips
         }
     }
 
-    /// Text of `owner` where the tooltip goes, under the pointer or for the focused node.
+    /// Text of `owner` where the tooltip goes, under the pointer, for the focused node or for a part of it.
     private string ownerText()
     {
-        return anchor is null ? owner.tooltipAt(at) : owner.tooltip;
+        return part !is null ? part() : anchor is null ? owner.tooltipAt(at) : owner.tooltip;
     }
 
     /// Follows text changes of the shown tooltip, and hides it when its text or node is gone.
@@ -274,9 +295,13 @@ final class Tooltips
         closed = MonoTime.init;
     }
 
-    /// Shows the pending tooltip if its time came by `now`, at the start of a frame.
+    /// Shows the pending tooltip if its time came by `now` and updates a keyboard one, at the start of a frame.
     void tick(MonoTime now)
     {
+        if (anchor !is null)
+        {
+            refresh();
+        }
         if (due == MonoTime.init || now < due)
         {
             return;
@@ -289,7 +314,8 @@ final class Tooltips
         }
         TooltipStyle s = tree.style!TooltipStyle();
         box.setText(ownerText);
-        popup.openAt(tree, anchor is null ? Rect(at.x, at.y, 0, s.below) : anchor.bounds);
+        popup.openAt(tree, part !is null ? partAt : anchor is null ? Rect(at.x, at.y, 0, s.below)
+            : anchor.bounds);
     }
 
     /// Shows at `t`, waking a frame then.

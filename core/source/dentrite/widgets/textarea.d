@@ -16,7 +16,7 @@ import dentrite.text;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
 import dentrite.widgets.textgrab : TextGrab;
 import std.algorithm.comparison : clamp, max, min;
-import std.array : join, replaceInPlace, replicate;
+import std.array : join, replace, replaceInPlace, replicate;
 import std.ascii : isAlphaNum;
 import std.conv : to;
 import std.math : abs, isInfinity, isNaN, round;
@@ -212,6 +212,36 @@ private Color severityColor(Severity v, const ref TextAreaStyle s)
     }
 }
 
+/// Word for `v` in `w`.
+private string severityWord(Severity v, const ref MarkWords w)
+{
+    final switch (v)
+    {
+        static foreach (string name; __traits(allMembers, Severity))
+        {
+        case __traits(getMember, Severity, name):
+            return __traits(getMember, w, name);
+        }
+    }
+}
+
+/// `ms` ordered by severity, errors first, else as they were.
+private const(TextMark)[] worstFirst(const(TextMark)[] ms)
+{
+    const(TextMark)[] o;
+    static foreach_reverse (string name; __traits(allMembers, Severity))
+    {
+        foreach (ref const TextMark m; ms)
+        {
+            if (m.severity == __traits(getMember, Severity, name))
+            {
+                o ~= m;
+            }
+        }
+    }
+    return o;
+}
+
 /// Span of byte `b` in tidy spans `sp`, a plain one outside them.
 private const(TextSpan) spanAt(const(TextSpan)[] sp, size_t b)
 {
@@ -302,6 +332,16 @@ private struct LinesKey
     size_t placed;   /// `TextArea.rowsPlaced` they belong to
 }
 
+/// What screen readers hear of the marks at the caret, see `TextArea.markWords`. Replace it for other languages.
+struct MarkWords
+{
+    string hint = "Hint";       /// before the message of a hint
+    string info = "Info";       /// before the message of an info
+    string warning = "Warning"; /// before the message of a warning
+    string error = "Error";     /// before the message of an error
+    string place = "%1 of %2"; /// number of the mark and how many there are, last
+}
+
 /// True if `e` is a key that types text, so shortcuts without Ctrl, Alt or Super do not fire while typing.
 private bool typesText(ref const KeyEvent e)
 {
@@ -309,7 +349,7 @@ private bool typesText(ref const KeyEvent e)
 }
 
 /// Retained multi-line editor. Build it with `textArea`.
-final class TextArea : Node, Composer, DragScroller, HandleTarget
+final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
 {
     string placeholder;   /// placeholder text shown while empty
     string variant;       /// TextAreaStyle variant
@@ -320,6 +360,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     bool hardTabs;        /// indent with tabs where they fit, else with spaces
     bool lineNumbers;     /// gutter with line numbers
     bool enabled = true;  /// takes focus and input
+    MarkWords markWords;  /// what screen readers hear of the marks at the caret
 
     private TextDocument doc;       /// edited text, maybe shared
     private TextPos caretAt;        /// caret position
@@ -340,6 +381,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     private TextPos upAt = noPos;   /// caret at a mid-word wrap that shows on the row it ends
     private bool reveal;            /// scroll the caret into view at the next paint
     private bool revealAnchor;      /// `reveal` shows the anchor instead, as its handle moves
+    private bool tipDue;            /// show the messages at the caret after the next paint, which scrolls to it
     private MonoTime blinkStart;    /// caret shown from here
     private bool dragging;          /// selecting with the pointer
     private bool selectionLit;      /// the selection showed at the last paint, so a press can pick it up
@@ -421,6 +463,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     {
         doc.subscribe(&edited);
         doc.watchStyle(&restyled);
+        tree.addWindowKeys(this);
         place(clampPos(anchor), clampPos(caret));
         linesChanged();
     }
@@ -430,6 +473,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
     {
         doc.unsubscribe(&edited);
         doc.unwatchStyle(&restyled);
+        tree.removeWindowKeys(this);
+        tipDue = false;
         endSelecting();
         hideHandles();
     }
@@ -546,6 +591,46 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         touch();
     }
 
+    /// Moves the caret to the start of the next mark, or the one before when `backward`, going around at the ends,
+    /// and shows its message there. False without marks. F8 and Shift+F8 do this unless a shortcut of the app takes
+    /// them.
+    bool nextMark(bool backward = false)
+    {
+        const(TextMark)[] ms = doc.marks;
+        if (enabled == false || ms.length == 0)
+        {
+            return false;
+        }
+        TextPos to = backward ? ms[$ - 1].range.start : ms[0].range.start;
+        foreach (ref const TextMark m; ms)
+        {
+            if (backward && m.range.start < caret)
+            {
+                to = m.range.start;
+            }
+            else if (backward == false && m.range.start > caret)
+            {
+                to = m.range.start;
+                break;
+            }
+        }
+        move(to, false);
+        hideHandles();
+        tipDue = true;
+        touch();
+        return true;
+    }
+
+    /// F8 and Shift+F8 while focused.
+    bool windowKey(ref const KeyEvent e)
+    {
+        if (focused == false || e.key != Key.f8 || (e.mods | Mod.shift) != Mod.shift)
+        {
+            return false;
+        }
+        return nextMark((e.mods & Mod.shift) != 0);
+    }
+
     /// True if there is something to undo.
     bool canUndo()
     {
@@ -586,7 +671,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return doc.slice(TextRange(a, b));
     }
 
-    /// Multi-line field with its text and hint. Name it with `accessName` or a label.
+    /// Multi-line field with its text and hint, described by the marks at the caret. Name it with `accessName` or a
+    /// label.
     override void describe(ref AccessInfo a)
     {
         a.role = Role.multilineTextInput;
@@ -596,12 +682,32 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         a.placeholder = placeholder;
         a.readOnly = readOnly;
         a.disabled = enabled == false;
+        a.description = markDescription();
         a.lines = accessLines();
         a.allow(AccessAction.setSelection);
         if (readOnly == false)
         {
             a.allow(AccessAction.setValue);
         }
+    }
+
+    /// Marks at the caret with their severity, worst first, then which mark it is, or null without any.
+    private string markDescription()
+    {
+        size_t number;
+        const(TextMark)[] ms = marksAt(caret, number);
+        if (ms.length == 0)
+        {
+            return null;
+        }
+        string[] said;
+        foreach (ref const TextMark m; ms)
+        {
+            string word = severityWord(m.severity, markWords);
+            said ~= m.message.length > 0 ? word ~ ": " ~ m.message : word;
+        }
+        said ~= markWords.place.replace("%1", number.to!string).replace("%2", doc.marks.length.to!string);
+        return said.join("\n");
     }
 
     /// Rows as lines for screen readers, kept until the rows, their place or the scroll change. None while
@@ -1288,6 +1394,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             Rect cb = boxOf(caret);
             handles.place(ab, focused && seen(ab, view), cb, focused && seen(cb, view));
         }
+        if (tipDue && rows.length > 0 && tree.services !is null)
+        {
+            tipDue = false;
+            TextPos at = caret;
+            tree.services.showTip(this, boxOf(at), () => caret == at ? messagesAt(at) : null);
+        }
     }
 
     /// True if caret box `r` is inside `view`, give or take a pixel.
@@ -1743,6 +1855,47 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
         return o;
     }
 
+    /// Marks on the character after `p`, worst first, with `number` set to the place of the first in the document's
+    /// marks, from 1.
+    private const(TextMark)[] marksAt(TextPos p, out size_t number)
+    {
+        const(TextMark)[] o;
+        foreach (size_t i, ref const TextMark m; doc.marks)
+        {
+            if (m.range.start > p)
+            {
+                break;
+            }
+            if (p < m.range.end || p == m.range.start)
+            {
+                number = o.length == 0 ? i + 1 : number;
+                o ~= m;
+            }
+        }
+        return worstFirst(o);
+    }
+
+    /// Messages of the marks at `p`, worst first, or null.
+    private string messagesAt(TextPos p)
+    {
+        size_t number;
+        return messagesOf(marksAt(p, number));
+    }
+
+    /// Messages of `ms`, a line each, or null.
+    private static string messagesOf(const(TextMark)[] ms)
+    {
+        string[] said;
+        foreach (ref const TextMark m; ms)
+        {
+            if (m.message.length > 0)
+            {
+                said ~= m.message;
+            }
+        }
+        return said.length > 0 ? said.join("\n") : null;
+    }
+
     /// Logical x of mark `m` on row `k` from the row start in `xs`, false if it is not on the row. A point mark
     /// covers the character after it, or half the row height at a line end.
     private bool markSpan(ref const TextMark m, size_t k, out float[2] xs)
@@ -1843,21 +1996,17 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             return tooltip;
         }
         float x = p.x - tr.x + round(scrollX);
-        string[][Severity.max + 1] by;
+        const(TextMark)[] under;
         foreach (ref const TextMark m; marksOn(rows[r].line, rows[r].line))
         {
             float[2] xs;
-            if (m.message.length > 0 && markSpan(m, r, xs) && x >= xs[0] && x < xs[1])
+            if (markSpan(m, r, xs) && x >= xs[0] && x < xs[1])
             {
-                by[m.severity] ~= m.message;
+                under ~= m;
             }
         }
-        string[] worstFirst;
-        foreach_reverse (string[] ms; by)
-        {
-            worstFirst ~= ms;
-        }
-        return worstFirst.length > 0 ? worstFirst.join("\n") : tooltip;
+        string said = messagesOf(worstFirst(under));
+        return said !is null ? said : tooltip;
     }
 
     /// Shows input method text at the caret until committed or cleared. A selection is deleted when it starts.
@@ -2675,6 +2824,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget
             }
             duplicateLines();
             break;
+        case Key.f8:
+            // NOTE: window keys wait while focus is in a dialog
+            return tree.root.holdsKeys(this) && windowKey(e);
         case 'k':
             if (ctrl == false)
             {
@@ -2863,10 +3015,10 @@ private size_t wordEnd(string l, size_t i)
 
 /// Retained multi-line editor over `doc`, which other text areas may share: one undo history, each area with its
 /// own selection. `textArea(doc, variant: "code", lineNumbers: true, tabSpaces: 4)` for code. `highlighter` colors
-/// the lines of `doc`, see `TextDocument.highlighter`, and `TextDocument.setMarks` underlines errors. Without a
-/// bounded height it grows with its text. `readOnly` keeps selection and copying. `enabled` greys it out and stops
-/// input when false. Tabs in the text reach to stops `tabWidth` columns apart, by default `tabSpaces`, and
-/// `hardTabs` indents with them.
+/// the lines of `doc`, see `TextDocument.highlighter`, and `TextDocument.setMarks` underlines errors, see
+/// `TextArea.nextMark` for the keys to them. Without a bounded height it grows with its text. `readOnly` keeps
+/// selection and copying. `enabled` greys it out and stops input when false. Tabs in the text reach to stops
+/// `tabWidth` columns apart, by default `tabSpaces`, and `hardTabs` indents with them.
 TextArea textArea(TextDocument doc, string placeholder = null, bool wrap = false, bool readOnly = false,
     int tabSpaces = 0, bool lineNumbers = false, string variant = null, Highlighter highlighter = null,
     bool delegate() enabled = null, string tooltip = null, string accessName = null, int tabWidth = 0,
@@ -3848,6 +4000,162 @@ unittest
     assert(a.tooltipAt(Point(tr.x + a.xOf(TextPos(0, 10), 0) + 1, onA.y)) == "unused");
     assert(a.tooltipAt(Point(tr.x + a.xOf(TextPos(1, 1), 1) + 2, tr.y + lh * 1.5f)) == "missing ;");
     assert(a.tooltipAt(Point(tr.x + 1, onA.y)) is null);
+}
+
+// F8 and Shift+F8 step through the marks, around at the ends, and show the messages under the caret once it scrolled
+// into view, whatever is under a resting pointer. The tooltip goes away with the next key or with the mark.
+unittest
+{
+    import dentrite.containers : column, sized;
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextDocument d = new TextDocument("one two\n" ~ "x\n".replicate(60) ~ "last");
+    TextArea a = textArea(d);
+    h.setRoot(column()(sized(h: 100)(a)));
+    h.frame();
+
+    /// Presses `key` and runs the frame that scrolls and the one that shows the tooltip.
+    void press(uint key, ubyte mods = 0)
+    {
+        h.injectKey(key, mods);
+        h.frame();
+        h.frame();
+    }
+
+    h.setFocus(a);
+    press(Key.f8);
+    assert(a.caret == TextPos(0, 0) && h.tooltips.shown == false, "no marks");
+    TextMark two = TextMark(TextRange(TextPos(0, 4), TextPos(0, 7)), Severity.hint, "unused");
+    TextMark worse = TextMark(two.range, Severity.error, "undefined two");
+    TextMark last = TextMark(TextRange(TextPos(61, 4), TextPos(61, 4)), Severity.warning, "missing ;");
+    TextMark[] others;
+    foreach (size_t i; 1 .. 61)
+    {
+        others ~= TextMark(TextRange(TextPos(i, 0), TextPos(i, 1)), Severity.info, "resting");
+    }
+    d.setMarks([two, worse, last]);
+    press(Key.f8);
+    assert(a.caret == TextPos(0, 4) && a.anchor == a.caret);
+    assert(h.tooltips.text == "undefined two\nunused", "worst first, both at once");
+    Rect c = a.caretRect;
+    assert(abs(h.tooltips.bounds.y - c.bottom) < 1 && abs(h.tooltips.bounds.x - c.x) < 1, "under the caret");
+    press(Key.f8);
+    assert(a.caret == TextPos(61, 4) && h.tooltips.text == "missing ;", "a point mark at the text end");
+    c = a.caretRect;
+    assert(c.bottom <= a.bounds.bottom, "scrolled into view");
+    assert(abs(h.tooltips.bounds.y - c.bottom) < 1 || abs(h.tooltips.bounds.bottom - c.y) < 1, "beside it there");
+    press(Key.f8);
+    assert(a.caret == TextPos(0, 4), "around the end");
+    press(Key.f8, Mod.shift);
+    assert(a.caret == TextPos(61, 4), "around the start");
+    press(Key.left);
+    assert(h.tooltips.shown == false, "a key hides it");
+    press(Key.f8, Mod.shift);
+    assert(a.caret == TextPos(0, 4) && h.tooltips.shown);
+    d.setMarks([last]);
+    h.frame();
+    assert(h.tooltips.shown == false, "gone with the mark, with the pointer outside too");
+
+    TextAreaStyle s;
+    Rect tr = a.textRect(a.bounds.pos, s);
+    Point rest = Point(tr.x + 2, tr.y + tr.h / 2);
+    h.inject(PointerKind.move, rest);
+    d.setMarks([two] ~ others ~ last);
+    a.select(TextPos(0, 4), TextPos(0, 4));
+    h.frame();
+    assert(a.nextMark(true) && a.caret == TextPos(61, 4));
+    foreach (int i; 0 .. 4)
+    {
+        h.frame();
+    }
+    assert(a.tooltipAt(rest) == "resting", "the pointer is over another mark now");
+    assert(h.tooltips.text == "missing ;", "the caret's tooltip stays");
+    a.setEnabled(false);
+    assert(a.nextMark() == false);
+}
+
+// The app's own F8 wins, on the focus path or in the window, and a text area in a dialog still gets the key.
+unittest
+{
+    import dentrite.command : command, shortcuts;
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.widgets.dialog : Dialog, dialog;
+    import dentrite.widgets.menu : menu, menuBar, menuHost, menuItem;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextDocument d = new TextDocument("one two");
+    d.setMarks([TextMark(TextRange(TextPos(0, 4), TextPos(0, 7)), Severity.error, "undefined two")]);
+    int steps;
+    TextArea a = textArea(d);
+    h.setRoot(shortcuts([command("Step out", () { ++steps; }, keys: "F8")])(a));
+    h.frame();
+    h.setFocus(a);
+    h.injectKey(Key.f8);
+    assert(steps == 1 && a.caret == TextPos(0, 0), "around the text area");
+    TextArea b = textArea(d);
+    h.setRoot(column()(menuBar(menu("&Debug")(menuItem("Step out", () { ++steps; }, keys: "F8"))), b));
+    h.frame();
+    h.setFocus(b);
+    h.injectKey(Key.f8);
+    assert(steps == 2 && b.caret == TextPos(0, 0), "in the menu bar");
+    TextArea inside = textArea(d);
+    Dialog box = dialog("Settings")(inside);
+    box.open(h);
+    h.frame();
+    h.setFocus(inside);
+    h.injectKey(Key.f8);
+    assert(steps == 2 && inside.caret == TextPos(0, 4) && b.caret == TextPos(0, 0));
+}
+
+// Screen readers get the marks at the caret as the description, with their severity and place, in words an app can
+// change. Away from marks it is the tooltip again.
+unittest
+{
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    TextDocument d = new TextDocument("one two\nend");
+    TextArea a = textArea(d, tooltip: "Script to run", accessName: "Script");
+    h.setRoot(a);
+    h.setFocus(a);
+
+    /// Description of the text area after a frame.
+    string said()
+    {
+        h.frame();
+        return h.find(Role.multilineTextInput, "Script").info.description;
+    }
+
+    d.setMarks([TextMark(TextRange(TextPos(0, 4), TextPos(0, 7)), Severity.hint, "unused"),
+        TextMark(TextRange(TextPos(0, 4), TextPos(0, 5)), Severity.error, "undefined two"),
+        TextMark(TextRange(TextPos(1, 0), TextPos(1, 3)), Severity.warning)]);
+    assert(said == "Script to run");
+    h.injectKey(Key.f8);
+    assert(said == "Error: undefined two\nHint: unused\n1 of 3");
+    h.injectKey(Key.right);
+    assert(said == "Hint: unused\n1 of 3", "past the error, by any move");
+    a.markWords.warning = "Attention";
+    a.markWords.place = "%1 sur %2";
+    h.injectKey(Key.f8);
+    assert(said == "Attention\n3 sur 3", "no message");
+    h.injectKey(Key.end);
+    assert(said == "Script to run", "after the mark");
 }
 
 // Rows of different heights: painting, clicks, the caret box, scrolling to the caret, paging and the total height.

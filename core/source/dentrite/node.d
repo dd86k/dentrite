@@ -461,6 +461,9 @@ interface Services
     /// Gives `n` the release of press `e`. For a node that hands its keys to `n` within its own `onKey`.
     void holdKey(Node n, ref const KeyEvent e);
     bool openUrl(string url);        /// opens `url` with the system's handler, false if it could not
+    /// Shows `text` as the tooltip of `n` under window rect `at`, for a part reached by keyboard. It follows `text`
+    /// and goes away once that is null or a key, press or wheel step comes.
+    void showTip(Node n, Rect at, string delegate() text);
     /// Lets go of the held press: until the release, hover follows the pointer and the node under it gets the
     /// release, as a menu bar title hands a drag to the menu it opened. NOTE: meant for a node that opens a
     /// popup which blocks what is below, else a release on a button clicks it.
@@ -1672,6 +1675,7 @@ unittest
         void passKey(Node from, KeyEvent e) {}
         void holdKey(Node n, ref const KeyEvent e) {}
         bool openUrl(string url) { return false; }
+        void showTip(Node n, Rect at, string delegate() text) {}
         void slidePress() {}
         bool lockPointer(Node n) { return false; }
     }

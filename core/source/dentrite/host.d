@@ -948,6 +948,12 @@ class Host : Services
         return app.theme;
     }
 
+    /// Shows `text` as the tooltip of `n` under window rect `at`, see `Services.showTip`.
+    void showTip(Node n, Rect at, string delegate() text)
+    {
+        tooltips.showAt(n, at, text);
+    }
+
     /// Moves keyboard focus to `n`, or clears it.
     void setFocus(Node n)
     {

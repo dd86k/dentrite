@@ -147,8 +147,10 @@ from a line to spans of `Token` kinds, whose colors come from the theme's
 and other constructs over line breaks. After an edit, the lines below are
 highlighted again only until the state matches the one from before.
 `setMarks` underlines ranges with a severity and shows their message as a
-tooltip. Marks move with edits until set again, here from an effect on
-`revision`:
+tooltip. F8 and Shift+F8 move the caret through the marks and show the message
+there. A shortcut of the app on F8 comes first, and `area.nextMark()` does the
+same from a command of yours. Marks move with edits until set again, here from
+an effect on `revision`:
 
 <!-- src="examples/source/guide/widgets.d" from="TextSpan[] lexIni(" -->
 ```d
@@ -260,8 +262,9 @@ pane, in words from `moveWords`, which can be translated. Close buttons of
 tabs, there and in a `tabBar`, are named by `closeWords`, "Close %s" unless
 changed.
 Text fields report where each character is, and screen readers can move
-their caret and selection. Table rows expose a cell per column, with its
-row and column.
+their caret and selection. A text area is described by the marks at its caret,
+such as "Error: expected key = value, 1 of 2", in words from `markWords`. Table
+rows expose a cell per column, with its row and column.
 
 On a touch screen, a long press or a double tap in a text box or text area
 selects a word and shows a handle under each end, which a drag moves. A
