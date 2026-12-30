@@ -347,6 +347,7 @@ float SDL_GetWindowDisplayScale(SDL_Window* window);    /// pixel density times 
 uint SDL_GetWindowID(SDL_Window* window);               /// window id in events
 uint SDL_GetWindowProperties(SDL_Window* window);       /// properties of a window, 0 on failure
 void* SDL_GetPointerProperty(uint props, const(char)* name, void* fallback); /// pointer property or `fallback`
+long SDL_GetNumberProperty(uint props, const(char)* name, long fallback); /// number property or `fallback`
 
 bool SDL_GL_SetAttribute(SDL_GLAttr attr, int value);   /// context attribute for the next context
 SDL_GLContext SDL_GL_CreateContext(SDL_Window* window); /// new current context

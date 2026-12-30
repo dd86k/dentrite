@@ -23,6 +23,7 @@ import dentrite.platform;
 import dentrite.sdlclipboard : SdlClipboard;
 import dentrite.text : GlyphAtlas;
 import dentrite.wlshm : ShmSurface;
+import dentrite.x11icon : setX11Icon;
 import std.math : ceil, round;
 import std.algorithm.comparison : max, min;
 import std.algorithm.mutation : remove;
@@ -107,6 +108,28 @@ private void withSurface(Image[] sizes, scope void delegate(SDL_Surface*) fn)
     {
         SDL_DestroySurface(s);
     }
+}
+
+/// Icon to use when only one can be set: the smallest of `bySize`, narrowest first, that fills a 32 pixel task bar
+/// icon at `scale`, or else the largest.
+private Image loneIcon(Image[] bySize, float scale)
+{
+    foreach (Image img; bySize)
+    {
+        if (img.width >= 32 * scale)
+        {
+            return img;
+        }
+    }
+    return bySize[$ - 1];
+}
+
+// The one icon covers the task bar size, and is the largest when none does.
+unittest
+{
+    Image[] sizes = [new Image(16, 16), new Image(32, 32), new Image(48, 48), new Image(256, 256)];
+    assert(loneIcon(sizes, 1) is sizes[1] && loneIcon(sizes, 1.5) is sizes[2]);
+    assert(loneIcon(sizes, 2) is sizes[3] && loneIcon(sizes[0 .. 1], 1) is sizes[0]);
 }
 
 /// Tray entry text for SDL, which Windows reads with `&` marking a mnemonic.
@@ -898,12 +921,22 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         SDL_SetWindowMinimumSize(win, toWindow(max(0, w)), toWindow(max(0, h)));
     }
 
-    /// Sets the window icon from `icons`, which SDL copies. The smallest is the icon at 100% scale, the others
-    /// its alternate sizes.
+    /// Sets the window icon from `icons`, copied. The smallest is the icon at 100% scale, the others its alternate
+    /// sizes.
     void setIcon(Image[] icons)
     {
         Image[] bySize = icons.dup;
         bySize.sort!((a, b) => a.width < b.width);
+        if (setX11Icon(win, bySize))
+        {
+            return;
+        }
+        // NOTE: SDL shows only the first here, as the title bar and the task bar icon both
+        const(char)[] driver = fromStringz(SDL_GetCurrentVideoDriver());
+        if (driver == "windows" || driver == "x11")
+        {
+            bySize = [loneIcon(bySize, SDL_GetWindowDisplayScale(win))];
+        }
         withSurface(bySize, (SDL_Surface* s) {
             if (s !is null)
             {

@@ -39,6 +39,10 @@ Known gaps, by area.
 - `Host.fullscreen`: tried on X11 and sway only. Borderless on the window's own
   display, no exclusive display modes. Hiding a fullscreen window can lose the
   size or place it had before, and so can starting in fullscreen on Wayland.
+- `Host.icon`: on Windows SDL takes one image, so the closest to the task bar
+  size is used for the title bar too. Not tried there. On X11 a set past the
+  server's request limit, 16 MB, loses the images that do not fit. Wayland
+  needs a compositor with `xdg_toplevel_icon_manager_v1`.
 - File drops: no dropped text. A drag over the window shows whether it holds
   files only at the drop. Hovering has been tried on X11 and Wayland only.
 - `Host.clipboardOffer`: tried on X11 and sway only. Wayland reports changes
