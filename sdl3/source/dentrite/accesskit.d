@@ -15,9 +15,9 @@ import dentrite.geom : Rect;
 import dentrite.c.accesskit;
 import dentrite.c.sdl;
 import dentrite.platform : wakeUi;
+import dentrite.utf : charLength, wellFormed;
 import std.math : isNaN;
 import std.string : fromStringz, indexOf;
-import std.utf : stride;
 
 /// Action request copied out of AccessKit on its thread, without the GC.
 private struct Pending
@@ -238,7 +238,7 @@ final class AccessKitAdapter : AccessAdapter
             {
                 break;
             }
-            b += stride(sp.text, b);
+            b += charLength(sp.text, b);
         }
         return sp.from + b;
     }
@@ -440,7 +440,7 @@ private Run[] runsOf(ref const AccessNode n)
             size_t c0 = c;
             for (size_t chars; q < l.to && chars < 255; ++chars)
             {
-                q += stride(s, q);
+                q += charLength(s, q);
                 ++c;
             }
             // Bit 61 keeps run ids apart from the ids of nodes and parts.
@@ -474,7 +474,7 @@ private accesskit_text_position positionOf(const Run[] runs, string s, size_t b)
         if (b < r.to || &r is &runs[$ - 1])
         {
             size_t chars;
-            for (size_t p = r.from; p < b && p < r.to; p += stride(s, p))
+            for (size_t p = r.from; p < b && p < r.to; p += charLength(s, p))
             {
                 ++chars;
             }
@@ -496,15 +496,16 @@ private void addRuns(accesskit_tree_update* t, accesskit_node* k, ref const Acce
         ids ~= r.id;
         spots[r.id] = Spot(n.id, r.from, s[r.from .. r.to]);
         accesskit_node* run = accesskit_node_new(ACCESSKIT_ROLE_TEXT_RUN);
+        string own = wellFormed(s[r.from .. r.to]); // same characters, AccessKit wants valid UTF-8
         ubyte[] lengths;
-        for (size_t p = r.from; p < r.to; p += stride(s, p))
+        for (size_t p = 0; p < own.length; p += lengths[$ - 1])
         {
-            lengths ~= cast(ubyte) stride(s, p);
+            lengths ~= cast(ubyte) charLength(own, p);
         }
         // NOTE: AccessKit panics on a run without a value or lengths, so an empty one gets empty ones at a valid
         // address.
         static immutable char[1] blank;
-        accesskit_node_set_value_with_length(run, r.to > r.from ? s.ptr + r.from : blank.ptr, r.to - r.from);
+        accesskit_node_set_value_with_length(run, own.length > 0 ? own.ptr : blank.ptr, own.length);
         accesskit_node_set_character_lengths(run, lengths.length,
             lengths.length > 0 ? lengths.ptr : cast(const(ubyte)*) blank.ptr);
         if (lengths.length > 0 && r.edges.length == lengths.length + 1)

@@ -154,6 +154,7 @@ builds `SDL3.lib` and `SDL3.dll` for the dynamic configuration.
 | `access.d` | Accessibility tree, diffed per frame. |
 | `text.d` | Fonts with fallback, shaping cache, wrapping, glyph atlas. |
 | `bidi.d`, `biditables.d` | Order of mixed left to right and right to left text (UAX #9). |
+| `utf.d` | Steps through text that may hold invalid UTF-8. |
 | `image.d`, `png.d` | Premultiplied RGBA8 images, PNG reading and writing. |
 | `draw.d` | Draw commands, tessellator, batches, layer compositor. |
 | `host.d` | Window contents: input routing, focus, keys, frames, screenshots. |

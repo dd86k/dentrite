@@ -14,6 +14,7 @@ import dentrite.node;
 import dentrite.signals : Signal, effect, signal;
 public import dentrite.textdoc;
 import dentrite.text;
+import dentrite.utf : charLength, charLengthBack, wellFormed;
 import dentrite.widgets.editmenu : EditMenu, EditTarget, UndoTarget, menuReplaced;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
 import dentrite.widgets.label : lineLeft, TextAlign;
@@ -24,7 +25,6 @@ import std.ascii : isAlphaNum;
 import std.conv : to;
 import std.math : abs, isInfinity, isNaN, round;
 import std.string : indexOf, startsWith, stripRight;
-import std.utf : stride, strideBack;
 
 /// Look of a text area. The scroll bar is `ScrollStyle`.
 struct TextAreaStyle
@@ -2091,7 +2091,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
             }
             if (a.col < re.col)
             {
-                return extentsOn(k, a.col, a.col + stride(shownLine(a.line), a.col));
+                return extentsOn(k, a.col, a.col + charLength(shownLine(a.line), a.col));
             }
             float x = leftOf(row) + shapes[row.line].run.endX(row.part) / tree.text.ppp;
             float half = round(row.h / 2);
@@ -2528,7 +2528,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
     {
         if (p.col > 0)
         {
-            return TextPos(p.line, p.col - strideBack(lines[p.line], p.col));
+            return TextPos(p.line, p.col - charLengthBack(lines[p.line], p.col));
         }
         return p.line > 0 ? TextPos(p.line - 1, lines[p.line - 1].length) : p;
     }
@@ -2538,7 +2538,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
     {
         if (p.col < lines[p.line].length)
         {
-            return TextPos(p.line, p.col + stride(lines[p.line], p.col));
+            return TextPos(p.line, p.col + charLength(lines[p.line], p.col));
         }
         return p.line + 1 < lines.length ? TextPos(p.line + 1, 0) : p;
     }
@@ -2614,7 +2614,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
     {
         string l = lines[lo.line];
         string ind = l[0 .. min(leadingBlanks(l), lo.col)];
-        size_t last = l[0 .. lo.col].stripRight.length;
+        size_t last = wellFormed(l[0 .. lo.col], "?").stripRight.length; // stripRight throws on invalid UTF-8
         char open = tabSpaces > 0 && last > 0 && notCode(doc.spans(lo.line), last - 1) == false
             ? (closerOf(l[last - 1]) != 0 ? l[last - 1] : 0) : 0;
         if (open == 0)

@@ -19,6 +19,7 @@ import dentrite.c.freetype;
 import dentrite.c.harfbuzz;
 import dentrite.geom : Rect;
 import dentrite.image : Image;
+import dentrite.utf : charLength, nextChar;
 import std.algorithm.comparison : max, min;
 import std.array : uninitializedArray;
 import std.datetime.systime : SysTime;
@@ -28,9 +29,7 @@ import std.format : format;
 import std.math : ceil, floor, pow, round;
 import std.mmfile : MmFile;
 import std.string : indexOf, stripRight, toStringz;
-import std.typecons : Yes;
 import std.uni : graphemeStride, isMark;
-import std.utf : decode;
 
 /// Font slots that styles name. Slots past `mono` come from `TextSystem.addFont`.
 enum FontKind : ushort
@@ -255,8 +254,6 @@ final class ShapedRun
     /// `origin` at `ppp` physical pixels per logical one. Characters inside a ligature after its first are empty.
     private float[] charEdges(size_t from, size_t to, float origin, float ppp) const
     {
-        import std.utf : stride;
-
         float[] edges;
         size_t g;
         /// Edge before byte `b`, moving `g` forward to the first glyph at or after it.
@@ -269,7 +266,7 @@ final class ShapedRun
             return ((g < clusters.length ? pens[g] : width) - origin) / ppp;
         }
 
-        for (size_t p = from; p < to; p += stride(text, p))
+        for (size_t p = from; p < to; p += charLength(text, p))
         {
             edges ~= at(p);
         }
@@ -321,7 +318,7 @@ final class ShapedRun
         {
             size_t at = clusters[first + k];
             size_t next = at;
-            trailing = trailing && trailsLine(bidiClass(decode!(Yes.useReplacementDchar)(text, next)));
+            trailing = trailing && trailsLine(bidiClass(nextChar(text, next)));
             level = trailing ? base : bidi.levels[at];
         }
         LevelRun[] runs;
@@ -581,8 +578,8 @@ struct CharSpan
 
 /// Lines of `run` no wider than `maxWidth` physical pixels. A line breaks at `\n` or `\r\n`, after its last space, else
 /// after its last `/`, `\`, `_` or `-`, else between two characters. A character with its accents stays whole, so a
-/// single one wider than the width overflows. Spaces ending the text make no line of their own, unless
-/// `keepSpaces`, for a caret after them.
+/// single one wider than the width overflows. A space with an accent shows, so it starts the next line instead of
+/// ending there. Spaces ending the text make no line of their own, unless `keepSpaces`, for a caret after them.
 Line[] wrap(const ShapedRun run, float maxWidth, bool keepSpaces = false)
 {
     Line[] lines;
@@ -605,11 +602,20 @@ Line[] wrap(const ShapedRun run, float maxWidth, bool keepSpaces = false)
         return c < run.text.length ? run.text[c] : '\0';
     }
 
-    /// True if glyph `i` is a space.
+    /// True if glyph `i` is a space or tab with an accent on it.
+    bool accented(size_t i)
+    {
+        size_t next = run.clusters[i] + 1;
+        char c = charOf(i);
+        return (c == ' ' || c == '\t') && next < run.text.length && run.text[next] >= 0x80
+            && isMark(nextChar(run.text, next));
+    }
+
+    /// True if glyph `i` is a space without an accent.
     bool space(size_t i)
     {
         char c = charOf(i);
-        return c == ' ' || c == '\t';
+        return (c == ' ' || c == '\t') && accented(i) == false;
     }
 
     /// True if a line may break after glyph `i` when it has no space.
@@ -639,7 +645,8 @@ Line[] wrap(const ShapedRun run, float maxWidth, bool keepSpaces = false)
         first = next;
     }
 
-    size_t lastSpace = size_t.max;
+    size_t spaceEnd;  // where the line ends when it breaks at its last space
+    size_t spaceNext; // first glyph of the line after that break
     size_t lastSep = size_t.max;
     bool soft; // the current line follows a break at a space
     foreach (size_t i; 0 .. stop)
@@ -669,13 +676,19 @@ Line[] wrap(const ShapedRun run, float maxWidth, bool keepSpaces = false)
         }
         if (space(i))
         {
-            lastSpace = i;
+            spaceEnd = i;
+            spaceNext = i + 1;
+        }
+        else if (i > first && boundary(i) && accented(i))
+        {
+            spaceEnd = i;
+            spaceNext = i;
         }
         while (i > first && startOf(i + 1) - startOf(first) > maxWidth)
         {
-            if (lastSpace != size_t.max && lastSpace >= first)
+            if (spaceNext > first)
             {
-                cut(lastSpace, lastSpace + 1);
+                cut(spaceEnd, spaceNext);
                 soft = true;
                 continue;
             }
@@ -1437,11 +1450,12 @@ final class TextSystem
         while (i < to)
         {
             size_t at = i;
-            dchar c = decode!(Yes.useReplacementDchar)(r.text, i);
+            dchar c = nextChar(r.text, i);
             size_t j = i;
-            dchar next = j < r.text.length ? decode!(Yes.useReplacementDchar)(r.text, j) : 0;
+            dchar next = j < r.text.length ? nextChar(r.text, j) : 0;
             SizedFont want = fontFor(c, next, f, current, size);
             bool cut = current !is null && want !is current;
+            cut |= at > start && r.text[at - 1] == '\n' && isMark(c); // else its cluster is the line break's
             if (r.bidi.levels.length > 0)
             {
                 uint own = hb_unicode_script(hb_unicode_funcs_get_default(), c);
@@ -2128,6 +2142,18 @@ unittest
         }
     }
 
+    // An accent on a space or after a line break shows, so it is on a line.
+    r = t.shape(FontKind.mono, 13, "ab \u0301cd");
+    assert(cut(r, adv, 3) == ["ab", " \u0301cd"] && cut(r, adv, 5) == ["ab \u0301cd"]);
+    assert(cut(r, adv, 2) == ["ab", " \u0301c", "d"]);
+    assert(cut(t.shape(FontKind.mono, 13, "a b \u0301"), adv, 3) == ["a b", " \u0301"], "at the end of the text too");
+    assert(cut(t.shape(FontKind.mono, 13, "ab  \u0301c"), adv, 3) == ["ab ", " \u0301c"]);
+    r = t.shape(FontKind.mono, 13, "a\n\u0301b");
+    foreach (Line l; wrap(r, float.infinity)[1 .. $])
+    {
+        assert(l.last == r.glyphs.length && r.byteOf(l.first) == 2, "one break, the accent after it");
+    }
+
     ShapedRun accent = new ShapedRun();
     accent.text = "aab\u0301";
     accent.glyphs = [1, 1, 2, 3];
@@ -2241,6 +2267,8 @@ unittest
     assert(t.shape(FontKind.mono, 14, "ab").faces.length == 0, "one font, no faces");
     ShapedRun none = t.shape(FontKind.mono, 14, "中");
     assert(none.glyphs == [0] && none.faces.length == 0);
+    ShapedRun bad = t.shape(FontKind.mono, 14, "\xffἀb");
+    assert(bad.clusters == [0, 1, 4] && bad.glyphs[1] == r.glyphs[1], "an invalid byte leaves the one after it whole");
 }
 
 // Emoji come from the color fallback as one glyph per sequence, the bitmap strike scaled to the text size, in

@@ -847,3 +847,65 @@ unittest
     select(a.id, 4, 4);
     assert(area.caret == TextPos(1, 1) && area.anchor == area.caret);
 }
+
+// Invalid UTF-8 in a text field counts as a character per byte, for screen readers, the arrow keys and pasting.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.node : Key, Mod;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+    import dentrite.widgets.textarea : TextArea, TextPos, textArea;
+    import dentrite.widgets.textbox : TextBox, textBox;
+
+    Host h = menuHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    string bad = "a\xffé\xe2\x80";
+    TextBox box = textBox(signal(bad));
+    TextBox secret = textBox(signal(bad), password: true);
+    TextArea area = textArea(signal(bad ~ "\n" ~ bad));
+    h.setRoot(column()(box, secret, area));
+    h.frame();
+    AccessInfo a;
+    box.describe(a);
+    assert(a.lines.length == 1 && a.lines[0].to == bad.length && a.lines[0].edges.length == 6);
+    a = AccessInfo.init;
+    secret.describe(a);
+    assert(a.lines[0].edges.length == 6, "a dot per character");
+    a = AccessInfo.init;
+    area.describe(a);
+    assert(a.lines.length == 2 && a.lines[0].edges.length == 7 && a.lines[1].edges.length == 6);
+
+    /// Caret of `box` and `area` after each of five presses of `key`.
+    size_t[2][] walk(uint key)
+    {
+        size_t[2][] o;
+        foreach (int i; 0 .. 5)
+        {
+            h.setFocus(box);
+            h.injectKey(key);
+            h.setFocus(area);
+            h.injectKey(key);
+            h.frame();
+            size_t[2] at = [box.line.caret, area.caret.col];
+            o ~= at;
+        }
+        return o;
+    }
+
+    box.line.caret = box.line.anchor = 0;
+    area.select(TextPos(0, 0), TextPos(0, 0));
+    assert(walk(Key.right) == [[1, 1], [2, 2], [4, 4], [5, 5], [6, 6]]);
+    assert(walk(Key.left) == [[5, 5], [4, 4], [2, 2], [1, 1], [0, 0]]);
+
+    box.line.maxLength = 8;
+    h.setFocus(box);
+    box.line.caret = box.line.anchor = 0;
+    h.setClipboard("\xe2\x80é\xff");
+    h.injectKey(Key.v, Mod.ctrl);
+    assert(box.line.text == "\xe2\x80é" ~ bad, "three more fit");
+}

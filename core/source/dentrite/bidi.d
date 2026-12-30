@@ -5,8 +5,7 @@
 module dentrite.bidi;
 
 import dentrite.biditables : bracketPairs, classStarts;
-import std.typecons : Yes;
-import std.utf : decode;
+import dentrite.utf : nextChar;
 
 /// Bidi class of a character, named as in Unicode.
 enum BidiClass : ubyte
@@ -121,7 +120,7 @@ bool rightToLeft(const(char)[] text)
             ++i;
             continue;
         }
-        BidiClass c = bidiClass(decode!(Yes.useReplacementDchar)(text, i));
+        BidiClass c = bidiClass(nextChar(text, i));
         if (c == BidiClass.B)
         {
             return false;
@@ -158,7 +157,7 @@ BidiText resolveBidi(const(char)[] text)
     while (i < text.length)
     {
         starts ~= i;
-        dchar c = decode!(Yes.useReplacementDchar)(text, i);
+        dchar c = nextChar(text, i);
         chars ~= c;
         classes ~= bidiClass(c);
     }
@@ -232,7 +231,7 @@ private bool needsBidi(const(char)[] text)
             ++i;
             continue;
         }
-        switch (bidiClass(decode!(Yes.useReplacementDchar)(text, i)))
+        switch (bidiClass(nextChar(text, i)))
         {
         case BidiClass.R:
         case BidiClass.AL:

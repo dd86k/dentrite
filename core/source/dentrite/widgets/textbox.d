@@ -9,6 +9,7 @@ import dentrite.immediate;
 import dentrite.node;
 import dentrite.signals : Signal, effect;
 import dentrite.text;
+import dentrite.utf : charCount, charLength, charLengthBack, wellFormed;
 import dentrite.widgets.editmenu : EditMenu, EditTarget, menuReplaced;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
 import dentrite.widgets.label : lineLeft, TextAlign;
@@ -16,10 +17,8 @@ import dentrite.widgets.textgrab : TextGrab;
 import std.algorithm.comparison : clamp, max, min;
 import std.array : replicate;
 import std.ascii : isAlphaNum;
-import std.range.primitives : walkLength;
 import std.math : isInfinity, round;
 import std.uni : graphemeStride;
-import std.utf : count, stride, strideBack;
 
 /// Look of a text box.
 struct TextBoxStyle
@@ -337,7 +336,7 @@ struct LineEdit
         size_t b = max(caret, anchor);
         if (maxLength > 0 && s.length > 0)
         {
-            size_t kept = count(text[0 .. a]) + count(text[b .. $]);
+            size_t kept = charCount(text[0 .. a]) + charCount(text[b .. $]);
             s = fitted(s, maxLength > kept ? maxLength - kept : 0);
             if (s.length == 0)
             {
@@ -351,13 +350,13 @@ struct LineEdit
     /// Character boundary before `i`.
     private size_t prev(size_t i)
     {
-        return i == 0 ? 0 : i - strideBack(text, i);
+        return i == 0 ? 0 : i - charLengthBack(text, i);
     }
 
     /// Character boundary after `i`.
     private size_t next(size_t i)
     {
-        return i >= text.length ? text.length : i + stride(text, i);
+        return i >= text.length ? text.length : i + charLength(text, i);
     }
 
     /// Start of the word at or before `i`, 0 for a password.
@@ -432,13 +431,13 @@ struct LineEdit
     /// Text as drawn: the text, or a dot per character for a password.
     string shown() const
     {
-        return password ? mask.replicate(text.walkLength) : text;
+        return password ? mask.replicate(charCount(text)) : text;
     }
 
     /// Byte offset into `shown` of byte `i` of the text.
     size_t toShown(size_t i) const
     {
-        return password ? mask.length * text[0 .. min(i, text.length)].walkLength : i;
+        return password ? mask.length * charCount(text[0 .. min(i, text.length)]) : i;
     }
 
     /// Byte offset into the text of byte `j` of `shown`.
@@ -455,7 +454,7 @@ struct LineEdit
             {
                 break;
             }
-            i += stride(text, i);
+            i += charLength(text, i);
         }
         return i;
     }
@@ -1230,11 +1229,12 @@ private string singleLine(string s)
 /// Longest start of `s` holding at most `room` code points and ending on a grapheme boundary.
 private string fitted(string s, size_t room)
 {
+    string plain = wellFormed(s, "?"); // same offsets, graphemeStride throws on invalid UTF-8
     size_t end;
     while (end < s.length)
     {
-        size_t g = graphemeStride(s, end);
-        size_t n = count(s[end .. end + g]);
+        size_t g = graphemeStride(plain, end);
+        size_t n = charCount(s[end .. end + g]);
         if (n > room)
         {
             break;
