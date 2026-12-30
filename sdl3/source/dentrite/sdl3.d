@@ -20,6 +20,7 @@ import dentrite.image : Image;
 import dentrite.log;
 import dentrite.node : CursorImage, CursorShape, Mod, PointerKind, PointerSource, Scancode, TextKind;
 import dentrite.platform;
+import dentrite.sdlclipboard : SdlClipboard;
 import dentrite.text : GlyphAtlas;
 import dentrite.wlshm : ShmSurface;
 import std.math : ceil, round;
@@ -472,41 +473,6 @@ bool alert(Severity severity, string title, string text)
     }
     logLine(Severity.warning, "no message box, ", error());
     return false;
-}
-
-/// What MIME or X11 `types` offer. The text ones are those `SDL_GetClipboardText` reads.
-private ClipboardOffer offerOf(const(char*)[] types)
-{
-    ClipboardOffer o;
-    foreach (const(char)* t; types)
-    {
-        switch (fromStringz(t))
-        {
-        case "text/plain;charset=utf-8":
-        case "text/plain":
-        case "UTF8_STRING":
-        case "TEXT":
-        case "STRING":
-            o.text = true;
-            break;
-        case "image/png":
-        case "image/bmp":
-            o.image = true;
-            break;
-        default:
-            break;
-        }
-    }
-    return o;
-}
-
-// Text and images are found among other types, and rich text alone is neither
-unittest
-{
-    assert(offerOf(null) == ClipboardOffer.init);
-    assert(offerOf(["TARGETS".ptr, "UTF8_STRING".ptr]) == ClipboardOffer(0, true));
-    assert(offerOf(["text/html".ptr, "image/png".ptr]) == ClipboardOffer(0, false, true));
-    assert(offerOf(["text/html".ptr, "image/jpeg".ptr]) == ClipboardOffer.init);
 }
 
 // SDL priorities map to the severity of the same name
@@ -1099,7 +1065,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
 /// SDL3 platform: the main window, every window's events, file dialogs, tray icons and the clipboard. The
 /// main window's calls go to its `SdlWindow`.
 final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, Trays, PopupWindows, Appearance,
-    Urls, Windows, InputGrab, ImageCursors
+    Urls, Windows, InputGrab, ImageCursors, ImageClipboard
 {
     Renderer renderer;              /// renderer drawing into the main window, created along with it
     /// Called with every SDL event on the UI thread, before the library handles it.
@@ -1114,6 +1080,7 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
     private bool closed;            /// `close` already ran
     private FileRequest[] requests; /// file dialogs not answered or not handed out yet
     private bool logInput;          /// DENTRITE_LOG_INPUT is set, so input events are logged
+    private SdlClipboard clip;      /// clipboard
     private DeadKeys deadKeys;      /// dead key accents on Wayland, null elsewhere
     private bool wayland;           /// SDL runs on Wayland
     private bool deadShown;         /// a dead key's accent is shown as composition
@@ -1169,7 +1136,9 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         useGL = main.gl !is null;
         renderer = main.drawer;
         setWaker(&wakeSdl);
-        wayland = fromStringz(SDL_GetCurrentVideoDriver()) == "wayland";
+        const(char)[] driver = fromStringz(SDL_GetCurrentVideoDriver());
+        wayland = driver == "wayland";
+        clip = new SdlClipboard(driver);
         if (wayland)
         {
             deadKeys = DeadKeys.open(SDL_GetPointerProperty(SDL_GetWindowProperties(main.win),
@@ -1697,9 +1666,10 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
             e.kind = EventKind.colorScheme;
             break;
         case SDL_EventType.clipboardUpdate:
-            e.kind = EventKind.clipboard;
-            e.offer = currentOffer();
-            e.offer.own = s.clipboard.owner;
+            if (clip.changed(s.clipboard.owner, e.offer))
+            {
+                e.kind = EventKind.clipboard;
+            }
             break;
         default:
             if (s.type == wakeEvent)
@@ -1747,20 +1717,6 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         default:
             return ColorScheme.unknown;
         }
-    }
-
-    /// What the clipboard holds now, `own` unset.
-    private static ClipboardOffer currentOffer()
-    {
-        size_t count;
-        char** types = SDL_GetClipboardMimeTypes(&count);
-        if (types is null)
-        {
-            return ClipboardOffer.init;
-        }
-        ClipboardOffer o = offerOf(types[0 .. count]);
-        SDL_free(types);
-        return o;
     }
 
     /// Turns a press on the tray entry with `key` into a `call` event, none if its tray closed.
@@ -2000,20 +1956,25 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
     /// Clipboard text.
     string clipboard()
     {
-        char* c = SDL_GetClipboardText();
-        if (c is null)
-        {
-            return null;
-        }
-        string s = fromStringz(c).idup;
-        SDL_free(c);
-        return s;
+        return clip.text();
     }
 
     /// Sets the clipboard.
     void setClipboard(string s)
     {
-        SDL_SetClipboardText(s.toStringz);
+        clip.setText(s);
+    }
+
+    /// Clipboard image, or null, see `SdlClipboard.image`.
+    Image clipboardImage()
+    {
+        return clip.image();
+    }
+
+    /// Sets the clipboard to a copy of `image`, see `SdlClipboard.setImage`.
+    bool setClipboardImage(Image image)
+    {
+        return clip.setImage(image);
     }
 
     /// Closes the tray icons and every window, then quits SDL. Safe to call twice.

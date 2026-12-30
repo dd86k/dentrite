@@ -8,8 +8,8 @@ import std.bitmanip : nativeToBigEndian;
 import std.digest.crc : crc32Of;
 import std.zlib : compress;
 
-/// PNG file bytes for `w` by `h` RGBA8 `pixels`, top row first.
-ubyte[] encodePNG(const(ubyte)[] pixels, int w, int h)
+/// PNG file bytes for `w` by `h` RGBA8 `pixels`, top row first. `level` is zlib's, from 1 for fast to 9 for small.
+ubyte[] encodePNG(const(ubyte)[] pixels, int w, int h, int level = 6)
 {
     ubyte[] raw;
     raw.reserve((w * 4 + 1) * h);
@@ -24,7 +24,7 @@ ubyte[] encodePNG(const(ubyte)[] pixels, int w, int h)
     header ~= [8, 6, 0, 0, 0];
     ubyte[] png = signature.dup;
     png ~= chunk("IHDR", header);
-    png ~= chunk("IDAT", compress(raw, 6));
+    png ~= chunk("IDAT", compress(raw, level));
     png ~= chunk("IEND", null);
     return png;
 }

@@ -312,6 +312,7 @@ void SDL_UnloadObject(SDL_SharedObject* handle); /// closes a shared library
 /// Opaque read and write stream.
 struct SDL_IOStream;
 SDL_IOStream* SDL_IOFromConstMem(const(void)* mem, size_t size); /// read-only stream over memory
+SDL_Surface* SDL_LoadBMP_IO(SDL_IOStream* src, bool closeio); /// decodes a BMP file, null on failure
 SDL_Surface* SDL_ConvertSurface(SDL_Surface* surface, uint format); /// copy in pixel format `format`
 bool SDL_LockSurface(SDL_Surface* surface);              /// makes `pixels` readable
 void SDL_UnlockSurface(SDL_Surface* surface);            /// ends `SDL_LockSurface`
@@ -409,6 +410,15 @@ enum uint SDL_PEN_MOUSEID = 0xfffffffe;                 /// mouse id of mouse ev
 char* SDL_GetClipboardText();                           /// clipboard, free with SDL_free
 bool SDL_SetClipboardText(const(char)* text);           /// sets the clipboard
 char** SDL_GetClipboardMimeTypes(size_t* count);         /// types on the clipboard, free with one SDL_free
+void* SDL_GetClipboardData(const(char)* mime_type, size_t* size); /// contents as a type, free with SDL_free, or null
+bool SDL_ClearClipboardData();                          /// empties the clipboard
+/// Contents as `mime_type`, valid until the next call or cleanup, null for none.
+alias SDL_ClipboardDataCallback = extern (C) const(void)* function(void* userdata, const(char)* mime_type,
+    size_t* size) nothrow;
+alias SDL_ClipboardCleanupCallback = extern (C) void function(void* userdata) nothrow; /// the contents were replaced
+/// Offers `mime_types`, copied, read through `callback` when an app asks.
+bool SDL_SetClipboardData(SDL_ClipboardDataCallback callback, SDL_ClipboardCleanupCallback cleanup, void* userdata,
+    const(char*)* mime_types, size_t num_mime_types);
 bool SDL_OpenURL(const(char)* url);                     /// opens a URL with the system handler
 
 void SDL_GetLogOutputFunction(SDL_LogOutputFunction* callback, void** userdata); /// current receiver and its data

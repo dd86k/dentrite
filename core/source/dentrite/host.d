@@ -1068,6 +1068,21 @@ class Host : Services
         platform.setClipboard(s);
     }
 
+    /// Clipboard image, or null if there is none or the platform cannot read it. NOTE: can block on the app that
+    /// owns it, and decodes on every call.
+    Image clipboardImage()
+    {
+        ImageClipboard c = cast(ImageClipboard) platform;
+        return c is null ? null : c.clipboardImage();
+    }
+
+    /// Sets the clipboard to a copy of `image`, or clears it if null. False if the platform cannot.
+    bool setClipboardImage(Image image)
+    {
+        ImageClipboard c = cast(ImageClipboard) platform;
+        return c !is null && c.setClipboardImage(image);
+    }
+
     /// True if focus last moved by keyboard.
     bool focusVisible()
     {
@@ -3591,6 +3606,18 @@ unittest
     h.handle(own);
     assert(offers == [ClipboardOffer.init, ClipboardOffer(1, false, true), ClipboardOffer(2, false, true),
         ClipboardOffer(3, true, false, true)], "the same offer twice counts twice");
+
+    Image shot = new Image(1, 1);
+    assert(h.setClipboardImage(shot));
+    shot.set(0, 0, 255, 0, 0, 255);
+    assert(h.clipboardImage.pixels == [0, 0, 0, 0], "a copy, later changes stay out");
+    assert(h.clipboard is null);
+    assert(p.wait(own, Duration.zero));
+    h.handle(own);
+    assert(offers[$ - 1] == ClipboardOffer(4, false, true, true));
+    h.setClipboard("text");
+    assert(h.clipboardImage is null);
+    assert(p.wait(own, Duration.zero));
 
     Event typed = Event(EventKind.text);
     typed.text = "[";

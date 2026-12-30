@@ -144,7 +144,7 @@ struct ClipboardOffer
 {
     ulong serial; /// goes up on every change, 0 before the first
     bool text;    /// has text, for `Services.clipboard`
-    bool image;   /// has a PNG or BMP image
+    bool image;   /// has a PNG or BMP image, for `Host.clipboardImage`
     bool own;     /// set by this app, which includes copies from its text boxes
 }
 
@@ -201,6 +201,13 @@ interface InputGrab
 interface ImageCursors
 {
     bool setCursorImage(CursorImage image); /// shows `image` until the next `setCursor`, false if it failed
+}
+
+/// Platform with images on the clipboard.
+interface ImageClipboard
+{
+    Image clipboardImage();              /// clipboard image, or null
+    bool setClipboardImage(Image image); /// sets the clipboard to a copy of `image`, null to clear, false if it failed
 }
 
 /// Light or dark system appearance, from `Appearance`.

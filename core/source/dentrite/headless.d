@@ -14,13 +14,14 @@ import dentrite.text : GlyphAtlas;
 
 /// Fixed size framebuffer with events queued by the app.
 final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, Trays, PopupWindows, Appearance,
-    Urls, Windows, InputGrab, ImageCursors
+    Urls, Windows, InputGrab, ImageCursors, ImageClipboard
 {
     Metrics size;        /// framebuffer size and scale
     Event[] queue;       /// events `wait` hands out, oldest first
     string[][] fileAnswers; /// paths the next file dialogs return, oldest first, none once used up
     FileDialogKind[] fileAsks; /// kinds of the file dialogs shown
-    string clip;         /// clipboard contents
+    string clip;         /// clipboard text, null while it holds an image
+    Image clipImage;     /// clipboard image, or null
     CursorShape cursor;  /// last cursor shape set
     CursorImage cursorImage; /// cursor image set since, or null
     bool textOn;         /// true while text input is on
@@ -276,18 +277,40 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
         inputArea = caret;
     }
 
-    /// Clipboard contents.
+    /// Clipboard text.
     string clipboard()
     {
         return clip;
     }
 
-    /// Sets the clipboard contents and queues the `clipboard` event.
+    /// Sets the clipboard text and queues the `clipboard` event.
     void setClipboard(string s)
     {
+        copy(s, null);
+    }
+
+    /// Clipboard image, or null.
+    Image clipboardImage()
+    {
+        return clipImage;
+    }
+
+    /// Sets the clipboard to a copy of `image` and queues the `clipboard` event.
+    bool setClipboardImage(Image image)
+    {
+        bool none = image is null || image.empty;
+        copy(null, none ? null : Image.fromPremultiplied(image.pixels, image.width, image.height));
+        return true;
+    }
+
+    /// Replaces the clipboard with `s` or `image` and queues the event.
+    private void copy(string s, Image image)
+    {
         clip = s;
+        clipImage = image;
         Event e = Event(EventKind.clipboard);
         e.offer.text = s.length > 0;
+        e.offer.image = image !is null;
         e.offer.own = true;
         queue ~= e;
     }

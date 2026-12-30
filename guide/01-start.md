@@ -77,7 +77,8 @@ What each part does:
   rerunning effects that read it when that changes.
 - `w.clipboardOffer` says whether the clipboard holds text or an image and
   whether this app put it there. Effects that read it rerun on every
-  change. `w.clipboard` reads the text and `w.setClipboard` replaces it.
+  change. `w.clipboard` and `w.clipboardImage` read it, `w.setClipboard` and
+  `w.setClipboardImage` replace it.
 
 Without a theme every widget uses the dark look built into its style
 struct, variants included. Set `o.themePath` to a theme file to change it,

@@ -64,7 +64,7 @@ private Image withoutLibrary(const(ubyte)[] data, string what)
 }
 
 /// Premultiplied copy of `s`, which is freed, or throws with SDL's error about `what` if null.
-private Image fromSurface(SDL_Surface* s, string what)
+package Image fromSurface(SDL_Surface* s, string what)
 {
     if (s is null)
     {
