@@ -21,6 +21,7 @@ import dentrite.theme : Variants;
 import dentrite.tray : Tray, tray;
 import dentrite.widgets.button;
 import dentrite.widgets.checkbox;
+import dentrite.widgets.colorpicker;
 import dentrite.widgets.combobox;
 import dentrite.widgets.dialog;
 import dentrite.widgets.fontdialog;
@@ -108,6 +109,7 @@ Page[] pages(Gallery g)
         Page("Spin boxes", "Numbers typed or stepped with buttons, keys and the wheel.", () => spinBoxesPage()),
         Page("Combo boxes", "Drop-down lists, editable boxes with suggestions, long lists.", () => comboPage()),
         Page("Sliders", "A number in a range, dragged or stepped with keys.", () => slidersPage()),
+        Page("Color pickers", "A color picked by eye or typed, in place or from a button.", () => colorsPage()),
         Page("Progress bars", "Work done as a fraction, or busy when unknown.", () => progressPage()),
         Page("Images", "Pictures in each fit, tinted, at 2x, as icons and opened from files.", () => imagesPage(g)),
         Page("Tabs", "Tab views over pages, and tab bars with closable tabs.", () => tabsPage()),
@@ -1310,6 +1312,47 @@ Node slidersPage()
         section("Keys", label("Arrows step, Page Up and Page Down move a tenth of the range, Home and End go to "
             ~ "the ends. With focus the wheel steps too, otherwise it scrolls the page. Escape during a drag puts back "
             ~ "the value from before it.", "muted", wrap: true)),
+    );
+}
+
+/// Color pickers: in place with and without opacity, behind buttons, in an island, disabled.
+Node colorsPage()
+{
+    Signal!Color accent = signal(Color(0x3b, 0x82, 0xf6, 0xff));
+    Signal!Color glass = signal(Color(0x5a, 0xd0, 0x8a, 0x99));
+    Signal!Color text = signal(Color(0xf2, 0xb9, 0x50, 0xff));
+    Signal!bool on = signal(false);
+    Color dots = Color(0xe5, 0x48, 0x4d, 0xff);
+    void view(Ui ui)
+    {
+        ui.row(gap: 10)({
+            ui.label("Dots", forNext: true);
+            ui.colorButton(dots);
+            ui.label(dots.hex, "mono");
+        });
+    }
+
+    return column(gap: 22)(
+        row(gap: 40, cross: CrossAlign.start)(
+            section("Color", colorPicker(accent, accessName: "Accent color")),
+            section("With opacity", colorPicker(glass, alpha: true, accessName: "Glass color")),
+        ),
+        section("Buttons that open a picker", line(
+            label("Accent"), colorButton(accent, accessName: "Accent color"),
+            label("Glass"), colorButton(glass, alpha: true, accessName: "Glass color"),
+            label("Text"), colorButton(text, tooltip: "Color of the text", accessName: "Text color"),
+            label(() => format("%s, %s and %s", accent.get.hex, glass.get.hex(true), text.get.hex), "mono"),
+        )),
+        section("In an island", sized(h: 44)(island(&view))),
+        section("Disabled", column(gap: 8, cross: CrossAlign.start)(
+            checkbox(on, "Enable the button and the picker below"),
+            colorButton(accent, enabled: &on.get, accessName: "Accent color"),
+            colorPicker(glass, alpha: true, enabled: &on.get, accessName: "Glass color"),
+        )),
+        section("Keys", label("Arrows move in the area by 1%, or 10% with Shift. Page Up and Page Down change the "
+            ~ "brightness, Home and End the saturation. The hex field takes 3, 4, 6 or 8 digits on Enter or on "
+            ~ "leaving. In a popup, Escape puts back the color from before it opened and Enter keeps the new one.",
+            "muted", wrap: true)),
     );
 }
 

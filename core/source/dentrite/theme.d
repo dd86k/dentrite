@@ -12,15 +12,16 @@
 module dentrite.theme;
 
 import std.algorithm.iteration : splitter;
-import std.algorithm.searching : all, endsWith, startsWith;
-import std.ascii : isHexDigit;
+import std.algorithm.searching : endsWith, startsWith;
 import std.conv : ConvException, to;
 import std.format : format;
 import std.string : indexOf, lineSplitter, strip;
 import std.math.traits : isFinite;
 import std.traits : FieldNameTuple, isFloatingPoint;
+import std.typecons : Nullable;
 
 public import dentrite.geom : Color;
+import dentrite.geom : hexColor;
 
 /// `key = value` line of a theme file.
 struct Entry
@@ -77,15 +78,10 @@ private Color colorOf(string value, const Color[string] palette, string file, si
 {
     if (value.startsWith("#"))
     {
-        string hex = value[1 .. $];
-        if ((hex.length == 6 || hex.length == 8) && hex.all!isHexDigit)
+        Nullable!Color c = value.length >= 7 ? hexColor(value) : Nullable!Color.init;
+        if (c.isNull == false)
         {
-            uint n = to!uint(hex, 16);
-            if (hex.length == 6)
-            {
-                n = n << 8 | 0xff;
-            }
-            return Color(cast(ubyte)(n >> 24), cast(ubyte)(n >> 16), cast(ubyte)(n >> 8), cast(ubyte) n);
+            return c.get;
         }
         throw new Exception(format("%s(%d): bad color %s, expected #rrggbb or #rrggbbaa", file, line, value));
     }

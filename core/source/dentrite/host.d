@@ -27,6 +27,7 @@ import dentrite.text;
 import dentrite.theme : Theme, checkTheme;
 import dentrite.widgets.button : ButtonStyle;
 import dentrite.widgets.checkbox : CheckboxStyle;
+import dentrite.widgets.colorpicker : ColorPickerStyle;
 import dentrite.widgets.label : TextStyle;
 import dentrite.widgets.link : LinkStyle;
 import dentrite.widgets.list : ListStyle;
@@ -64,7 +65,8 @@ struct WindowStyle
 alias LibraryStyles = AliasSeq!(WindowStyle, TextStyle, ButtonStyle, CheckboxStyle, TextBoxStyle, ListStyle,
     PanelStyle, ScrollStyle, SeparatorStyle, DockStyle, PopupStyle, MenuStyle, MenuBarStyle, ComboBoxStyle,
     TooltipStyle, RadioStyle, SliderStyle, ProgressStyle, TabsStyle, SpinBoxStyle, TreeStyle, TableStyle,
-    DialogStyle, TextAreaStyle, SpanStyle, IslandStyle, SplitViewStyle, HandleStyle, LinkStyle, DividerStyle);
+    DialogStyle, TextAreaStyle, SpanStyle, IslandStyle, SplitViewStyle, HandleStyle, LinkStyle, DividerStyle,
+    ColorPickerStyle);
 
 /// Theme `App.touchSized` puts over the app's by default: controls about 40 pixels tall, bigger boxes and knobs.
 enum string touchTheme = `
@@ -87,6 +89,11 @@ gap = 10
 [slider]
 trackHeight = 6
 thumbSize = 26
+[colorpicker]
+minWidth = 336
+barHeight = 14
+knobSize = 24
+swatchSize = 40
 [spinbox]
 buttonWidth = 32
 arrowSize = 9

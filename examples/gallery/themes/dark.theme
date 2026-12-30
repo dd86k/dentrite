@@ -204,6 +204,11 @@ fillDisabled = gray.600
 thumbDisabled = gray.500
 focus = blue.400
 
+[colorpicker]
+border = #ffffff30
+knob = white
+focus = blue.400
+
 [progress]
 track = gray.750
 fill = blue.500

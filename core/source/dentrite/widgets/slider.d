@@ -106,6 +106,14 @@ void paintSlider(ref PaintContext ctx, Rect r, const ref SliderStyle s, double f
     {
         ctx.list.rect(Rect(r.x, ty, cx - r.x, th), enabled ? s.fill : s.fillDisabled, th / 2);
     }
+    paintThumb(ctx, r, s, fraction, hot, focused, enabled);
+}
+
+/// Paints the thumb of a slider in `r` at `fraction`, with its focus ring.
+private void paintThumb(ref PaintContext ctx, Rect r, const ref SliderStyle s, double fraction, bool hot, bool focused,
+    bool enabled)
+{
+    float cx = round(thumbCenter(r, s, fraction));
     float d = s.thumbSize;
     Rect knob = Rect(cx - d / 2, r.y + round((r.h - d) / 2), d, d);
     Color k = enabled == false ? s.thumbDisabled : hot ? s.thumbHover : s.thumb;
@@ -121,6 +129,8 @@ final class Slider : Node
 {
     NumberRange range;   /// range and step
     bool enabled = true; /// accepts input
+    /// Paints the rail in place of the track and fill, such as a gradient. Runs with the bounds, the thumb goes over.
+    void delegate(ref PaintContext ctx, Rect r) rail;
     private double delegate() read;     /// bound value, tracked
     private void delegate(double) write; /// writes the bound value
     private double shown = 0; /// value last read
@@ -334,8 +344,20 @@ final class Slider : Node
     override void paint(ref PaintContext ctx, Point origin)
     {
         SliderStyle s = ctx.style!SliderStyle();
-        paintSlider(ctx, Rect(origin.x, origin.y, size.w, size.h), s, range.fraction(shown),
-            enabled && (hovered || dragging), focusRing, enabled);
+        Rect r = Rect(origin.x, origin.y, size.w, size.h);
+        bool hot = enabled && (hovered || dragging);
+        if (rail is null)
+        {
+            paintSlider(ctx, r, s, range.fraction(shown), hot, focusRing, enabled);
+            return;
+        }
+        rail(ctx, r);
+        if (s.thumbBorder.a == 0)
+        {
+            // the rail may have the color of the thumb
+            s.thumbBorder = Color(0, 0, 0, 0x80);
+        }
+        paintThumb(ctx, r, s, range.fraction(shown), hot, focusRing, enabled);
     }
 }
 

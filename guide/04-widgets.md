@@ -53,6 +53,7 @@ The slider and the spin box share `s.width`, so either one moves the other.
 | `textArea(signal, wrap:)`, `textArea(document)` | `textarea` | Text areas |
 | `spinBox(signal, min, max, step)` | `spinbox` | Spin boxes |
 | `slider(signal, min, max, step)` | `slider` | Sliders |
+| `colorPicker(signal, alpha:)`, `colorButton(signal, alpha:)` | `colorpicker` | Color pickers |
 | `comboBox(items, signal)`, `comboBox(enumSignal)` | `combobox` | Combo boxes |
 | `progressBar(() => fraction)` | `progress` | Progress bars |
 | `iconView(icon)`, `imageView(image, fit)` | `icons`, `image` | Images |
@@ -93,6 +94,11 @@ as in a text field. Copying past the ellipsis of an `elide:` label brings the
 hidden rest along. Leave it off in buttons and list rows, as it takes their
 presses. It is no Tab stop, so a dialog still opens with the focus on its
 button.
+
+A `colorButton` shows the `Color` in its signal and opens a picker for it. The
+signal follows the picker at once, for a live preview, and Escape puts back
+the color from before. `Color.hex` and `hexColor` write and read colors as
+text, for a settings file.
 
 Lists, trees and tables are in [chapter 5](05-collections.md); menus,
 dialogs and tooltips in [chapter 6](06-commands.md).

@@ -197,6 +197,9 @@ Known gaps, by area.
   wraps only the lines it touched, but places every row again, fine for tens of
   thousands of lines, not huge files. The first layout highlights and shapes every line.
 - Sliders: horizontal only, no tick marks.
+- Color pickers: no picking from the screen, no saved or preset colors, sRGB
+  only. Channels are RGB boxes, HSV has the area and the hue bar but no boxes.
+  Islands have the button, not the picker in place.
 - Split panes: two panes each, nest them for more. Touch reaches the divider
   from `ScrollStyle.touchReach` past its grab band.
 - Tab bars: no dragging between bars, use a dock for that. With `onMove` a pen

@@ -41,6 +41,14 @@ enum Op : ubyte
     pushFade, /// fade later shapes to transparent over `width` inside the left edge of `r` and `right` inside its right
     popFade,  /// end the innermost `pushFade`
     image,    /// `source` pixels of `image` stretched over `r`, times `fill`
+    gradient, /// rounded rect filled along `stops`, top to bottom when `vertical`
+}
+
+/// Color at a place along a gradient.
+struct GradientStop
+{
+    float at = 0; /// place from 0, the left or top edge, to 1
+    Color color;  /// color there
 }
 
 /// One draw command. Fields not used by `op` stay at their defaults.
@@ -63,6 +71,8 @@ struct DrawCmd
     Layer layer;        /// child layer
     Image image;        /// picture for `Op.image`
     Rect source;        /// image pixels drawn, empty for all of them
+    const(GradientStop)[] stops; /// gradient colors, by place
+    bool vertical;      /// the gradient runs down
 }
 
 /// Commands of a frame or of a cached part of one, in paint order.
@@ -81,6 +91,14 @@ struct DrawList
     void rect(Rect r, Color fill, float radius = 0, Color stroke = Color.init, float strokeWidth = 0)
     {
         DrawCmd c = { op: Op.rect, r: r, radius: radius, fill: fill, stroke: stroke, width: strokeWidth };
+        cmds ~= c;
+    }
+
+    /// Rect filled with colors blending from stop to stop, left to right or top to bottom when `vertical`. `stops`
+    /// are in order of `at`, the first and last color reach to the edges.
+    void gradient(Rect r, const(GradientStop)[] stops, float radius = 0, bool vertical = false)
+    {
+        DrawCmd c = { op: Op.gradient, r: r, stops: stops, radius: radius, vertical: vertical };
         cmds ~= c;
     }
 
@@ -381,6 +399,10 @@ struct Tessellator
                 sample(null);
                 rect(c);
                 break;
+            case Op.gradient:
+                sample(null);
+                gradient(c);
+                break;
             case Op.shadow:
                 sample(null);
                 shadow(c);
@@ -534,8 +556,8 @@ struct Tessellator
         }
     }
 
-    /// Splits the triangles from index `i0` that cross the vertical line at `x`, so none spans it.
-    private void splitAt(uint i0, float x)
+    /// Splits the triangles from index `i0` that cross the line where `axis` is `x`, so none spans it.
+    private void splitAt(string axis = "x")(uint i0, float x)
     {
         enum float eps = 1e-3f;
         size_t end = ni;
@@ -547,7 +569,8 @@ struct Tessellator
             int above;
             foreach (size_t k; 0 .. 3)
             {
-                d[k] = vs[tri[k]].x - x;
+                Vertex v = vs[tri[k]];
+                d[k] = __traits(getMember, v, axis) - x;
                 if (d[k] < -eps)
                 {
                     ++below;
@@ -577,7 +600,7 @@ struct Tessellator
             uint ic = tri[(a + 2) % 3];
             if (below + above == 2)
             {
-                uint p = cut(ib, ic, x);
+                uint p = cut!axis(ib, ic, x);
                 ix[t + 2] = p;
                 ix[t] = ia;
                 ix[t + 1] = ib;
@@ -585,8 +608,8 @@ struct Tessellator
             }
             else
             {
-                uint p = cut(ia, ib, x);
-                uint q = cut(ia, ic, x);
+                uint p = cut!axis(ia, ib, x);
+                uint q = cut!axis(ia, ic, x);
                 ix[t] = ia;
                 ix[t + 1] = p;
                 ix[t + 2] = q;
@@ -596,12 +619,13 @@ struct Tessellator
         }
     }
 
-    /// Index of a new vertex where the edge from vertex `a` to vertex `b` crosses the vertical line at `x`.
-    private uint cut(uint a, uint b, float x)
+    /// Index of a new vertex where the edge from vertex `a` to vertex `b` crosses the line where `axis` is `x`.
+    private uint cut(string axis)(uint a, uint b, float x)
     {
         Vertex va = vs[a];
         Vertex vb = vs[b];
-        float t = (x - va.x) / (vb.x - va.x);
+        float from = __traits(getMember, va, axis);
+        float t = (x - from) / (__traits(getMember, vb, axis) - from);
         uint rgba;
         static foreach (int sh; [0, 8, 16, 24])
         {{
@@ -609,7 +633,11 @@ struct Tessellator
             float cb = (vb.rgba >> sh) & 0xff;
             rgba |= (cast(uint) round(ca + (cb - ca) * t) & 0xff) << sh;
         }}
-        return vertex(x, va.y + (vb.y - va.y) * t, va.u + (vb.u - va.u) * t, va.v + (vb.v - va.v) * t, rgba);
+        uint n = vertex(va.x + (vb.x - va.x) * t, va.y + (vb.y - va.y) * t, va.u + (vb.u - va.u) * t,
+            va.v + (vb.v - va.v) * t, rgba);
+        // exactly on the line, so later splits and fades see it there
+        __traits(getMember, vs[n], axis) = x;
+        return n;
     }
 
     /// Sets the index count of the open batch.
@@ -667,6 +695,40 @@ struct Tessellator
         {
             float w = max(1f, round(c.width * ppp));
             ring(p, radius, w, c.stroke.premul);
+        }
+    }
+
+    /// Rounded rect cut at every stop, so colors blend linearly inside each triangle.
+    private void gradient(const ref DrawCmd c)
+    {
+        Rect p = snapRect(c.r);
+        if (p.empty || c.stops.length == 0)
+        {
+            return;
+        }
+        uint i0 = cast(uint) ni;
+        uint v0 = cast(uint) nv;
+        float radius = min(c.radius * ppp, min(p.w, p.h) / 2);
+        roundedPath(p, radius, segmentsFor(radius));
+        fillConvex(scratch, uint.max, 1);
+        float start = c.vertical ? p.y : p.x;
+        float span = c.vertical ? p.h : p.w;
+        foreach (ref const GradientStop s; c.stops)
+        {
+            if (c.vertical)
+            {
+                splitAt!"y"(i0, start + s.at * span);
+            }
+            else
+            {
+                splitAt(i0, start + s.at * span);
+            }
+        }
+        foreach (ref Vertex v; vs[v0 .. nv])
+        {
+            // white so far, so any channel is the coverage of the feathered edge
+            float cover = (v.rgba >> 24) / 255f;
+            v.rgba = scaled(blend(c.stops, ((c.vertical ? v.y : v.x) - start) / span), cover);
         }
     }
 
@@ -1258,6 +1320,31 @@ private struct Fade
     }
 }
 
+/// Premultiplied color of `stops` at `t`. Blending after premultiplying keeps transparent stops from tinting.
+private uint blend(const GradientStop[] stops, float t)
+{
+    size_t i;
+    while (i < stops.length && stops[i].at < t)
+    {
+        ++i;
+    }
+    if (i == 0 || i == stops.length)
+    {
+        return stops[i == 0 ? 0 : $ - 1].color.premul;
+    }
+    float k = (t - stops[i - 1].at) / (stops[i].at - stops[i - 1].at);
+    uint a = stops[i - 1].color.premul;
+    uint b = stops[i].color.premul;
+    uint o;
+    static foreach (int sh; [0, 8, 16, 24])
+    {{
+        float ca = (a >> sh) & 0xff;
+        float cb = (b >> sh) & 0xff;
+        o |= cast(uint) round(ca + (cb - ca) * k) << sh;
+    }}
+    return o;
+}
+
 /// Premultiplied `rgba` with every channel times `k`.
 private uint scaled(uint rgba, float k)
 {
@@ -1398,6 +1485,54 @@ unittest
         signed += cross;
     }
     assert(signed > 0);
+}
+
+// A gradient has the stop colors at their places and straight blends between, in both directions, covers the whole
+// rect, and holds the end colors past the outer stops.
+unittest
+{
+    Color red = Color(255, 0, 0, 255);
+    Color blue = Color(0, 0, 255, 255);
+    foreach (bool vertical; [false, true])
+    {
+        DrawList l;
+        l.gradient(Rect(0, 0, 100, 100), [GradientStop(0.2, red), GradientStop(0.5, blue), GradientStop(1, Color.init)],
+            0, vertical);
+        FrameMesh m = new FrameMesh;
+        Tessellator t;
+        t.ppp = 2;
+        t.run(l, m, 200, 200);
+        assert(m.batches.length == 1);
+        double area = 0;
+        bool[uint] seen;
+        for (size_t i = 0; i + 2 < m.indices.length; i += 3)
+        {
+            const Vertex a = m.vertices[m.indices[i]];
+            const Vertex b = m.vertices[m.indices[i + 1]];
+            const Vertex c = m.vertices[m.indices[i + 2]];
+            area += abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2;
+            float[3] at = vertical ? [a.y, b.y, c.y] : [a.x, b.x, c.x];
+            foreach (float stop; [40f, 100f])
+            {
+                assert(max(at[0], at[1], at[2]) <= stop + 0.01f || min(at[0], at[1], at[2]) >= stop - 0.01f,
+                    "no triangle spans a stop");
+            }
+        }
+        foreach (ref const Vertex v; m.vertices)
+        {
+            float at = vertical ? v.y : v.x;
+            float across = vertical ? v.x : v.y;
+            if (across < 1 || across > 199 || at < 1 || at > 199)
+            {
+                continue;
+            }
+            seen[v.rgba] = true;
+            assert(at > 40.01f || v.rgba == red.premul, "the first color up to its stop");
+            assert(abs(at - 100) > 0.01f || v.rgba == blue.premul);
+        }
+        assert(red.premul in seen && blue.premul in seen);
+        assert(abs(area - 201 * 201) < 1, "the rect with half a pixel of feather around it");
+    }
 }
 
 // Images get batches of their own with texel coordinates from the source rect, the same image keeps

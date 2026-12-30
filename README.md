@@ -140,7 +140,7 @@ builds `SDL3.lib` and `SDL3.dll` for the dynamic configuration.
 
 | Module | What |
 |---|---|
-| `geom.d` | Point, Size, Rect, Insets, Color. |
+| `geom.d` | Point, Size, Rect, Insets, Color, Hsv, hex colors. |
 | `signals.d` | Signals and effects. |
 | `node.d` | Retained tree: layout, cached layers, input, focus, owner scopes. |
 | `containers.d` | Row, column, grid, stack, padding, panel, sized box, separator, scroll view. |
