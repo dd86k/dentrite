@@ -409,7 +409,11 @@ enum uint SDL_MESSAGEBOX_INFORMATION = 0x40; /// information icon
 bool SDL_ShowSimpleMessageBox(uint flags, const(char)* title, const(char)* message, SDL_Window* window);
 
 SDL_Cursor* SDL_CreateSystemCursor(SDL_SystemCursor id); /// stock cursor
+SDL_Cursor* SDL_CreateColorCursor(SDL_Surface* surface, int hot_x, int hot_y); /// cursor from a copy of an image
+void SDL_DestroyCursor(SDL_Cursor* cursor);             /// frees a cursor, the default one shows if it was active
 bool SDL_SetCursor(SDL_Cursor* cursor);                 /// active cursor
+bool SDL_ShowCursor();                                  /// ends `SDL_HideCursor`
+bool SDL_HideCursor();                                  /// hides the cursor over the app's windows
 uint SDL_GetMouseState(float* x, float* y);             /// pointer in window coordinates, returns the buttons
 void SDL_WarpMouseInWindow(SDL_Window* window, float x, float y); /// moves the pointer
 bool SDL_SetWindowRelativeMouseMode(SDL_Window* window, bool enabled); /// hides the pointer, reports raw motion

@@ -453,3 +453,43 @@ final class GuestMouse : Node
   opens over the node, or the node leaves the tree. `onPointerLock` tells, and
   buttons still held get one `cancel` before it.
 - Show the key that gets out, such as in the window title.
+
+## Cursors
+
+`cursor` picks one of the system's shapes, and `CursorShape.none` hides the
+cursor. `cursorImage` shows a picture over it, such as the cursor of a guest:
+
+<!-- src="examples/source/guide/capture.d" from="final class GuestScreen" -->
+```d
+/// Screen of a guest that reports the cursor it wants.
+final class GuestScreen : Node
+{
+    /// Creates a screen without a cursor until the guest sends one.
+    this()
+    {
+        interactive = true;
+        cursor = CursorShape.none;
+    }
+
+    /// Fills the space it is offered.
+    protected override Size performLayout(Constraints c)
+    {
+        return Size(c.maxW, c.maxH);
+    }
+
+    /// Shows the guest's cursor, `w` by `h` straight alpha RGBA8 pixels pointing with `hotX, hotY`. A size of 0
+    /// hides it.
+    void guestCursor(const(ubyte)[] rgba, int w, int h, int hotX, int hotY)
+    {
+        cursorImage = new CursorImage(Image.fromStraight(rgba, w, h), hotX, hotY);
+    }
+}
+```
+
+- Both can change at any time. The new cursor shows with the next frame, also
+  when the pointer is still.
+- A `CursorImage` is read once. Make a new one to change the picture, and keep
+  those that come back, such as each step of an animation.
+- The image is the size at 100% display scale, and the system scales it up for
+  others. Pass larger ones as the last argument to keep it sharp.
+- `cursor` still shows where the platform cannot draw the image.

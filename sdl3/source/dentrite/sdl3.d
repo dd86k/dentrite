@@ -18,7 +18,7 @@ import dentrite.draw : FrameMesh;
 import dentrite.geom;
 import dentrite.image : Image;
 import dentrite.log;
-import dentrite.node : CursorShape, Mod, PointerKind, PointerSource, Scancode, TextKind;
+import dentrite.node : CursorImage, CursorShape, Mod, PointerKind, PointerSource, Scancode, TextKind;
 import dentrite.platform;
 import dentrite.text : GlyphAtlas;
 import dentrite.wlshm : ShmSurface;
@@ -70,15 +70,39 @@ private extern (C) void trayPressed(void* userdata, SDL_TrayEntry* entry) nothro
 /// Runs `fn` with an SDL surface wrapping `img`, null for a null or empty image or when SDL fails.
 private void withSurface(Image img, scope void delegate(SDL_Surface*) fn)
 {
-    if (img is null || img.empty)
+    withSurface(img is null ? null : [img], fn);
+}
+
+/// Runs `fn` with an SDL surface wrapping the first of `sizes`, the one for 100% scale, with the others as its
+/// alternate sizes. Skips images that are empty or that SDL fails on, null if none are left.
+private void withSurface(Image[] sizes, scope void delegate(SDL_Surface*) fn)
+{
+    ubyte[][] pixels; // NOTE: SDL wraps these until `fn` returns, so they stay referenced here
+    SDL_Surface*[] surfaces;
+    foreach (Image img; sizes)
     {
-        fn(null);
-        return;
+        if (img.empty)
+        {
+            continue;
+        }
+        ubyte[] px = img.straight();
+        SDL_Surface* s = SDL_CreateSurfaceFrom(img.width, img.height, SDL_PIXELFORMAT_ABGR8888, px.ptr,
+            img.width * 4);
+        if (s !is null)
+        {
+            pixels ~= px;
+            surfaces ~= s;
+        }
     }
-    ubyte[] px = img.straight();
-    SDL_Surface* s = SDL_CreateSurfaceFrom(img.width, img.height, SDL_PIXELFORMAT_ABGR8888, px.ptr, img.width * 4);
-    fn(s);
-    if (s !is null)
+    foreach (size_t i, SDL_Surface* s; surfaces)
+    {
+        if (i > 0)
+        {
+            SDL_AddSurfaceAlternateImage(surfaces[0], s);
+        }
+    }
+    fn(surfaces.length > 0 ? surfaces[0] : null);
+    foreach (SDL_Surface* s; surfaces)
     {
         SDL_DestroySurface(s);
     }
@@ -481,7 +505,7 @@ unittest
 /// Top-level SDL window with a GL 3.3 context or a software surface, its popups, text input and screen reader
 /// bridge. The main one belongs to `SdlPlatform`, which answers for it, the others come from
 /// `SdlPlatform.openWindow`.
-final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, FileDialogs, InputGrab
+final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, FileDialogs, InputGrab, ImageCursors
 {
     Renderer drawer;                 /// draws into this window, made along with it
 
@@ -682,10 +706,16 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         blit(win, cast(SoftwareRenderer) drawer, shm);
     }
 
-    /// Shows the stock cursor for `shape`, which SDL shares between windows.
+    /// Shows the stock cursor for `shape`, which SDL shares between windows, or hides it.
     void setCursor(CursorShape shape)
     {
         platform.setCursor(shape);
+    }
+
+    /// Shows `image` as the cursor, which SDL shares between windows, at the display's scale. False if SDL failed.
+    bool setCursorImage(CursorImage image)
+    {
+        return platform.showCursorImage(image, SDL_GetWindowDisplayScale(win));
     }
 
     /// What the next accessibility update must hold, none without AccessKit.
@@ -873,31 +903,12 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
     {
         Image[] bySize = icons.dup;
         bySize.sort!((a, b) => a.width < b.width);
-        ubyte[][] pixels; // NOTE: SDL wraps these until the icon is set, so they stay referenced here
-        SDL_Surface*[] surfaces;
-        foreach (Image img; bySize)
-        {
-            ubyte[] px = img.straight();
-            SDL_Surface* s = SDL_CreateSurfaceFrom(img.width, img.height, SDL_PIXELFORMAT_ABGR8888, px.ptr,
-                img.width * 4);
+        withSurface(bySize, (SDL_Surface* s) {
             if (s !is null)
             {
-                pixels ~= px;
-                surfaces ~= s;
+                SDL_SetWindowIcon(win, s);
             }
-        }
-        if (surfaces.length > 0)
-        {
-            foreach (SDL_Surface* a; surfaces[1 .. $])
-            {
-                SDL_AddSurfaceAlternateImage(surfaces[0], a);
-            }
-            SDL_SetWindowIcon(win, surfaces[0]);
-        }
-        foreach (SDL_Surface* s; surfaces)
-        {
-            SDL_DestroySurface(s);
-        }
+        });
     }
 
     /// Takes keys such as Alt+Tab from the system while the window has focus, or gives them back. False if the
@@ -1053,7 +1064,7 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
 /// SDL3 platform: the main window, every window's events, file dialogs, tray icons and the clipboard. The
 /// main window's calls go to its `SdlWindow`.
 final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, Trays, PopupWindows, Appearance,
-    Urls, Windows, InputGrab
+    Urls, Windows, InputGrab, ImageCursors
 {
     Renderer renderer;              /// renderer drawing into the main window, created along with it
     /// Called with every SDL event on the UI thread, before the library handles it.
@@ -1063,6 +1074,8 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
     private SdlWindow[] others;     /// windows from `openWindow` still open
     private bool useGL;             /// windows draw with GL
     private SDL_Cursor*[CursorShape.max + 1] cursors; /// stock cursors, made on first use
+    private SDL_Cursor* imageCursor; /// cursor made from `imageFrom`
+    private CursorImage imageFrom;  /// last image shown as the cursor, or null
     private bool closed;            /// `close` already ran
     private FileRequest[] requests; /// file dialogs not answered or not handed out yet
     private bool logInput;          /// DENTRITE_LOG_INPUT is set, so input events are logged
@@ -1793,18 +1806,62 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         return main.openPopup(parent, r, input);
     }
 
-    /// Shows the stock cursor for `shape`.
+    /// Shows the stock cursor for `shape`, or hides it.
     void setCursor(CursorShape shape)
     {
+        if (shape == CursorShape.none)
+        {
+            SDL_HideCursor();
+            return;
+        }
         if (cursors[shape] is null)
         {
-            static immutable SDL_SystemCursor[CursorShape.max + 1] map = [SDL_SystemCursor.default_,
+            static immutable SDL_SystemCursor[CursorShape.none] map = [SDL_SystemCursor.default_,
                 SDL_SystemCursor.text, SDL_SystemCursor.pointer, SDL_SystemCursor.ewResize,
                 SDL_SystemCursor.nsResize, SDL_SystemCursor.nwseResize, SDL_SystemCursor.neswResize,
                 SDL_SystemCursor.move];
             cursors[shape] = SDL_CreateSystemCursor(map[shape]);
         }
         SDL_SetCursor(cursors[shape]);
+        SDL_ShowCursor();
+    }
+
+    /// Shows `image` as the cursor over the main window, see `SdlWindow.setCursorImage`.
+    bool setCursorImage(CursorImage image)
+    {
+        return main.setCursorImage(image);
+    }
+
+    /// Shows `image` as the cursor on a display at `scale`, or hides it for an empty one. False if SDL failed.
+    /// Keeps the SDL cursor until another image is shown.
+    private bool showCursorImage(CursorImage image, float scale)
+    {
+        if (image.empty)
+        {
+            SDL_HideCursor();
+            return true;
+        }
+        if (image !is imageFrom)
+        {
+            // NOTE: SDL picks a size and scales it, but not on X11
+            CursorImage sized = fromStringz(SDL_GetCurrentVideoDriver()) == "x11" ? image.forScale(scale) : image;
+            SDL_Cursor* made;
+            withSurface(sized.sizes, (SDL_Surface* s) {
+                made = s is null ? null : SDL_CreateColorCursor(s, sized.hotX, sized.hotY);
+            });
+            if (made is null)
+            {
+                logLine(Severity.warning, "no image cursor, ", error());
+                return false;
+            }
+            SDL_SetCursor(made); // NOTE: before freeing the old one, else the default flashes
+            SDL_DestroyCursor(imageCursor);
+            imageCursor = made;
+            imageFrom = image;
+        }
+        SDL_SetCursor(imageCursor);
+        SDL_ShowCursor();
+        return true;
     }
 
     /// SDL window, for SDL calls the library does not wrap.

@@ -470,7 +470,7 @@ final class App
             bool pointing = e.kind == EventKind.pointer || e.kind == EventKind.wheel;
             if (pointing && h !is pointerHost)
             {
-                h.cursorStale = pointerHost !is null; // the cursor is shared
+                h.cursorStale = true; // the cursor is shared, also with windows closed since
                 pointerHost = h;
             }
             h.handle(e);
@@ -711,7 +711,8 @@ class Host : Services
     private bool pointerIn;         /// pointer is over the window
     private MonoTime frameTime;     /// start of the current frame
     private bool hidden;            /// window hidden or minimized, `run` draws no frames
-    private CursorShape cursorShown; /// cursor last set on the platform
+    private CursorShape cursorShown; /// cursor shape last asked for
+    private CursorImage imageShown; /// cursor image last asked for, or null
     private bool cursorStale;       /// another window set the shared cursor since
     private bool missed;            /// the last frame lacked glyphs, so draw another
     private bool textInputOn;       /// platform text input enabled
@@ -1185,6 +1186,10 @@ class Host : Services
             {
                 tooltips.pointer(reachableAt(mouse), mouse);
             }
+        }
+        if (pointerIn && lockNode is null && holding == false)
+        {
+            showCursor(captureNode is null ? hoverNode : captureNode);
         }
         syncPopups();
         MonoTime t2 = MonoTime.currTime;
@@ -1784,7 +1789,7 @@ class Host : Services
             captureNode.onPointer(move);
             if (captureNode !is null)
             {
-                showCursor(captureNode.cursor);
+                showCursor(captureNode);
             }
             return;
         }
@@ -1797,7 +1802,7 @@ class Host : Services
         {
             hoverNode.onPointer(move);
         }
-        showCursor(hoverNode is null ? CursorShape.arrow : hoverNode.cursor);
+        showCursor(hoverNode);
     }
 
     /// Handles a press, which goes to the captured node while it holds another button. Else closes popups it is
@@ -2579,16 +2584,23 @@ class Host : Services
         syncTextInput();
     }
 
-    /// Sets the platform cursor for `shape` if it changed or another window set it since.
-    private void showCursor(CursorShape shape)
+    /// Sets the platform cursor for `n`, an arrow for null, if it changed or another window set it since.
+    private void showCursor(Node n)
     {
-        if (shape == cursorShown && cursorStale == false)
+        CursorShape shape = n is null ? CursorShape.arrow : n.cursor;
+        CursorImage image = n is null ? null : n.cursorImage;
+        if (shape == cursorShown && image is imageShown && cursorStale == false)
         {
             return;
         }
         cursorShown = shape;
+        imageShown = image;
         cursorStale = false;
-        platformWindow.setCursor(shape);
+        ImageCursors drawn = cast(ImageCursors) platformWindow;
+        if (image is null || drawn is null || drawn.setCursorImage(image) == false)
+        {
+            platformWindow.setCursor(shape);
+        }
     }
 
     /// Physical pixels per logical pixel.
@@ -4272,6 +4284,78 @@ unittest
     h.lockPointer(a);
     h.setRoot(new Screen("c", &log));
     expect("alock afree ", false, "the node left the tree");
+}
+
+// The hovered or captured node picks the cursor, also when it changes under a still pointer. An image shows over the
+// shape, which stands in where the platform refuses it. Another window's cursor does not stick, even once it closed.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.containers : column;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.node : Fixed;
+
+    WindowOptions o;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    HeadlessPlatform p = new HeadlessPlatform(200, 100, 1);
+    Host h = new Host(p, new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    Fixed a = new Fixed(Size(50, 20));
+    Fixed b = new Fixed(Size(50, 20));
+    a.interactive = b.interactive = true;
+    a.cursor = CursorShape.none;
+    h.setRoot(column()(a, b));
+    h.frame();
+    Point onA = Point(a.bounds.x + 5, a.bounds.y + 5);
+    Point onB = Point(b.bounds.x + 5, b.bounds.y + 5);
+    h.inject(PointerKind.move, onA);
+    assert(p.cursor == CursorShape.none);
+    h.inject(PointerKind.move, onB);
+    assert(p.cursor == CursorShape.arrow);
+
+    CursorImage img = new CursorImage(new Image(8, 8), 2, 2);
+    b.cursor = CursorShape.text;
+    b.cursorImage = img;
+    assert(p.cursorImage is null);
+    h.frame();
+    assert(p.cursorImage is img, "no motion needed");
+    h.inject(PointerKind.move, onA);
+    assert(p.cursorImage is null && p.cursor == CursorShape.none);
+    h.inject(PointerKind.move, onB);
+    assert(p.cursorImage is img);
+    b.cursorImage = null;
+    h.frame();
+    assert(p.cursorImage is null && p.cursor == CursorShape.text, "back to the shape");
+    p.imageless = true;
+    b.cursor = CursorShape.move;
+    b.cursorImage = img;
+    h.frame();
+    assert(p.cursorImage is null && p.cursor == CursorShape.move, "refused by the platform");
+
+    h.inject(PointerKind.down, onB);
+    h.inject(PointerKind.move, onA);
+    b.cursor = CursorShape.ewResize;
+    h.frame();
+    assert(p.cursor == CursorShape.ewResize, "captured, with the pointer elsewhere");
+    h.inject(PointerKind.up, onA);
+    assert(p.cursor == CursorShape.none);
+
+    WindowOptions small;
+    small.width = 100;
+    small.height = 100;
+    Host other = h.openWindow(small);
+    Event over = { kind: EventKind.pointer, pointer: PointerKind.move, pos: Point(90, 90),
+        window: p.windows[0].id };
+    Event back = { kind: EventKind.pointer, pointer: PointerKind.move, pos: Point(190, 90) };
+    h.app.handle(back);
+    h.app.handle(over);
+    other.close();
+    p.cursor = CursorShape.none;
+    h.app.handle(back);
+    assert(p.cursor == CursorShape.arrow, "set again after the other window hid it and closed");
 }
 
 // A node holding one button gets every other press and its release too, wherever they land. The capture ends with the

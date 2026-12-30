@@ -12,13 +12,14 @@ public import dentrite.geom;
 public import dentrite.access : AccessAction, AccessInfo, AccessLine, AccessRequest, Live, Role, Toggle, Tri, tri;
 import core.time : Duration, MonoTime;
 import dentrite.draw;
+import dentrite.image : Image;
 import dentrite.overlay : Stage;
 import dentrite.signals : Scope;
 import dentrite.text : TextSystem;
 import dentrite.theme : resolve, Theme;
 import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.sorting : sort;
-import std.math : isInfinity;
+import std.math : abs, isInfinity, round;
 
 /// Keyboard modifier bits.
 enum Mod : ubyte
@@ -377,6 +378,71 @@ enum CursorShape
     nwseResize, /// top left or bottom right corner
     neswResize, /// top right or bottom left corner
     move,     /// moving a window
+    none,     /// hidden
+}
+
+/// Cursor drawn from an image, for `Node.cursorImage`. Pixels are read when it is shown, so make a new one to change
+/// them.
+final class CursorImage
+{
+    immutable int hotX; /// pixel of the first image that points, from its left
+    immutable int hotY; /// pixel of the first image that points, from its top
+    private Image[] all; /// sizes, the one for 100% scale first
+
+    /// Cursor showing `image`, pointing with its pixel `hotX, hotY`, moved inside if out of range. An empty image hides
+    /// the cursor. `image` is the size at 100% display scale, `larger` holds the same picture for higher ones.
+    this(Image image, int hotX = 0, int hotY = 0, Image[] larger = null)
+    {
+        assert(image !is null);
+        this.hotX = clamp(hotX, 0, max(0, image.width - 1));
+        this.hotY = clamp(hotY, 0, max(0, image.height - 1));
+        all = image ~ larger;
+    }
+
+    /// True if there is nothing to draw.
+    bool empty() const
+    {
+        return all[0].empty;
+    }
+
+    /// Images to draw, the one for 100% scale first.
+    Image[] sizes()
+    {
+        return all;
+    }
+
+    /// Cursor of the one image closest in width to `scale` times the first, for platforms that do not scale.
+    CursorImage forScale(float scale)
+    {
+        Image first = all[0];
+        Image best = first;
+        foreach (Image img; all[1 .. $])
+        {
+            if (abs(img.width - first.width * scale) < abs(best.width - first.width * scale))
+            {
+                best = img;
+            }
+        }
+        if (best is first)
+        {
+            return new CursorImage(first, hotX, hotY);
+        }
+        float k = first.empty ? 1 : cast(float) best.width / first.width;
+        return new CursorImage(best, cast(int) round(hotX * k), cast(int) round(hotY * k));
+    }
+}
+
+// The hot spot stays inside the image, and moves along with the size picked for a scale.
+unittest
+{
+    CursorImage c = new CursorImage(new Image(16, 24), 99, -1, [new Image(48, 72), new Image(32, 48)]);
+    assert(c.hotX == 15 && c.hotY == 0 && c.empty == false);
+    assert(c.forScale(1).sizes == [c.sizes[0]] && c.forScale(1.25).sizes == [c.sizes[0]]);
+    CursorImage twice = c.forScale(2);
+    assert(twice.sizes == [c.sizes[2]] && twice.hotX == 30);
+    assert(c.forScale(5).sizes == [c.sizes[1]]);
+    CursorImage none = new CursorImage(new Image(0, 0), 3, 3);
+    assert(none.empty && none.hotX == 0 && none.forScale(2).empty);
 }
 
 /// What nodes need from the window.
@@ -836,7 +902,6 @@ abstract class Node
     bool grabsKeys;
     bool hasContextMenu; /// opens a context menu for its content, so screen readers offer it on the nodes inside
     bool longPress;      /// hears a touch or pen press held still, see `onLongPress`
-    CursorShape cursor;  /// cursor shape while hovered
     /// Drag directions it uses itself, such as a canvas. A press on it is not held back for a `DragScroller`,
     /// which can still take drags the other way.
     DragAxes drags;
@@ -846,6 +911,8 @@ abstract class Node
     bool focused;        /// has keyboard focus, set by the window
     bool pointerLocked;  /// holds the pointer, set by the window, see `Services.lockPointer`
     bool repaintBoundary; /// paints into its own layer even when not a relayout boundary. Set before attaching
+    private CursorShape cursor_;       /// see `cursor`
+    private CursorImage cursorImage_;  /// see `cursorImage`
     Scope owner;         /// scope owning the effects and scopes disposed with the node
     string accessName;   /// name for screen readers where the node has none, such as an icon button
     Node labelledBy;     /// label naming it for screen readers where it has no `accessName`, see `label`'s `for_`
@@ -993,6 +1060,47 @@ abstract class Node
         foreach (Node c; children)
         {
             c.markSubtreeNeedsLayout();
+        }
+    }
+
+    /// Cursor shape while hovered.
+    final CursorShape cursor() const
+    {
+        return cursor_;
+    }
+
+    /// Sets the cursor shape while hovered, `CursorShape.none` to hide it.
+    final void cursor(CursorShape shape)
+    {
+        if (shape != cursor_)
+        {
+            cursor_ = shape;
+            cursorChanged();
+        }
+    }
+
+    /// Image shown over `cursor`, or null.
+    final CursorImage cursorImage()
+    {
+        return cursorImage_;
+    }
+
+    /// Sets an image to show over `cursor`, null for none. `cursor` still shows where the platform cannot draw it.
+    final void cursorImage(CursorImage image)
+    {
+        if (image !is cursorImage_)
+        {
+            cursorImage_ = image;
+            cursorChanged();
+        }
+    }
+
+    /// Asks for a frame if the cursor may be showing, as the window sets it there when the pointer is still.
+    private void cursorChanged()
+    {
+        if ((hovered || pressed) && tree !is null && tree.services !is null)
+        {
+            tree.services.requestFrame();
         }
     }
 

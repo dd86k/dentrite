@@ -33,6 +33,9 @@ Known gaps, by area.
   A refusal is only logged.
 - `Services.lockPointer`: tried on X11 and sway only. Motion is raw, without
   the system's pointer acceleration.
+- `Node.cursorImage`: tried on X11 and sway only. X11 does not scale images, the
+  closest size given is drawn as is. Animations are up to the app. Island
+  controls have no cursor of their own.
 - `Host.fullscreen`: tried on X11 and sway only. Borderless on the window's own
   display, no exclusive display modes. Hiding a fullscreen window can lose the
   size or place it had before, and so can starting in fullscreen on Wayland.

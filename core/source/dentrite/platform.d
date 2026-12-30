@@ -11,7 +11,7 @@ import dentrite.access : AccessRequest;
 import dentrite.draw : FrameMesh;
 import dentrite.geom;
 import dentrite.image : Image;
-import dentrite.node : CursorShape, PointerKind, PointerSource, Scancode, ScrollDrag, TextKind;
+import dentrite.node : CursorImage, CursorShape, PointerKind, PointerSource, Scancode, ScrollDrag, TextKind;
 import dentrite.text : FontFile, FontKind, GlyphAtlas;
 import dentrite.theme : Theme;
 
@@ -186,6 +186,12 @@ interface InputGrab
     bool lockPointer(bool on); /// hides the pointer and reports moves in `Event.delta`, false if refused
 }
 
+/// Platform window that can show images as the cursor.
+interface ImageCursors
+{
+    bool setCursorImage(CursorImage image); /// shows `image` until the next `setCursor`, false if it failed
+}
+
 /// Light or dark system appearance, from `Appearance`.
 enum ColorScheme
 {
@@ -258,7 +264,7 @@ interface PlatformWindow
 {
     Metrics metrics();                 /// framebuffer size and display scale
     void present();                    /// shows what the renderer drew
-    void setCursor(CursorShape shape); /// pointer shape over the window
+    void setCursor(CursorShape shape); /// pointer shape over the window, or hides it for `CursorShape.none`
     /// Starts or stops text events, which drops any composition. `kind` picks the on-screen keyboard, and turns
     /// input methods off for a password.
     void textInput(bool on, TextKind kind);

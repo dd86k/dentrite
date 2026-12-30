@@ -1,6 +1,7 @@
 /// Chapter 10: a node that takes the whole keyboard and mouse, such as the screen of a virtual machine.
 module guide.capture;
 
+import dentrite.image : Image;
 import dentrite.node;
 
 /// Mouse of a guest: a click captures it, Right Ctrl lets go.
@@ -70,6 +71,56 @@ final class GuestMouse : Node
         }
         return true;
     }
+}
+
+/// Screen of a guest that reports the cursor it wants.
+final class GuestScreen : Node
+{
+    /// Creates a screen without a cursor until the guest sends one.
+    this()
+    {
+        interactive = true;
+        cursor = CursorShape.none;
+    }
+
+    /// Fills the space it is offered.
+    protected override Size performLayout(Constraints c)
+    {
+        return Size(c.maxW, c.maxH);
+    }
+
+    /// Shows the guest's cursor, `w` by `h` straight alpha RGBA8 pixels pointing with `hotX, hotY`. A size of 0
+    /// hides it.
+    void guestCursor(const(ubyte)[] rgba, int w, int h, int hotX, int hotY)
+    {
+        cursorImage = new CursorImage(Image.fromStraight(rgba, w, h), hotX, hotY);
+    }
+}
+
+/// The guest's cursor shows as it arrives, over a still pointer too.
+unittest
+{
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.host : Host;
+    import guide.harness : testHost;
+
+    Host h = testHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    HeadlessPlatform p = cast(HeadlessPlatform) h.platform;
+    GuestScreen g = new GuestScreen;
+    h.setRoot(g);
+    h.frame();
+    h.inject(PointerKind.move, Point(20, 20));
+    assert(p.cursor == CursorShape.none);
+    g.guestCursor(new ubyte[16 * 16 * 4], 16, 16, 3, 4);
+    h.frame();
+    assert(p.cursorImage.hotX == 3 && p.cursorImage.empty == false);
+    g.guestCursor(null, 0, 0, 0, 0);
+    h.frame();
+    assert(p.cursorImage.empty);
 }
 
 /// A click captures the mouse, motion arrives as distances, and letting go releases the buttons.

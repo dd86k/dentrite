@@ -8,20 +8,21 @@ import dentrite.backend.software : SoftwareRenderer;
 import dentrite.draw : FrameMesh;
 import dentrite.geom : Rect;
 import dentrite.image : Image;
-import dentrite.node : CursorShape, TextKind;
+import dentrite.node : CursorImage, CursorShape, TextKind;
 import dentrite.platform;
 import dentrite.text : GlyphAtlas;
 
 /// Fixed size framebuffer with events queued by the app.
 final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, Trays, PopupWindows, Appearance,
-    Urls, Windows, InputGrab
+    Urls, Windows, InputGrab, ImageCursors
 {
     Metrics size;        /// framebuffer size and scale
     Event[] queue;       /// events `wait` hands out, oldest first
     string[][] fileAnswers; /// paths the next file dialogs return, oldest first, none once used up
     FileDialogKind[] fileAsks; /// kinds of the file dialogs shown
     string clip;         /// clipboard contents
-    CursorShape cursor;  /// last cursor set
+    CursorShape cursor;  /// last cursor shape set
+    CursorImage cursorImage; /// cursor image set since, or null
     bool textOn;         /// true while text input is on
     TextKind textKind;   /// kind of text while text input is on
     Rect inputArea;      /// last caret for an input method
@@ -45,6 +46,7 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
     bool keysGrabbed;    /// true while the system's keys are grabbed
     bool pointerLocked;  /// true while the pointer is locked
     bool grabless;       /// true to refuse both, as a system without grabs
+    bool imageless;      /// true to refuse cursor images, as a system that cannot draw them
 
     /// Platform `w` by `h` logical pixels at `scale`.
     this(int w, int h, float scale = 1)
@@ -231,6 +233,14 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
     void setCursor(CursorShape shape)
     {
         cursor = shape;
+        cursorImage = null;
+    }
+
+    /// Records the cursor image.
+    bool setCursorImage(CursorImage image)
+    {
+        cursorImage = imageless ? null : image;
+        return imageless == false;
     }
 
     /// Records whether text input is on, and for what kind of text.
@@ -287,10 +297,11 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
 
 /// Top-level window recorded by `HeadlessPlatform`, drawn in software. Its events carry `Event.window` set to
 /// `id`.
-final class HeadlessWindow : TopWindow, WindowControl, InputGrab
+final class HeadlessWindow : TopWindow, WindowControl, InputGrab, ImageCursors
 {
     Metrics size;        /// framebuffer size and scale
-    CursorShape cursor;  /// last cursor set
+    CursorShape cursor;  /// last cursor shape set
+    CursorImage cursorImage; /// cursor image set since, or null
     bool textOn;         /// true while text input is on
     Rect inputArea;      /// last caret for an input method
     int presented;       /// frames presented
@@ -334,6 +345,14 @@ final class HeadlessWindow : TopWindow, WindowControl, InputGrab
     void setCursor(CursorShape shape)
     {
         cursor = shape;
+        cursorImage = null;
+    }
+
+    /// Records the cursor image.
+    bool setCursorImage(CursorImage image)
+    {
+        cursorImage = image;
+        return true;
     }
 
     /// Records whether the system's keys are grabbed.
