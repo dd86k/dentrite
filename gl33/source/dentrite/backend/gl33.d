@@ -35,7 +35,8 @@ void main()
 }
 `;
 
-/// Fragment shader: vertex color times the atlas or image texel, both premultiplied.
+/// Fragment shader: vertex color times the atlas or image texel, both premultiplied. The bias keeps full size down
+/// to half size, and picks the largest mipmap with at most 2 texels per pixel below.
 private enum string fragmentSource = `#version 330 core
 in vec2 vUV;
 in vec4 vColor;
@@ -43,7 +44,7 @@ uniform sampler2D uAtlas;
 out vec4 outColor;
 void main()
 {
-    outColor = vColor * texture(uAtlas, vUV);
+    outColor = vColor * texture(uAtlas, vUV, -0.5);
 }
 `;
 
@@ -96,6 +97,8 @@ private struct ImageTexture
     GLuint id;      /// texture
     ulong revision; /// image revision uploaded
     ulong used;     /// frame it was last drawn in
+    bool mipmapped; /// has mipmaps of `revision`
+    bool minified;  /// samples its mipmaps
 }
 
 /// Buffers of a mesh and what they hold.
@@ -273,7 +276,7 @@ final class GL33Renderer : Renderer
                 {
                     continue;
                 }
-                tex = imageTexture(b.image);
+                tex = imageTexture(b.image, b.minified);
             }
             if (tex != bound)
             {
@@ -354,8 +357,8 @@ final class GL33Renderer : Renderer
         bufferBytes -= b.bytes;
     }
 
-    /// Texture of `img`, uploaded if new, or the areas that changed.
-    private GLuint imageTexture(Image img)
+    /// Texture of `img`, uploaded if new, or the areas that changed. Sampled through mipmaps if `minified`.
+    private GLuint imageTexture(Image img, bool minified)
     {
         ImageTexture* t = img in images;
         if (t is null)
@@ -391,6 +394,21 @@ final class GL33Renderer : Renderer
             // NOTE: custom draws upload with the default row length
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
             t.revision = img.revision;
+            t.mipmapped = false;
+        }
+        if (minified && t.mipmapped == false)
+        {
+            glBindTexture(GL_TEXTURE_2D, t.id);
+            bound = t.id;
+            glGenerateMipmap(GL_TEXTURE_2D);
+            t.mipmapped = true;
+        }
+        if (minified != t.minified)
+        {
+            glBindTexture(GL_TEXTURE_2D, t.id);
+            bound = t.id;
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minified ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR);
+            t.minified = minified;
         }
         t.used = frame;
         return t.id;

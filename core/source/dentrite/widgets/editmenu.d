@@ -1,5 +1,5 @@
-/// Default context menu of text boxes and text areas: Cut, Copy, Paste and Select all, with Undo and Redo where the
-/// field has them.
+/// Default context menu of text fields, selectable text and links: Cut, Copy, Paste and Select all, with Undo and Redo
+/// where the field has them, and Copy link.
 module dentrite.widgets.editmenu;
 
 import dentrite.command : command;
@@ -16,26 +16,32 @@ struct EditWords
     string copy = "&Copy";            /// copies the selection
     string paste = "&Paste";          /// inserts the clipboard text
     string selectAll = "Select &all"; /// selects the whole text
+    string copyLink = "Copy &link";   /// copies the address of a link
 }
 
-/// Labels for every text field, read each time a menu opens. Set it on the UI thread to translate them.
+/// Labels for every such menu, read each time a menu opens. Set it on the UI thread to translate them.
 EditWords editWords;
 
+/// Text with a selection to copy.
+interface CopyTarget
+{
+    /// Copies the selected text to the clipboard.
+    void copy();
+    /// Selects the whole text.
+    void selectAll();
+    /// True if there is a selection that may be copied.
+    bool canCopy();
+}
+
 /// Text field with a selection to cut, copy and paste.
-interface EditTarget
+interface EditTarget : CopyTarget
 {
     /// Copies the selected text to the clipboard, then deletes it.
     void cut();
-    /// Copies the selected text to the clipboard.
-    void copy();
     /// Replaces the selection with the clipboard text, if it has any.
     void paste();
-    /// Selects the whole text.
-    void selectAll();
     /// True if there is a selection that may be cut.
     bool canCut();
-    /// True if there is a selection that may be copied.
-    bool canCopy();
     /// True if the text can be edited. Says nothing about the clipboard.
     bool canPaste();
 }
@@ -53,15 +59,16 @@ interface UndoTarget
     bool canRedo();
 }
 
-/// The menu of one field, made again each time it opens.
+/// The menu of one field, text or link, made again each time it opens.
 final class EditMenu
 {
-    private EditTarget target;       /// field it edits
+    private CopyTarget target;       /// text it acts on, null for a link alone
     private void delegate() onClose; /// runs after closing
     private Menu menu;               /// the menu while open, else null
 
-    /// Menu for `target`. `onClose` runs after it closed and gave focus back, before the chosen item runs.
-    this(EditTarget target, void delegate() onClose)
+    /// Menu for `target`, null for a link alone. `onClose` runs after it closed and gave focus back, before the chosen
+    /// item runs.
+    this(CopyTarget target, void delegate() onClose = null)
     {
         this.target = target;
         this.onClose = onClose;
@@ -74,10 +81,11 @@ final class EditMenu
     }
 
     /// Opens on `t` below window rect `r`, or above without room, with the first item highlighted for `keyboard`.
-    void open(Tree t, Rect r, bool keyboard)
+    /// `url` is the address of the link there, null for none.
+    void open(Tree t, Rect r, bool keyboard, string url = null)
     {
         close();
-        menu = new Menu(items());
+        menu = new Menu(items(t.services, url));
         menu.onClose = &closed;
         menu.openAt(t, r, Side.below, keyboard);
     }
@@ -101,20 +109,39 @@ final class EditMenu
         }
     }
 
-    /// Items with their states as of now.
-    private Node[] items()
+    /// Items with their states as of now. Copying `url` uses the clipboard of `sv`.
+    private Node[] items(Services sv, string url)
     {
         Node[] a;
-        if (UndoTarget u = cast(UndoTarget) target)
+        if (url.length > 0)
         {
-            a ~= item(editWords.undo, &u.undo, "Ctrl+Z", target.canPaste && u.canUndo);
-            a ~= item(editWords.redo, &u.redo, "Ctrl+Y", target.canPaste && u.canRedo);
+            a ~= item(editWords.copyLink, () { sv.setClipboard(url); }, null, sv !is null);
+        }
+        if (target is null)
+        {
+            return a;
+        }
+        if (a.length > 0)
+        {
             a ~= menuSeparator();
         }
-        a ~= item(editWords.cut, &target.cut, "Ctrl+X", target.canCut);
+        EditTarget field = cast(EditTarget) target;
+        if (UndoTarget u = field is null ? null : cast(UndoTarget) target)
+        {
+            a ~= item(editWords.undo, &u.undo, "Ctrl+Z", field.canPaste && u.canUndo);
+            a ~= item(editWords.redo, &u.redo, "Ctrl+Y", field.canPaste && u.canRedo);
+            a ~= menuSeparator();
+        }
+        if (field !is null)
+        {
+            a ~= item(editWords.cut, &field.cut, "Ctrl+X", field.canCut);
+        }
         a ~= item(editWords.copy, &target.copy, "Ctrl+C", target.canCopy);
-        a ~= item(editWords.paste, &target.paste, "Ctrl+V", target.canPaste);
-        a ~= menuSeparator();
+        if (field !is null)
+        {
+            a ~= item(editWords.paste, &field.paste, "Ctrl+V", field.canPaste);
+            a ~= menuSeparator();
+        }
         a ~= item(editWords.selectAll, &target.selectAll, "Ctrl+A", true);
         return a;
     }
@@ -129,7 +156,10 @@ final class EditMenu
     private void closed()
     {
         menu = null;
-        onClose();
+        if (onClose !is null)
+        {
+            onClose();
+        }
     }
 }
 

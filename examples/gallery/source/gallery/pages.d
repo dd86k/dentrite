@@ -16,7 +16,7 @@ import dentrite.island : island;
 import dentrite.platform : FileDialogKind, FileFilter;
 import dentrite.node;
 import dentrite.signals;
-import dentrite.sdlimage : canLoadImages, loadImage;
+import dentrite.sdlimage : canLoadImages, decodeImage, loadImage;
 import dentrite.theme : Variants;
 import dentrite.tray : Tray, tray;
 import dentrite.widgets.button;
@@ -238,7 +238,8 @@ Node linksPage()
     return column(gap: 22)(
         section("To an address", column(gap: 8, cross: CrossAlign.start)(
             link("dentrite on GitHub", repo, tooltip: repo),
-            label("Opens with the system's browser. The tooltip shows where it goes.", "muted"),
+            label("Opens with the system's browser. The tooltip shows where it goes, a right click "
+                ~ "offers to copy it.", "muted"),
         )),
         section("Running an action", line(link("Count", onActivate: () { count.set(count.peek + 1); }),
             label(() => format("clicked %d times", count.get), "mono"))),
@@ -282,6 +283,8 @@ Node richTextPage()
                 " where they are drawn, also once they wrap."),
             richText(align_: TextAlign.end)("So do lines at the ", linkSpan("end", guide), "."),
         ))),
+        section("Selectable", narrow(360, richText(selectable: true)("Drag over this text to copy it, across ",
+            linkSpan("a link", guide, tooltip: guide), " too. A right click on the link also offers its address."))),
         section("In list rows", narrow(360, column()(
             entry(12, "Ada", "tab titles no longer cut the last letter"),
             entry(15, "Brook", "drag selections scroll past the edge"),
@@ -314,6 +317,13 @@ Node textPage()
     return column(gap: 22)(
         section("Variants", column(gap: 6)(variants)),
         section("Wrapping", label(para, wrap: true)),
+        section("Selectable", column(gap: 10)(
+            label("cannot open /var/lib/greenhouse/sensors.db\nDrag, double-click or triple-click, then press "
+                ~ "Ctrl+C or right-click.", "mono", wrap: true, selectable: true),
+            narrow(260, label("/home/ada/Projects/Greenhouse/notes/watering schedule.md", elide: true,
+                selectable: true)),
+            label("Copying past the ellipsis brings the rest of the path along.", "muted"),
+        )),
         section("Fallback fonts", column(gap: 6)(
             label("Characters the theme font lacks come from fallback files or system fonts."),
             label("Ελληνικά, Кириллица, 中文, 日本語, 한국어, ∑ ∫ ≠ → ★ ☂"),
@@ -1326,8 +1336,13 @@ Node progressPage()
     );
 }
 
-/// Images: pictures drawn in code shown in each fit, tinted, at 2x density and in an island, and files opened
-/// through SDL3_image, PNG only without it.
+/// Star with a natural size of 24 by 24.
+private enum string starSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">`
+    ~ `<path d="M12 2l3 7 7 .6-5.4 4.7L18.300 21.500 12 17.600 5.700 21.500l1.700-7.200L2 9.600 9 9z" fill="#f2b01e" `
+    ~ `stroke="#8a5a00" stroke-width="1"/></svg>`;
+
+/// Images: pictures drawn in code shown in each fit, tinted, at 2x density, shrunk and in an island, an SVG at
+/// several sizes, and files opened through SDL3_image, PNG only without it.
 Node imagesPage(Gallery g)
 {
     Image land = landscape(96, 64);
@@ -1335,6 +1350,8 @@ Node imagesPage(Gallery g)
     Image ring = ringImage(32);
     Image scene = landscape(24, 24);
     Image dot = ringImage(24);
+    Image large = ringImage(512);
+    Image star = canLoadImages() ? decodeImage(cast(const(ubyte)[]) starSVG) : null;
     Signal!Image opened = signal!Image(null);
     Signal!string status = signal(canLoadImages() ? "Nothing opened yet" : "SDL3_image was not found, so only PNG "
         ~ "files open. DENTRITE_SDL_IMAGE names its file.");
@@ -1383,6 +1400,18 @@ Node imagesPage(Gallery g)
                 imageView(ring, tint: Color(0xe8, 0x5a, 0x3a, 0xff)), imageView(ring, tint: Color(255, 255, 255, 96)))),
             captioned("96 by 64 at 1x", imageView(land)),
             captioned("192 by 128 at 2x", imageView(sharp, density: 2)),
+        )),
+        section("A 512 pixel ring shrunk", line(
+            captioned("96", sized(96, 96)(imageView(large))),
+            captioned("48", sized(48, 48)(imageView(large))),
+            captioned("24", sized(24, 24)(imageView(large))),
+            captioned("12", sized(12, 12)(imageView(large))),
+        )),
+        section(star is null ? "A 24 pixel SVG, needs SDL3_image" : "A 24 pixel SVG", line(
+            captioned("12", sized(12, 12)(imageView(star))),
+            captioned("24", imageView(star)),
+            captioned("48", sized(48, 48)(imageView(star))),
+            captioned("96", sized(96, 96)(imageView(star))),
         )),
         section("As icons, 24 pixels in a 12 pixel box", column(gap: 10, cross: CrossAlign.start)(
             line(button("Scene", g.note("Scene"), icon: Icon(scene)),

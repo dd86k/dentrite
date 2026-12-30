@@ -3113,7 +3113,7 @@ private size_t wordStart(string l, size_t i)
 
 /// Word holding the character at byte `i` of `l` or just before it, else the run of other characters there, for
 /// selecting a word under a press.
-private size_t[2] wordAt(string l, size_t i)
+package size_t[2] wordAt(string l, size_t i)
 {
     bool word(size_t k)
     {

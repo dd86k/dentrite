@@ -5,6 +5,8 @@ import dentrite.c.sdl : SDL_IOStream, SDL_LoadFunction, SDL_LoadObject, SDL_Shar
 
 /// `IMG_Load`.
 alias LoadFn = extern (C) SDL_Surface* function(const(char)* file) nothrow @nogc;
+/// `IMG_LoadSizedSVG_IO`.
+alias LoadSizedSVGFn = extern (C) SDL_Surface* function(SDL_IOStream* src, int width, int height) nothrow @nogc;
 /// `IMG_Load_IO`.
 alias LoadIOFn = extern (C) SDL_Surface* function(SDL_IOStream* src, bool closeio) nothrow @nogc;
 
@@ -15,6 +17,8 @@ __gshared
 {
     LoadFn IMG_Load;      /// decodes a file into a new surface, null on failure
     LoadIOFn IMG_Load_IO; /// decodes a stream into a new surface, null on failure
+    /// draws an SVG as large as fits a size, null on failure. Leaves the stream open. Null if missing
+    LoadSizedSVGFn IMG_LoadSizedSVG_IO;
 }
 
 version (Windows)
@@ -53,6 +57,7 @@ bool loadSdlImage(const(char)* path)
         }
         IMG_Load = cast(LoadFn) SDL_LoadFunction(lib, "IMG_Load");
         IMG_Load_IO = cast(LoadIOFn) SDL_LoadFunction(lib, "IMG_Load_IO");
+        IMG_LoadSizedSVG_IO = cast(LoadSizedSVGFn) SDL_LoadFunction(lib, "IMG_LoadSizedSVG_IO");
         loaded = IMG_Load !is null && IMG_Load_IO !is null;
         return loaded;
     }

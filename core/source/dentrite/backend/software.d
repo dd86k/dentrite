@@ -2,7 +2,8 @@
 ///
 /// Follows the GL backend: pixel centers at half pixels, the top-left fill rule, bilinear texture sampling with
 /// clamped edges, premultiplied blending in the framebuffer's gamma space, alpha included. Custom draw
-/// batches are skipped. NOTE: channels can differ from GL's by a level where colors are interpolated.
+/// batches are skipped. NOTE: channels can differ from GL's by a level where colors are interpolated, and by more
+/// in mipmaps, which each GL driver makes its own way.
 module dentrite.backend.software;
 
 import dentrite.draw;
@@ -11,7 +12,7 @@ import dentrite.image : Image;
 import dentrite.platform : Renderer;
 import dentrite.text : GlyphAtlas;
 import std.algorithm.comparison : max, min;
-import std.math : abs, floor, round;
+import std.math : abs, ceil, floor, log2, round, sqrt;
 
 version (LittleEndian)
 {
@@ -21,12 +22,17 @@ else
     static assert(false, "pixels are read as 0xAABBGGRR words");
 }
 
+/// Frames an image keeps its mipmaps after they were last drawn.
+private enum ulong keepFrames = 120;
+
 /// Draws frames into `pixels`.
 final class SoftwareRenderer : Renderer
 {
     uint[] pixels; /// last frame as 0xAABBGGRR, rows top first
     int width;     /// frame width in physical pixels
     int height;    /// frame height in physical pixels
+    private Mipmaps[Image] mipmaps; /// smaller versions of images drawn below half size lately
+    private ulong frame;            /// frames rendered
 
     /// Clears to `clear` and draws the triangle batches of `mesh`.
     void render(FrameMesh mesh, GlyphAtlas atlas, Color clear)
@@ -38,6 +44,7 @@ final class SoftwareRenderer : Renderer
             pixels = new uint[cast(size_t) width * height];
         }
         pixels[] = clear.r | clear.g << 8 | clear.b << 16 | clear.a << 24;
+        ++frame;
         Texture glyphs = Texture(null, atlas.width, atlas.height, atlas.pixels);
         PixelRect screen = PixelRect(0, 0, width, height);
         foreach (ref const Batch b; mesh.batches)
@@ -48,6 +55,7 @@ final class SoftwareRenderer : Renderer
                 continue;
             }
             Texture tex = glyphs;
+            Mipmaps* mips;
             if (b.image !is null)
             {
                 Image img = cast(Image) b.image;
@@ -56,6 +64,10 @@ final class SoftwareRenderer : Renderer
                     continue;
                 }
                 tex = Texture(cast(const(uint)[]) img.pixels, img.width, img.height);
+                if (b.minified)
+                {
+                    mips = mipmapsOf(img, tex);
+                }
             }
             const FrameMesh src = b.source is null ? mesh : b.source;
             foreach (uint i; b.start / 3 .. (b.start + b.count) / 3)
@@ -70,8 +82,49 @@ final class SoftwareRenderer : Renderer
                         c.y += b.dy;
                     }
                 }
-                triangle(v[0], v[1], v[2], clip, tex);
+                triangle(v[0], v[1], v[2], clip, tex, mips);
             }
+        }
+        if (frame % keepFrames == 0)
+        {
+            dropStale();
+        }
+    }
+
+    /// Mipmaps of `img` with pixels `full`, brought up to date.
+    private Mipmaps* mipmapsOf(Image img, ref const Texture full)
+    {
+        Mipmaps* m = img in mipmaps;
+        if (m is null)
+        {
+            mipmaps[img] = Mipmaps(img.revision);
+            m = img in mipmaps;
+        }
+        else if (m.revision != img.revision)
+        {
+            img.areasSince(m.revision, (Rect r) {
+                m.update(full, PixelRect(cast(int) r.x, cast(int) r.y, cast(int) r.w, cast(int) r.h));
+            });
+            m.revision = img.revision;
+        }
+        m.used = frame;
+        return m;
+    }
+
+    /// Drops mipmaps not drawn in the last `keepFrames` frames.
+    private void dropStale()
+    {
+        Image[] stale;
+        foreach (Image img, ref Mipmaps m; mipmaps)
+        {
+            if (frame - m.used > keepFrames)
+            {
+                stale ~= img;
+            }
+        }
+        foreach (Image img; stale)
+        {
+            mipmaps.remove(img);
         }
     }
 
@@ -92,9 +145,9 @@ final class SoftwareRenderer : Renderer
     {
     }
 
-    /// Fills the pixels of triangle `a b c` inside `clip`.
+    /// Fills the pixels of triangle `a b c` inside `clip` from `full`, or its mipmaps `mips` if not null.
     private void triangle(ref const Vertex a, ref const Vertex b, ref const Vertex c, PixelRect clip,
-        ref const Texture tex)
+        ref const Texture full, Mipmaps* mips)
     {
         long ax = fixed(a.x);
         long ay = fixed(a.y);
@@ -131,6 +184,12 @@ final class SoftwareRenderer : Renderer
         }
         Edge[3] edges = [Edge(ax, ay, bx, by), Edge(bx, by, cx, cy), Edge(cx, cy, ax, ay)];
         Shading s = Shading(*pa, *pb, *pc);
+        Texture tex = full;
+        if (mips !is null)
+        {
+            tex = mips.level(full, mipLevel(s.texelsPerPixel));
+            s.scaleTexels(cast(float) tex.w / full.w, cast(float) tex.h / full.h);
+        }
         bool sameColor = a.rgba == b.rgba && b.rgba == c.rgba;
         bool sameUV = a.u == b.u && b.u == c.u && a.v == b.v && b.v == c.v;
         int offU;
@@ -270,6 +329,23 @@ private struct Shading
         return [v.rgba & 0xff, (v.rgba >> 8) & 0xff, (v.rgba >> 16) & 0xff, v.rgba >> 24, v.u, v.v];
     }
 
+    /// Texels a step of one pixel crosses, along the axis where it is more.
+    float texelsPerPixel() const
+    {
+        return sqrt(max(dx[4] * dx[4] + dx[5] * dx[5], dy[4] * dy[4] + dy[5] * dy[5]));
+    }
+
+    /// Scales the texel coordinates, for a texture of another size.
+    void scaleTexels(float ku, float kv)
+    {
+        at[4] *= ku;
+        dx[4] *= ku;
+        dy[4] *= ku;
+        at[5] *= kv;
+        dx[5] *= kv;
+        dy[5] *= kv;
+    }
+
     /// True if texels map one to one onto pixels with centers on texel centers, setting the texel offsets.
     bool texelAligned(out int offU, out int offV) const
     {
@@ -330,6 +406,133 @@ private struct Texture
             o[k] = top * (1 - wy) + bottom * wy;
         }
     }
+}
+
+/// Mipmap to sample at `ratio` texels per pixel, 0 for full size. The largest that leaves at most 2 texels per
+/// pixel, which bilinear sampling covers. NOTE: the GL shader picks the same with its bias.
+private int mipLevel(float ratio)
+{
+    enum float eps = 1e-3f;
+    return ratio > 2 ? max(0, cast(int) ceil(log2(ratio) - eps) - 1) : 0;
+}
+
+/// Smaller versions of an image, each half the one before, made when first sampled.
+private struct Mipmaps
+{
+    ulong revision;           /// image revision they show
+    ulong used;               /// frame they were last drawn in
+    private Texture[] levels; /// half size first
+
+    /// Level `n` of the image with pixels `full`, 0 for `full` itself, or the smallest there is.
+    Texture level(ref const Texture full, int n)
+    {
+        while (levels.length < n)
+        {
+            Texture from = levels.length > 0 ? levels[$ - 1] : full;
+            if (from.w == 1 && from.h == 1)
+            {
+                break;
+            }
+            int w = max(1, from.w / 2);
+            int h = max(1, from.h / 2);
+            uint[] texels = new uint[cast(size_t) w * h];
+            halve(from, texels, w, h, PixelRect(0, 0, w, h));
+            levels ~= Texture(texels, w, h);
+        }
+        n = min(n, cast(int) levels.length);
+        return n > 0 ? levels[n - 1] : full;
+    }
+
+    /// Makes the texels over `area` of the image again from its pixels `full`.
+    void update(ref const Texture full, PixelRect area)
+    {
+        Texture from = full;
+        foreach (ref Texture to; levels)
+        {
+            int x0 = cast(int)(cast(long) area.x * to.w / from.w);
+            int y0 = cast(int)(cast(long) area.y * to.h / from.h);
+            int x1 = cast(int) ceilDiv(cast(long)(area.x + area.w) * to.w, from.w);
+            int y1 = cast(int) ceilDiv(cast(long)(area.y + area.h) * to.h, from.h);
+            area = PixelRect(x0, y0, x1 - x0, y1 - y0);
+            halve(from, cast(uint[]) to.texels, to.w, to.h, area);
+            from = to;
+        }
+    }
+}
+
+/// Source texels one halved texel covers along an axis, and how much of each.
+private struct Taps
+{
+    int first;       /// first source texel
+    int count;       /// source texels, 1 to 3
+    float[3] weight; /// share of each, 1 in total
+
+    /// Taps of texel `i` when `n` texels become `half`.
+    this(int n, int half, int i)
+    {
+        first = n == 1 ? 0 : i * 2;
+        count = n == 1 ? 1 : 2 + n % 2;
+        final switch (count)
+        {
+        case 1:
+            weight = [1, 0, 0];
+            break;
+        case 2:
+            weight = [0.5f, 0.5f, 0];
+            break;
+        case 3:
+            weight = [cast(float)(half - i) / n, cast(float) half / n, cast(float)(i + 1) / n];
+            break;
+        }
+    }
+}
+
+/// Fills `area` of `to`, `w` by `h` texels, with the averages of the `from` texels each covers.
+private void halve(ref const Texture from, uint[] to, int w, int h, PixelRect area)
+{
+    bool even = from.w == w * 2 && from.h == h * 2;
+    foreach (int y; area.y .. area.y + area.h)
+    {
+        uint[] row = to[cast(size_t) y * w .. cast(size_t)(y + 1) * w];
+        if (even)
+        {
+            const(uint)[] top = from.texels[cast(size_t) y * 2 * from.w .. $][0 .. from.w];
+            const(uint)[] bottom = from.texels[(cast(size_t) y * 2 + 1) * from.w .. $][0 .. from.w];
+            foreach (size_t x; area.x .. area.x + area.w)
+            {
+                row[x] = average(top[x * 2], top[x * 2 + 1], bottom[x * 2], bottom[x * 2 + 1]);
+            }
+            continue;
+        }
+        Taps v = Taps(from.h, h, y);
+        foreach (int x; area.x .. area.x + area.w)
+        {
+            Taps u = Taps(from.w, w, x);
+            float[4] sum = 0;
+            foreach (int j; 0 .. v.count)
+            {
+                foreach (int i; 0 .. u.count)
+                {
+                    uint t = from.texels[cast(size_t)(v.first + j) * from.w + u.first + i];
+                    float k = v.weight[j] * u.weight[i];
+                    foreach (int c; 0 .. 4)
+                    {
+                        sum[c] += ((t >> (c * 8)) & 0xff) * k;
+                    }
+                }
+            }
+            row[x] = to8(sum[0]) | to8(sum[1]) << 8 | to8(sum[2]) << 16 | to8(sum[3]) << 24;
+        }
+    }
+}
+
+/// Average of four texels per channel, rounded.
+private uint average(uint a, uint b, uint c, uint d)
+{
+    enum uint mask = 0x00ff00ff;
+    uint low = (a & mask) + (b & mask) + (c & mask) + (d & mask) + 0x00020002;
+    uint high = ((a >> 8) & mask) + ((b >> 8) & mask) + ((c >> 8) & mask) + ((d >> 8) & mask) + 0x00020002;
+    return ((low >> 2) & mask) | ((high >> 2) & mask) << 8;
 }
 
 /// Shades and blends `row`, pixels `x` onward of row `y`. Colors and texel coordinates come from the planes
@@ -517,6 +720,67 @@ unittest
     assert(px(4, 0) == 0xff0000ff && px(5, 1) == 0xff0000ff, "red texel stretched");
     assert(px(0, 4) == 0xff000080, "tinted to half");
     assert(px(4, 4) == 0xffffff00 && px(5, 5) == 0xffffff00);
+}
+
+// Below half size an image shows the average of what it covers, odd sizes too. Changed pixels reach the mipmaps, the
+// same as making them afresh.
+unittest
+{
+    /// Pixels of `img` drawn into `w` by `h` by `r`.
+    uint[] shrunk(SoftwareRenderer r, Image img, int w, int h)
+    {
+        DrawList l;
+        l.image(Rect(0, 0, w, h), img);
+        FrameMesh m = new FrameMesh;
+        Tessellator t;
+        t.run(l, m, w, h);
+        r.render(m, new GlyphAtlas(64, 64), Color(0, 0, 0, 255));
+        return r.pixels.dup;
+    }
+
+    /// Stripes a pixel wide, white where `x` is a multiple of `every`.
+    Image stripes(int w, int h, int every)
+    {
+        Image img = new Image(w, h);
+        foreach (int y; 0 .. h)
+        {
+            foreach (int x; 0 .. w)
+            {
+                ubyte c = x % every == 0 ? 255 : 0;
+                img.set(x, y, c, c, c, 255);
+            }
+        }
+        return img;
+    }
+
+    assert(mipLevel(1) == 0 && mipLevel(2) == 0 && mipLevel(2.1) == 1 && mipLevel(4) == 1 && mipLevel(4.1) == 2);
+    SoftwareRenderer r = new SoftwareRenderer;
+    foreach (uint p; shrunk(r, stripes(64, 64, 8), 8, 8))
+    {
+        assert(abs(cast(int)(p & 0xff) - 32) <= 2, "one in eight white");
+    }
+    foreach (uint p; shrunk(r, stripes(203, 77, 2), 29, 11))
+    {
+        assert(abs(cast(int)(p & 0xff) - 128) <= 12, "even gray");
+    }
+    Image line = new Image(100, 1);
+    line.pixels[] = 255;
+    foreach (uint p; shrunk(r, line, 10, 1))
+    {
+        assert(p == 0xffffffff);
+    }
+
+    Image img = stripes(203, 150, 5);
+    shrunk(r, img, 20, 15);
+    foreach (int y; 60 .. 71)
+    {
+        foreach (int x; 60 .. 141)
+        {
+            img.set(x, y, 255, 0, 0, 255);
+        }
+    }
+    img.changed(Rect(60, 60, 81, 11));
+    assert(shrunk(r, img, 20, 15) == shrunk(new SoftwareRenderer, img, 20, 15));
 }
 
 // A shadow with a blur wider than twice its radius blends every pixel once, so none is darker than its core.

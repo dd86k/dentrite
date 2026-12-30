@@ -40,6 +40,7 @@ enum : GLenum
     GL_RENDERER = 0x1F01,
     GL_NEAREST = 0x2600,
     GL_LINEAR = 0x2601,
+    GL_LINEAR_MIPMAP_NEAREST = 0x2701,
     GL_TEXTURE_MAG_FILTER = 0x2800,
     GL_TEXTURE_MIN_FILTER = 0x2801,
     GL_TEXTURE_WRAP_S = 0x2802,
@@ -80,6 +81,7 @@ extern (System) nothrow @nogc __gshared
     void function(GLenum, GLuint) glBindTexture;                           /// binds a texture
     void function(GLenum) glActiveTexture;                                 /// texture unit
     void function(GLenum, GLenum, GLint) glTexParameteri;                  /// texture parameter
+    void function(GLenum) glGenerateMipmap;                                /// mipmaps from the full size
     void function(GLenum, GLint) glPixelStorei;                            /// pixel store mode
     void function(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const(void)*)
         glTexImage2D;                                                      /// allocates and fills

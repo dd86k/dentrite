@@ -491,5 +491,6 @@ final class GuestScreen : Node
 - A `CursorImage` is read once. Make a new one to change the picture, and keep
   those that come back, such as each step of an animation.
 - The image is the size at 100% display scale, and the system scales it up for
-  others. Pass larger ones as the last argument to keep it sharp.
+  others. Pass larger ones as the last argument to keep it sharp, such as
+  `svg.at(2)` for an SVG.
 - `cursor` still shows where the platform cannot draw the image.

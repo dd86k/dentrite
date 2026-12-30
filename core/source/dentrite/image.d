@@ -6,11 +6,14 @@
 module dentrite.image;
 
 import dentrite.geom : Rect, Size, intersect;
-import std.algorithm.comparison : min;
-import std.math : ceil, floor;
+import std.algorithm.comparison : max, min;
+import std.algorithm.mutation : swap;
+import std.math : ceil, floor, round;
 
 /// Side of the square tiles `Image` tracks changes in, in pixels.
 private enum int tileSide = 64;
+/// Bytes of redrawn sizes an `Image` keeps, besides the last one.
+private enum size_t redrawnBytes = 16 << 20;
 
 /// Picture with a fixed size. Change pixels in place, then call `changed` and repaint what shows it.
 final class Image
@@ -21,6 +24,8 @@ final class Image
     private ulong revision_; /// bumped by `changed`
     private ulong whole;    /// revision of the last change to the whole image
     private ulong[] tiles;  /// revision each tile last changed in, row by row, null before the first partial change
+    private Image delegate(int w, int h) redraw; /// see `drawWith`, null for plain pixels
+    private Image[] redrawn; /// sizes made by `redraw`, last used first
 
     /// Transparent image of `w` by `h` pixels.
     this(int w, int h)
@@ -80,9 +85,58 @@ final class Image
         return width == 0 || height == 0;
     }
 
+    /// Makes renderers draw the picture again with `draw` at the size it shows, for vector pictures such as SVGs.
+    /// `pixels` stays the natural size. `draw` returns an image of `w` by `h`, or null to use `pixels` from then on.
+    /// NOTE: `draw` runs on the UI thread while painting. A call to `changed` drops it.
+    void drawWith(Image delegate(int w, int h) draw)
+    {
+        redraw = draw;
+        redrawn = null;
+    }
+
+    /// Picture drawn at `scale` times its size, such as a larger cursor of an SVG. The image itself without
+    /// `drawWith`.
+    Image at(float scale)
+    {
+        if (redraw is null || empty)
+        {
+            return this;
+        }
+        int w = max(1, cast(int) round(width * scale));
+        int h = max(1, cast(int) round(height * scale));
+        if (w == width && h == height)
+        {
+            return this;
+        }
+        size_t bytes;
+        Image[] kept;
+        foreach (size_t i, Image img; redrawn)
+        {
+            if (img.width == w && img.height == h)
+            {
+                swap(redrawn[0], redrawn[i]);
+                return redrawn[0];
+            }
+            if (bytes + img.pixels.length <= redrawnBytes)
+            {
+                bytes += img.pixels.length;
+                kept ~= img;
+            }
+        }
+        Image made = redraw(w, h);
+        if (made is null || made.width != w || made.height != h)
+        {
+            drawWith(null);
+            return this;
+        }
+        redrawn = made ~ kept;
+        return made;
+    }
+
     /// Tells renderers the pixels changed, so they upload them again.
     void changed()
     {
+        drawWith(null);
         whole = ++revision_;
     }
 
@@ -95,6 +149,7 @@ final class Image
         {
             return;
         }
+        drawWith(null);
         ++revision_;
         int across = tileCount(width);
         if (tiles is null)
@@ -257,6 +312,40 @@ unittest
     assert(areas(3) == [Rect(0, 0, 200, 150)] && areas(4) == [Rect(0, 0, 64, 64)]);
     img.changed(Rect(-1e9, -1e9, 2e9, 2e9));
     assert(areas(5) == [Rect(0, 0, 200, 150)]);
+}
+
+// Sizes are drawn once each, the natural one never. Old ones go when they take too much memory, and changed pixels
+// or a failed draw leave the plain image.
+unittest
+{
+    int draws;
+    Image img = new Image(10, 4);
+    assert(img.at(2) is img, "plain pixels");
+
+    /// Count and return a blank image.
+    Image draw(int w, int h)
+    {
+        ++draws;
+        return new Image(w, h);
+    }
+
+    img.drawWith(&draw);
+    assert(img.at(1) is img && draws == 0);
+    Image twice = img.at(2);
+    assert(twice.width == 20 && twice.height == 8);
+    Image tiny = img.at(0.01);
+    assert(tiny.width == 1 && tiny.height == 1);
+    assert(img.at(2) is twice && img.at(0.01) is tiny && draws == 2);
+    Image big = img.at(500);
+    assert(img.at(500) is big && img.at(2) is twice && draws == 3);
+    img.at(501);
+    assert(img.at(2) is twice && draws == 4);
+    img.at(500);
+    assert(img.at(2) is twice && draws == 5, "only the large one was dropped");
+    img.changed(Rect(0, 0, 1, 1));
+    assert(img.at(2) is img && draws == 5);
+    img.drawWith((int w, int h) => null);
+    assert(img.at(3) is img && img.redraw is null);
 }
 
 /// Tiles needed to cover `length` pixels.

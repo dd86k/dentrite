@@ -312,6 +312,7 @@ void SDL_UnloadObject(SDL_SharedObject* handle); /// closes a shared library
 /// Opaque read and write stream.
 struct SDL_IOStream;
 SDL_IOStream* SDL_IOFromConstMem(const(void)* mem, size_t size); /// read-only stream over memory
+bool SDL_CloseIO(SDL_IOStream* io);                      /// frees a stream
 SDL_Surface* SDL_LoadBMP_IO(SDL_IOStream* src, bool closeio); /// decodes a BMP file, null on failure
 SDL_Surface* SDL_ConvertSurface(SDL_Surface* surface, uint format); /// copy in pixel format `format`
 bool SDL_LockSurface(SDL_Surface* surface);              /// makes `pixels` readable

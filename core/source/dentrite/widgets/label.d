@@ -5,6 +5,7 @@ import dentrite.immediate : Id, Ui;
 import dentrite.node;
 import dentrite.signals : effect;
 import dentrite.text;
+import dentrite.widgets.textselect : TextSelector;
 import std.algorithm.comparison : max;
 import std.algorithm.searching : canFind;
 import std.array : replace;
@@ -113,7 +114,8 @@ void paintLines(ref PaintContext ctx, ShapedRun run, const Line[] lines, Point o
 }
 
 /// Text leaf. Breaks at `\n`, and to fit a bounded width when `wrap` is set, see `dentrite.text.wrap`. With
-/// `elide` it is one line instead, cut with an ellipsis when too wide.
+/// `elide` it is one line instead, cut with an ellipsis when too wide. With `selectable` its text can be copied, see
+/// `selector`.
 final class Label : Node
 {
     string text;        /// text shown
@@ -121,7 +123,8 @@ final class Label : Node
     bool wrap;          /// break lines to fit
     bool elide;         /// one line, cut to fit
     TextAlign align_;   /// placement in a wider box
-    Node target;        /// control it names, focused by a click, see `labels`
+    Node target;        /// control it names, focused by a click unless selectable, see `labels`
+    TextSelector selector; /// selection of a selectable label, else null
     private ShapedRun run;  /// shaped content
     private Line[] lines;   /// wrapped lines
     private FontFile font;  /// font from `setFont`, none when it has no path or data
@@ -131,13 +134,22 @@ final class Label : Node
 
     /// Creates a label.
     this(string text, string variant = null, bool wrap = false, TextAlign align_ = TextAlign.start,
-        bool elide = false)
+        bool elide = false, bool selectable = false)
     {
         this.text = text;
         this.variant = variant;
         this.wrap = wrap;
         this.align_ = align_;
         this.elide = elide;
+        if (selectable)
+        {
+            selector = new TextSelector(this);
+            interactive = true;
+            focusable = true;
+            longPress = true;
+            hasContextMenu = true;
+            cursor = CursorShape.text;
+        }
     }
 
     /// Draws with font `f`, such as from `findFont`, at `size`, over the style's font and size. NaN keeps the
@@ -184,16 +196,20 @@ final class Label : Node
             target.labelledBy = null;
         }
         target = n;
-        interactive = n !is null;
+        interactive = n !is null || selector !is null;
         if (n !is null)
         {
             n.labelledBy = this;
         }
     }
 
-    /// A left click focuses the first Tab stop in `target`.
+    /// Selects text, else a left click focuses the first Tab stop in `target`.
     override bool onPointer(ref const PointerEvent e)
     {
+        if (selector !is null)
+        {
+            return selector.pointer(e);
+        }
         if (target is null || e.button != 1)
         {
             return false;
@@ -206,6 +222,52 @@ final class Label : Node
             }
         }
         return e.kind == PointerKind.down || e.kind == PointerKind.up;
+    }
+
+    /// Never a Tab stop, see `dentrite.widgets.textselect`.
+    override bool tabStop()
+    {
+        return false;
+    }
+
+    /// Keys of selected text.
+    override bool onKey(ref const KeyEvent e)
+    {
+        return selector !is null && selector.key(e);
+    }
+
+    /// Drops the selection with the focus.
+    override void onFocus(bool gained)
+    {
+        if (selector !is null)
+        {
+            selector.focus(gained);
+        }
+    }
+
+    /// Selects the word under `p`. The context menu still opens.
+    override bool onLongPress(Point p)
+    {
+        if (selector !is null)
+        {
+            selector.longPress(p);
+        }
+        return false;
+    }
+
+    /// Opens the menu to copy a selectable label.
+    override bool onContextMenu(Point p, bool keyboard)
+    {
+        return selector !is null && selector.openMenu(p, keyboard);
+    }
+
+    /// Drops the menu and handles with the label.
+    override void onDetach()
+    {
+        if (selector !is null)
+        {
+            selector.detach();
+        }
     }
 
     /// Static text.
@@ -232,6 +294,7 @@ final class Label : Node
             {
                 run = next;
                 lines = [Line(0, next.glyphs.length, 0, next.width)];
+                laidOut(st);
                 markNeedsPaint();
                 return;
             }
@@ -257,6 +320,15 @@ final class Label : Node
         markNeedsLayout();
     }
 
+    /// Tells the selection about new `lines`, in style `s`.
+    private void laidOut(const ref TextStyle s)
+    {
+        if (selector !is null)
+        {
+            selector.laidOut(text, run, lines, tree.text.lineHeight(s.font, s.size), align_);
+        }
+    }
+
     /// Shapes, wraps if allowed, and sizes to the widest line.
     protected override Size performLayout(Constraints c)
     {
@@ -271,6 +343,7 @@ final class Label : Node
             }
             run = t.shape(s.font, s.size, one, s.features);
             lines = [Line(0, run.glyphs.length, 0, run.width)];
+            laidOut(s);
             return Size(run.width / t.ppp, t.lineHeight(s.font, s.size));
         }
         run = t.shape(s.font, s.size, text, s.features);
@@ -283,6 +356,7 @@ final class Label : Node
         {
             lines = [Line(0, run.glyphs.length, 0, run.width)];
         }
+        laidOut(s);
         float w = 0;
         foreach (ref Line l; lines)
         {
@@ -291,20 +365,25 @@ final class Label : Node
         return Size(w / t.ppp, lines.length * t.lineHeight(s.font, s.size));
     }
 
-    /// The lines.
+    /// The highlight and the lines.
     override void paint(ref PaintContext ctx, Point origin)
     {
         TextStyle s = withFont(ctx.style!TextStyle(variant));
+        if (selector !is null)
+        {
+            selector.paint(ctx, origin);
+        }
         paintLines(ctx, run, lines, origin, size.w, align_, s);
     }
 }
 
 /// Fixed text. It names `for_` for screen readers, and `live` sets how they announce changes. `elide` keeps it
-/// to one line, cut with an ellipsis.
+/// to one line, cut with an ellipsis. `selectable` lets its text be selected and copied, for an error or an address.
+/// It then takes presses meant for what is below, such as a list row, and no longer focuses `for_` on a click.
 Label label(string text, string variant = null, bool wrap = false, TextAlign align_ = TextAlign.start,
-    string tooltip = null, Node for_ = null, Live live = Live.off, bool elide = false)
+    string tooltip = null, Node for_ = null, Live live = Live.off, bool elide = false, bool selectable = false)
 {
-    Label l = new Label(text, variant, wrap, align_, elide);
+    Label l = new Label(text, variant, wrap, align_, elide, selectable);
     l.setTooltip(tooltip);
     l.accessLive = live;
     l.labels(for_);
@@ -312,12 +391,13 @@ Label label(string text, string variant = null, bool wrap = false, TextAlign ali
 }
 
 /// Text bound to `text`, re-read when the signals it reads change. The effect belongs to the current owner.
-/// `for_` and `live` as for fixed text, such as `label(() => status.get, live: Live.polite)` for a status line.
+/// `for_`, `live` and `selectable` as for fixed text, such as `label(() => status.get, live: Live.polite)` for a
+/// status line. A new text drops the selection.
 Label label(string delegate() text, string variant = null, bool wrap = false,
     TextAlign align_ = TextAlign.start, string tooltip = null, Node for_ = null, Live live = Live.off,
-    bool elide = false)
+    bool elide = false, bool selectable = false)
 {
-    Label l = new Label(null, variant, wrap, align_, elide);
+    Label l = new Label(null, variant, wrap, align_, elide, selectable);
     l.setTooltip(tooltip);
     l.accessLive = live;
     l.labels(for_);

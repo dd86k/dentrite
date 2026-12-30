@@ -43,7 +43,7 @@ The slider and the spin box share `s.width`, so either one moves the other.
 
 | Builder | Module | Gallery page |
 |---|---|---|
-| `label(text)`, `label(() => text)` | `label` | Text |
+| `label(text, selectable:)`, `label(() => text)` | `label` | Text |
 | `button(caption, onClick:)` | `button` | Buttons |
 | `link(text, url)`, `link(text, onActivate:)` | `link` | Links |
 | `richText()("text ", span(text, variant), linkSpan(text, url))` | `richtext` | Rich text |
@@ -61,7 +61,7 @@ The slider and the spin box share `s.width`, so either one moves the other.
 
 A link opens its address with the system's browser through `Host.openUrl`,
 which apps can call too. `onActivate:` replaces that, for a link within the
-app.
+app. A right click on a link with an address offers to copy it.
 
 For a link in a sentence, use `richText`. It wraps strings, styled spans and
 links as one text. A delegate returning the spans binds it to signals:
@@ -84,6 +84,15 @@ Node updateNote(Signal!int updates)
 
 Tab stops at each link. A press beside a link goes to what is below, such as
 a list row.
+
+`selectable: true` on a `label` or `richText` lets its text be selected and
+copied, for an error message, a path or an address:
+`label(() => error.get, wrap: true, selectable: true)`. A double click selects
+a word, a triple click a line, and Ctrl+A, Ctrl+C and the context menu work
+as in a text field. Copying past the ellipsis of an `elide:` label brings the
+hidden rest along. Leave it off in buttons and list rows, as it takes their
+presses. It is no Tab stop, so a dialog still opens with the focus on its
+button.
 
 Lists, trees and tables are in [chapter 5](05-collections.md); menus,
 dialogs and tooltips in [chapter 6](06-commands.md).
@@ -272,8 +281,8 @@ Text boxes and text areas have a context menu with Cut, Copy, Paste and
 Select all, and Undo and Redo in text areas. The same actions are methods,
 such as `box.copy()` and `area.paste()`, for a toolbar or a menu of your own.
 `editWords` in `dentrite.widgets.editmenu` holds the labels, to translate
-them. A `contextMenu` around a single field replaces its menu, and one around
-more content, such as a list row, leaves it.
+them, also for links and selectable text. A `contextMenu` around a single field
+replaces its menu, and one around more content, such as a list row, leaves it.
 
 On a touch screen, a double tap in a field selects a word and shows a handle
 under each end, which a drag moves. A long press also opens the context menu,

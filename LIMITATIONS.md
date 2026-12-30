@@ -77,10 +77,16 @@ Known gaps, by area.
 - SDL3_image is only loaded at run time, no configuration links it. Without it only PNG loads.
 - PNG: 16-bit samples keep their high byte, gamma, color profiles and APNG frames are ignored.
 - One texture per image, no atlas, so many images split batches.
-- SVGs load at their own size, not the display scale.
-- No mipmaps (below half size aliases), no rounded corners.
+- SVGs are drawn again at the size they show up to 4096 pixels a side, larger
+  ones stretch. Window and tray icons and cursors use the natural size, pass
+  `Image.at(scale)` for others. Drawing runs on the UI thread, and SDL3_image
+  leaves out text, filters and other parts of the format.
+- Images stretched out of their aspect blur along the side that shrinks less,
+  below half size.
+- No rounded corners.
 - Animations show their first frame.
-- A scaled sub-image blends in pixels just outside it.
+- A scaled sub-image blends in pixels just outside it, more of them the
+  smaller it is drawn.
 
 ## Text
 
@@ -155,10 +161,10 @@ Known gaps, by area.
   not the controls of an island, which hits as one node.
 - Touch sizes leave dock tab bars, scroll bars and text sizes as they are.
   Check boxes and radios get a bigger box but no taller row.
-- Touch selection handles are for retained text boxes and text areas, not
-  island text boxes. They follow the text one frame late. There is no
-  floating cut, copy or paste bar, the context menu opens first and the
-  handles show once it closes.
+- Touch selection handles are for retained text boxes, text areas and
+  selectable text, not island text boxes. They follow the text one frame
+  late. There is no floating cut, copy or paste bar, the context menu opens
+  first and the handles show once it closes.
 - Selected text moves by dragging it with a mouse only, a touch or pen drag
   selects or scrolls.
 - Drag scrolling covers scroll views, tables, text areas and tab bars. Dock tab
@@ -199,8 +205,12 @@ Known gaps, by area.
 - Tooltips: text only.
 - Links: no visited state. Links in wrapped text take `richText`, which islands
   do not have, put labels and links in a row there.
-- Rich text: spans pick a text variant, not a font or color of their own. No
-  selecting or copying, as in labels.
+- Rich text: spans pick a text variant, not a font or color of their own.
+- Selectable labels and rich text: a selection stays within one of them, and
+  dragging past the edge of a scroll view does not scroll it. No Shift+arrows,
+  and Tab does not stop there, so without a pointer only a screen reader
+  reaches the text. Its caret and selection are not exposed. Not in islands.
+- Links in islands have no menu to copy their address.
 - Popups: a plain column stretches to the window width, give it a width.
   Menus size to their items.
 - Menus: mnemonics show only after a menu opened from the keyboard (Alt alone

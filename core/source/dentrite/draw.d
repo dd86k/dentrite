@@ -14,6 +14,7 @@
 /// shift, which gives the same pixels as tessellating it at the new place.
 module dentrite.draw;
 
+import core.bitop : bsr;
 import core.time : Duration, MonoTime;
 import dentrite.geom;
 import dentrite.image : Image;
@@ -238,6 +239,7 @@ struct Batch
     Layer layer;          /// child layer instead of triangles, or null. Never in a frame's mesh
     Rect bounds;          /// child layer bounds when recorded, logical pixels
     Image image;          /// texture instead of the glyph atlas, or null
+    bool minified;        /// some of `image` shows below half size, sample its mipmaps
 }
 
 /// Tessellated frame or layer: one vertex and index buffer, split into batches. A composed frame has no
@@ -839,7 +841,7 @@ struct Tessellator
         }
     }
 
-    /// Quad of an image command, edges snapped to pixels.
+    /// Quad of an image command, edges snapped to pixels. Vector pictures are drawn again for its size.
     private void image(const ref DrawCmd c)
     {
         if (c.image is null || c.image.empty)
@@ -852,13 +854,54 @@ struct Tessellator
         {
             return;
         }
-        sample(c.image);
+        Image img = cast(Image) c.image;
+        Image drawn = img.at(redrawScale(max(img.width, img.height), p, s));
+        if (drawn !is img)
+        {
+            float kx = cast(float) drawn.width / img.width;
+            float ky = cast(float) drawn.height / img.height;
+            s = Rect(s.x * kx, s.y * ky, s.w * kx, s.h * ky);
+        }
+        sample(drawn);
         uint color = c.fill.premul;
         uint b = vertex(p.x, p.y, s.x, s.y, color);
         vertex(p.right, p.y, s.right, s.y, color);
         vertex(p.right, p.bottom, s.right, s.bottom, color);
         vertex(p.x, p.bottom, s.x, s.bottom, color);
         quad(b, b + 1, b + 2, b + 3);
+        if (s.w > p.w * 2 || s.h > p.h * 2)
+        {
+            m.batches[$ - 1].minified = true;
+        }
+    }
+
+    /// Scale to redraw a picture at whose longer side is `side`, to show `source` of it in `to`. Exact at the display
+    /// scale and for small sizes. Others round up to a few steps, so resizing does not redraw every frame.
+    private float redrawScale(int side, Rect to, Rect source) const
+    {
+        float kx = to.w / source.w;
+        float ky = to.h / source.h;
+        float scale = max(kx, ky);
+        if (abs(to.w - source.w * ky) <= 1 || abs(to.h - source.h * kx) <= 1)
+        {
+            // not stretched, only snapped to pixels, which moves the longer side less
+            scale = source.w >= source.h ? kx : ky;
+        }
+        enum int exactSide = 256;
+        enum int maxSide = 4096;
+        float want = side * scale;
+        float natural = side * ppp;
+        if (want > exactSide && abs(want - natural) <= 1)
+        {
+            // snapping moves an edge by up to a pixel
+            want = natural;
+        }
+        else if (want > exactSide && want < maxSide)
+        {
+            int step = 1 << (bsr(cast(int) want) - 3);
+            want = ceil(want / step) * step;
+        }
+        return min(want, max(maxSide, side)) / side;
     }
 
     /// Glyph quads of a text command.
@@ -1179,11 +1222,13 @@ struct Compositor
                     && p.image is b.image && p.start + p.count == b.start)
                 {
                     p.count += b.count;
+                    p.minified |= b.minified;
                     continue;
                 }
             }
             Batch nb = Batch(clip, b.start, b.count, l.mesh, dx, dy);
             nb.image = cast(Image) b.image;
+            nb.minified = b.minified;
             m.batches ~= nb;
         }
     }
@@ -1379,6 +1424,63 @@ unittest
     assert(m.batches[2].image is b && m.batches[3].image is null);
     assert(m.vertices[12] == Vertex(20, 0, 1, 0, white.premul));
     assert(m.vertices[14] == Vertex(36, 8, 3, 2, white.premul));
+}
+
+// Only images below half size ask for mipmaps, and layers pass that on when their batches join.
+unittest
+{
+    Image img = new Image(64, 64);
+
+    /// Batches of `img` drawn at each of `sides`, composed from a layer.
+    Batch[] batches(float[] sides...)
+    {
+        float[] all = sides.dup;
+        Compositor composer;
+        Layer root = new Layer((Layer l, ref DrawList list, Point origin, Rect clip) {
+            foreach (float side; all)
+            {
+                list.image(Rect(0, 0, side, side), img);
+            }
+            l.complete = true;
+        });
+        FrameMesh m = new FrameMesh;
+        composer.compose(root, m, 100, 100);
+        return m.batches;
+    }
+
+    assert(batches(64, 32).length == 1 && batches(64, 32)[0].minified == false);
+    assert(batches(64, 31).length == 1 && batches(64, 31)[0].minified);
+}
+
+// Vector pictures are drawn for the pixels they cover: exact at the display scale, in steps past 256 pixels, with
+// the source rect following.
+unittest
+{
+    Image img = new Image(400, 200);
+    img.drawWith((int w, int h) => new Image(w, h));
+    Color white = Color(255, 255, 255, 255);
+
+    /// Image and far corner of the quad for `img` drawn into `r` at 150%.
+    Image drawn(Rect r, out Vertex corner, Rect source = Rect.init)
+    {
+        DrawList l;
+        l.image(r, img, white, source);
+        FrameMesh m = new FrameMesh;
+        Tessellator t;
+        t.ppp = 1.5;
+        t.run(l, m, 8000, 8000);
+        corner = m.vertices[2];
+        return m.batches[0].image;
+    }
+
+    Vertex v;
+    Image natural = drawn(Rect(0.3, 0, 400, 200), v);
+    assert(natural.width == 600 && natural.height == 300 && v.u == 600 && v.v == 300);
+    assert(drawn(Rect(0, 0, 100, 100), v, Rect(0, 0, 100, 100)) is img.at(1.5) && v.u == 150 && v.v == 150);
+    assert(drawn(Rect(0, 0, 50, 25), v).width == 75 && v.u == 75 && v.v == 38, "a texel per pixel");
+    assert(drawn(Rect(0, 0, 20, 50), v).height == 75, "sharp along the side stretched most");
+    assert(drawn(Rect(0, 0, 410, 205), v) is drawn(Rect(0, 0, 420, 210), v) && v.u == 640 && v.v == 320);
+    assert(drawn(Rect(0, 0, 5000, 2500), v).width == 4096);
 }
 
 // Meshes made by one tessellator keep their own memory, an exact fit until they grow.

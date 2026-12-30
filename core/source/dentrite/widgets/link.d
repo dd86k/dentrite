@@ -6,6 +6,7 @@ import dentrite.node;
 import dentrite.signals : effect;
 import dentrite.text;
 import dentrite.widgets.button : ButtonState, PressBehavior;
+import dentrite.widgets.editmenu : EditMenu, menuReplaced;
 import std.algorithm.comparison : max, min;
 import std.math : round;
 
@@ -58,6 +59,7 @@ final class Link : Node
     string url;                 /// address opened on activation, null for none
     void delegate() onActivate; /// runs on activation in place of opening `url`
     bool enabled = true;        /// accepts clicks
+    private EditMenu menu;      /// offers to copy `url`, made on first use
 
     mixin PressBehavior;
 
@@ -65,7 +67,7 @@ final class Link : Node
     this(string text, string url, void delegate() onActivate)
     {
         this.text = text;
-        this.url = url;
+        setUrl(url);
         this.onActivate = onActivate;
         interactive = true;
         focusable = true;
@@ -99,6 +101,31 @@ final class Link : Node
     void setUrl(string s)
     {
         url = s;
+        hasContextMenu = s.length > 0;
+    }
+
+    /// Opens a menu to copy the address, if it has one. A context menu around the link alone replaces it.
+    override bool onContextMenu(Point p, bool keyboard)
+    {
+        if (enabled == false || url.length == 0 || tree is null || menuReplaced(this))
+        {
+            return false;
+        }
+        if (menu is null)
+        {
+            menu = new EditMenu(null);
+        }
+        menu.open(tree, Rect(p.x, p.y, 0, 0), keyboard, url);
+        return true;
+    }
+
+    /// Drops the menu with the link.
+    override void onDetach()
+    {
+        if (menu !is null)
+        {
+            menu.drop();
+        }
     }
 
     /// Enables or disables.
@@ -139,7 +166,7 @@ final class Link : Node
 
 /// Retained link: `link("Project page", "https://example.org")` opens the address with the system's handler,
 /// `link("Show log", onActivate: &showLog)` runs an action instead. `enabled` greys it out and stops input when
-/// false.
+/// false. A right click offers to copy the address.
 Link link(string text, string url = null, void delegate() onActivate = null, bool delegate() enabled = null,
     string tooltip = null, string accessName = null)
 {

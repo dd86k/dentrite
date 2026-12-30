@@ -5,10 +5,12 @@ import dentrite.access : AccessParts;
 import dentrite.node;
 import dentrite.signals : effect;
 import dentrite.text;
+import dentrite.widgets.editmenu : EditMenu, menuReplaced;
 import dentrite.widgets.label : TextAlign, TextStyle;
 import dentrite.widgets.link : LinkStyle;
+import dentrite.widgets.textselect : TextSelector;
 import std.algorithm.comparison : max, min;
-import std.algorithm.searching : canFind;
+import std.algorithm.searching : any, canFind;
 import std.math : round;
 
 /// Part of a rich text. Build it with `span` or `linkSpan`.
@@ -39,9 +41,13 @@ RichSpan linkSpan(string text, string url = null, void delegate() onActivate = n
 /// Styled text with links. Build it with `richText`.
 ///
 /// Every line is as tall as the tallest font used. Only the links take the pointer, a press beside them goes to what
-/// is below, such as a list row. Tab stops at each link, Enter and Space open it.
+/// is below, such as a list row, unless the text is selectable. Tab stops at each link, Enter and Space open it. A
+/// right click on a link offers to copy its address.
 final class RichText : Node, FocusScope, AccessParts
 {
+    /// `current` after a press on the text beside the links.
+    private enum size_t noLink = size_t.max;
+
     /// Glyphs of a span on one line.
     private static struct Piece
     {
@@ -54,6 +60,7 @@ final class RichText : Node, FocusScope, AccessParts
     string variant;           /// TextStyle variant of spans without one
     bool wrap;                /// break lines to fit
     TextAlign align_;         /// placement in a wider box
+    TextSelector selector;    /// selection of a selectable text, else null
     private RichSpan[] spans; /// parts in order
     private size_t[] links;   /// indices of the links in `spans`
     private string text;      /// all of the text
@@ -64,17 +71,23 @@ final class RichText : Node, FocusScope, AccessParts
     private float ascent = 0; /// distance from a line's top to its baseline
     private Piece[] pieces;   /// what each line shows, for `placedW`
     private float placedW;    /// width `pieces` were aligned in, NaN when stale
-    private size_t current;   /// link with the node's focus, index into `links`
+    private size_t current;   /// link with the node's focus, index into `links`, or `noLink`
     private ptrdiff_t hot = -1;  /// link under the pointer, or -1
     private ptrdiff_t held = -1; /// link pressed, or -1
+    private EditMenu linkMenu; /// offers to copy an address where nothing is selectable, made on first use
 
     /// Creates an empty text.
-    this(string variant, bool wrap, TextAlign align_)
+    this(string variant, bool wrap, TextAlign align_, bool selectable = false)
     {
         this.variant = variant;
         this.wrap = wrap;
         this.align_ = align_;
         cursor = CursorShape.pointer;
+        if (selectable)
+        {
+            selector = new TextSelector(this);
+            hasContextMenu = true;
+        }
     }
 
     /// Replaces the content. The focus stays on the link with the same number.
@@ -87,6 +100,8 @@ final class RichText : Node, FocusScope, AccessParts
                 && next[i].isLink == spans[i].isLink;
         }
         spans = next.dup;
+        // a long press opens the menu of a link
+        longPress = selector !is null || spans.any!((ref const RichSpan s) => s.isLink && s.url.length > 0);
         if (same)
         {
             return;
@@ -106,9 +121,12 @@ final class RichText : Node, FocusScope, AccessParts
         pieces = null;
         hot = -1;
         held = -1;
-        current = links.length == 0 ? 0 : min(current, links.length - 1);
-        interactive = links.length > 0;
-        focusable = links.length > 0;
+        if (current != noLink)
+        {
+            current = links.length == 0 ? 0 : min(current, links.length - 1);
+        }
+        interactive = links.length > 0 || selector !is null;
+        focusable = interactive;
         if (focused && focusable == false)
         {
             tree.services.setFocus(null);
@@ -178,6 +196,10 @@ final class RichText : Node, FocusScope, AccessParts
             w = max(w, l.width);
         }
         placedW = float.nan;
+        if (selector !is null)
+        {
+            selector.laidOut(text, run, lines, lineH, align_);
+        }
         return Size(w / t.ppp, lines.length * lineH);
     }
 
@@ -248,9 +270,13 @@ final class RichText : Node, FocusScope, AccessParts
         return bounds;
     }
 
-    /// The links only, so the text beside them lets the pointer through.
+    /// The links only unless selectable, so the text beside them lets the pointer through.
     override Node hitTest(Point p, Point origin)
     {
+        if (selector !is null)
+        {
+            return super.hitTest(p, origin);
+        }
         return linkAt(p - origin) >= 0 ? this : null;
     }
 
@@ -261,14 +287,24 @@ final class RichText : Node, FocusScope, AccessParts
         return i >= 0 && spans[links[i]].tooltip.length > 0 ? spans[links[i]].tooltip : tooltip;
     }
 
-    /// Hover, and a click on release over the pressed link.
+    /// Hover, a click on release over the pressed link, and selecting the text beside.
     override bool onPointer(ref const PointerEvent e)
     {
-        ptrdiff_t at = e.kind == PointerKind.leave ? -1 : linkAt(e.pos - bounds.pos);
+        bool selecting = selector !is null && selector.isDragging;
+        ptrdiff_t at = e.kind == PointerKind.leave || selecting ? -1 : linkAt(e.pos - bounds.pos);
         if (at != hot)
         {
             hot = at;
             markNeedsPaint();
+        }
+        if (selector !is null)
+        {
+            cursor = at >= 0 || held >= 0 ? CursorShape.pointer : CursorShape.text;
+            if (selecting || (e.kind == PointerKind.down && e.button == 1 && at < 0))
+            {
+                current = noLink;
+                return selector.pointer(e);
+            }
         }
         switch (e.kind)
         {
@@ -299,9 +335,71 @@ final class RichText : Node, FocusScope, AccessParts
         }
     }
 
-    /// Enter and Space open the focused link.
+    /// Stops at the links only, see `dentrite.widgets.textselect`.
+    override bool tabStop()
+    {
+        return links.length > 0;
+    }
+
+    /// Selects the word under `p` unless it is in a link. The context menu still opens.
+    override bool onLongPress(Point p)
+    {
+        if (selector !is null && linkAt(p - bounds.pos) < 0)
+        {
+            selector.longPress(p);
+        }
+        return false;
+    }
+
+    /// Opens a menu to copy the address of the link under `p`, or of the focused one for `keyboard`, and the text where
+    /// selectable. A context menu around the text alone replaces it.
+    override bool onContextMenu(Point p, bool keyboard)
+    {
+        ptrdiff_t i = keyboard == false ? linkAt(p - bounds.pos) : current < links.length ? current : -1;
+        string url = i >= 0 ? spans[links[i]].url : null;
+        if (i >= 0 && keyboard)
+        {
+            Rect r = linkRect(i);
+            p = Point(r.x, r.bottom);
+        }
+        if (selector !is null)
+        {
+            current = i >= 0 ? i : noLink;
+            return selector.openMenu(p, keyboard, url);
+        }
+        if (url.length == 0 || tree is null || menuReplaced(this))
+        {
+            return false;
+        }
+        current = i;
+        if (linkMenu is null)
+        {
+            linkMenu = new EditMenu(null);
+        }
+        linkMenu.open(tree, Rect(p.x, p.y, 0, 0), keyboard, url);
+        return true;
+    }
+
+    /// Drops the menu and handles with the text.
+    override void onDetach()
+    {
+        if (selector !is null)
+        {
+            selector.detach();
+        }
+        if (linkMenu !is null)
+        {
+            linkMenu.drop();
+        }
+    }
+
+    /// Enter and Space open the focused link. Else the keys of selected text.
     override bool onKey(ref const KeyEvent e)
     {
+        if (selector !is null && selector.key(e))
+        {
+            return true;
+        }
         if (e.mods != 0 || (e.key != Key.enter && e.key != Key.space) || current >= links.length)
         {
             return false;
@@ -310,9 +408,13 @@ final class RichText : Node, FocusScope, AccessParts
         return true;
     }
 
-    /// Repaints to show or hide the focus ring.
+    /// Repaints to show or hide the focus ring, and drops the selection with the focus.
     override void onFocus(bool gained)
     {
+        if (selector !is null)
+        {
+            selector.focus(gained);
+        }
         markNeedsPaint();
     }
 
@@ -323,9 +425,19 @@ final class RichText : Node, FocusScope, AccessParts
         markNeedsPaint();
     }
 
-    /// Moves to the next or previous link, false at the end.
+    /// Moves to the next or previous link, from a press on the text to the one after or before it, false at the end.
     bool stepFocus(bool backward)
     {
+        if (current == noLink)
+        {
+            ptrdiff_t near = linkBeside(selector.caretByte, backward);
+            if (near >= 0)
+            {
+                current = near;
+                markNeedsPaint();
+            }
+            return near >= 0;
+        }
         if (backward ? current == 0 : current + 1 >= links.length)
         {
             return false;
@@ -333,6 +445,27 @@ final class RichText : Node, FocusScope, AccessParts
         current += backward ? -1 : 1;
         markNeedsPaint();
         return true;
+    }
+
+    /// First link starting at byte `b` of the text or later, or last one before it for `backward`, or -1.
+    private ptrdiff_t linkBeside(size_t b, bool backward) const
+    {
+        ptrdiff_t before = -1;
+        size_t at;
+        size_t i;
+        foreach (size_t k, ref const RichSpan s; spans)
+        {
+            if (i < links.length && links[i] == k)
+            {
+                if (at >= b)
+                {
+                    return backward ? before : i;
+                }
+                before = i++;
+            }
+            at += s.text.length;
+        }
+        return backward ? before : -1;
     }
 
     /// Window rect of the focused link's first line.
@@ -364,18 +497,27 @@ final class RichText : Node, FocusScope, AccessParts
         a.description = s.tooltip;
         a.allow(AccessAction.click);
         a.allow(AccessAction.focus);
+        if (s.url.length > 0)
+        {
+            a.allow(AccessAction.showContextMenu);
+        }
         r = linkRect(i);
     }
 
-    /// Click opens link `i`, focus makes it current.
+    /// Click opens link `i`, focus makes it current, and its context menu opens as from the keyboard.
     bool accessPartAction(size_t i, ref const AccessRequest r)
     {
-        if (i >= links.length || (r.action != AccessAction.click && r.action != AccessAction.focus))
+        if (i >= links.length || (r.action != AccessAction.click && r.action != AccessAction.focus
+            && r.action != AccessAction.showContextMenu))
         {
             return false;
         }
         current = i;
         markNeedsPaint();
+        if (r.action == AccessAction.showContextMenu)
+        {
+            return onContextMenu(Point.init, true);
+        }
         if (r.action == AccessAction.click)
         {
             activate(i);
@@ -389,9 +531,13 @@ final class RichText : Node, FocusScope, AccessParts
         return focused && current < links.length ? current : -1;
     }
 
-    /// Text, underlines, and the focus ring around each line of the focused link.
+    /// Highlight, text, underlines, and the focus ring around each line of the focused link.
     override void paint(ref PaintContext ctx, Point origin)
     {
+        if (selector !is null)
+        {
+            selector.paint(ctx, origin);
+        }
         LinkStyle ls = ctx.style!LinkStyle();
         size_t focus = focusRing && current < links.length ? links[current] : size_t.max;
         size_t over = hot >= 0 ? links[hot] : size_t.max;
@@ -427,13 +573,15 @@ struct RichTextSpec
     string variant;   /// TextStyle variant of plain text
     bool wrap;        /// break lines to fit
     TextAlign align_; /// placement in a wider box
+    bool selectable;  /// text can be selected and copied
 
     /// Stores the options. Needed because `opCall` hides the struct literal.
-    this(string variant, bool wrap, TextAlign align_)
+    this(string variant, bool wrap, TextAlign align_, bool selectable = false)
     {
         this.variant = variant;
         this.wrap = wrap;
         this.align_ = align_;
+        this.selectable = selectable;
     }
 
     /// Fixed text of `parts`, each a string or a `RichSpan`.
@@ -452,7 +600,7 @@ struct RichTextSpec
                 all ~= span(part);
             }
         }
-        RichText t = new RichText(variant, wrap, align_);
+        RichText t = new RichText(variant, wrap, align_, selectable);
         t.setSpans(all);
         return t;
     }
@@ -460,7 +608,7 @@ struct RichTextSpec
     /// Text bound to `parts`, re-read when the signals it reads change. The effect belongs to the current owner.
     RichText opCall(RichSpan[] delegate() parts)
     {
-        RichText t = new RichText(variant, wrap, align_);
+        RichText t = new RichText(variant, wrap, align_, selectable);
         effect(() { t.setSpans(parts()); });
         return t;
     }
@@ -468,9 +616,12 @@ struct RichTextSpec
 
 /// Text with styles and links in it, wrapping as one:
 /// `richText()("Read the ", linkSpan("usage guide", url), " first, it is ", span("short", "strong"), ".")`.
-RichTextSpec richText(string variant = null, bool wrap = true, TextAlign align_ = TextAlign.start)
+/// `selectable` lets the text be selected and copied. It then takes presses meant for what is below, such as a list
+/// row.
+RichTextSpec richText(string variant = null, bool wrap = true, TextAlign align_ = TextAlign.start,
+    bool selectable = false)
 {
-    return RichTextSpec(variant, wrap, align_);
+    return RichTextSpec(variant, wrap, align_, selectable);
 }
 
 // A link in a sentence wraps with it and opens from either of its lines, and only links take the pointer.
