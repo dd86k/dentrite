@@ -213,7 +213,8 @@ private struct TypeAhead
     /// prefix, counting from position `cur`, or -1. Repeating one letter steps through the items starting with it.
     ptrdiff_t next(uint key, MonoTime now, int window, const string[] labels, const size_t[] list, ptrdiff_t cur)
     {
-        import std.algorithm.searching : count;
+        import std.algorithm.searching : all;
+        import std.range.primitives : front;
         import std.uni : toLower;
         import std.utf : encode, isValidDchar;
 
@@ -229,7 +230,7 @@ private struct TypeAhead
         char[4] buf;
         size_t len = encode(buf, toLower(cast(dchar) key));
         prefix ~= buf[0 .. len];
-        bool repeat = prefix.count(prefix[0]) == prefix.length;
+        bool repeat = prefix.all!(c => c == prefix.front);
         string want = repeat ? prefix[0 .. len] : prefix;
         if (list.length == 0)
         {
@@ -2040,6 +2041,50 @@ unittest
     h.injectText("\xff");
     h.frame();
     assert(e.list.shown == [0, 1]);
+}
+
+// Repeating a letter outside ASCII steps through the items like any other, and mixed letters stay one prefix.
+unittest
+{
+    import dentrite.containers : column;
+
+    Host h = comboHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    string[] names = ["Écran", "Zoom", "étage", "Éèle", "日本", "日光"];
+    Signal!string name = signal("");
+    ComboBox c = comboBox(names, name);
+    h.setRoot(column()(c));
+    h.frame();
+    h.setFocus(c);
+    foreach (size_t i; [0, 2, 3, 0])
+    {
+        h.injectKey('é');
+        assert(name.peek == names[i], "typed in one go");
+    }
+    foreach (size_t i; [2, 3, 0])
+    {
+        h.frame();
+        h.injectKey('é');
+        assert(name.peek == names[i], "typed with pauses");
+    }
+    h.injectKey('è');
+    assert(name.peek == names[3], "typed prefix éè");
+    foreach (size_t i; [4, 5, 4])
+    {
+        h.frame();
+        h.injectKey('日');
+        assert(name.peek == names[i]);
+    }
+
+    c.open();
+    h.frame();
+    h.injectKey('é');
+    assert(c.list.hotIndex == 0);
+    h.injectKey('é');
+    assert(c.list.hotIndex == 2 && name.peek == names[4], "steps the highlight while open");
 }
 
 // Enum members, items changing while open, a value outside the items, and a disabled box.
