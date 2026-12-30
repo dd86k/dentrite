@@ -94,6 +94,15 @@ Known gaps, by area.
 - Color glyphs: CBDT bitmap (Noto) and COLRv0 (Segoe, Twemoji) fonts. COLRv1
   and SVG fonts draw nothing, sbix (Apple) is untested and not in the system
   list. Color glyphs snap to whole pixels, bitmaps scale up without smoothing.
+- Right to left text: only the text, the layout does not mirror. Rows, menus,
+  icons, sliders and scroll bars stay left to right. A paragraph runs the way
+  of its first letter, start it with U+200E or U+200F for the other one.
+- Left and Right follow the paragraph, so inside a word of the other direction
+  the caret moves against the arrow. Where directions meet it shows at one of
+  the two places, beside the more deeply nested text.
+- Text areas without `wrap` start scrolled to the left, also for right to left
+  lines wider than the view.
+- Arabic broken inside a word keeps its joined forms at the break.
 - Emoji presentation comes from a built-in table, not Unicode data.
 - OpenType features apply to a whole label, text box or text area, not a
   range. Other widgets shape with the font defaults. Variable font axes stay at
@@ -145,8 +154,8 @@ Known gaps, by area.
 - Text areas: screen readers get neither tokens nor span styles, and a mark
   only once the caret is in it, not while they read past it. AccessKit's Linux
   adapter does not pass on error flags of a text range.
-- Character bounds follow code points, not grapheme clusters, and assume left
-  to right text. A text area reports none while an input method composes.
+- Character bounds follow code points, not grapheme clusters. A text area
+  reports none while an input method composes.
 - Table cells carry their row and column, but accesskit-c 0.23 has no AT-SPI
   table interface, so Orca reads them as plain cells.
 - Island text boxes take no `setValue` or `setSelection`.

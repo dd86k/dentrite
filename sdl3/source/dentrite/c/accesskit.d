@@ -145,6 +145,7 @@ enum : ubyte
 enum : ubyte
 {
     ACCESSKIT_TEXT_DIRECTION_LEFT_TO_RIGHT = 0, /// text runs left to right
+    ACCESSKIT_TEXT_DIRECTION_RIGHT_TO_LEFT = 1, /// text runs right to left
 }
 
 enum : ubyte
@@ -212,6 +213,9 @@ __gshared
         accesskit_node_set_url_with_length;
     /// Adds a node naming this one.
     C!(void function(accesskit_node*, accesskit_node_id)) accesskit_node_push_labelled_by;
+    /// Sets the text run before or after this one on its line.
+    C!(void function(accesskit_node*, accesskit_node_id)) accesskit_node_set_previous_on_line,
+        accesskit_node_set_next_on_line;
     /// Sets the children.
     C!(void function(accesskit_node*, size_t length, const(accesskit_node_id)* ids)) accesskit_node_set_children;
     /// Adds a supported action.
@@ -359,6 +363,7 @@ private enum string[] commonNames = ["accesskit_node_new", "accesskit_node_set_l
     "accesskit_node_set_numeric_value_step", "accesskit_node_set_level", "accesskit_node_set_position_in_set",
     "accesskit_node_set_size_of_set", "accesskit_node_set_character_lengths",
     "accesskit_node_set_character_positions", "accesskit_node_set_character_widths",
+    "accesskit_node_set_previous_on_line", "accesskit_node_set_next_on_line",
     "accesskit_node_set_text_direction", "accesskit_node_set_row_count", "accesskit_node_set_column_count",
     "accesskit_node_set_row_index", "accesskit_node_set_column_index", "accesskit_node_set_text_selection",
     "accesskit_tree_update_with_capacity_and_focus",

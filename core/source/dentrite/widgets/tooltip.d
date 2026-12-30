@@ -91,7 +91,7 @@ private final class TipBox : Node
         }
         else
         {
-            lines = [Line(0, run.glyphs.length, 0, run.width)];
+            lines = [run.whole];
         }
         float w = 0;
         foreach (ref Line l; lines)

@@ -396,7 +396,9 @@ private struct Run
     size_t to;     /// byte after the last
     ulong id;      /// node id
     Rect rect;     /// bounds in window coordinates
-    float[] edges; /// left edge of each character from `rect.x`, then the right end, empty when unknown
+    float[] edges; /// edge of each character from the side it starts at, then of the end, empty when unknown
+    bool rtl;      /// runs right to left
+    bool joins;    /// goes on in the line of the run before
 }
 
 /// Lines of field `n`: as laid out, else one per line of its value over its bounds.
@@ -446,12 +448,15 @@ private Run[] runsOf(ref const AccessNode n)
             if (c < l.edges.length)
             {
                 float x0 = l.edges[c0];
-                r.rect = Rect(l.rect.x + x0, l.rect.y, l.edges[c] - x0, l.rect.h);
+                float w = l.edges[c] - x0;
+                r.rect = Rect(l.rtl ? l.rect.right - x0 - w : l.rect.x + x0, l.rect.y, w, l.rect.h);
                 foreach (float e; l.edges[c0 .. c + 1])
                 {
                     r.edges ~= e - x0;
                 }
             }
+            r.rtl = l.rtl;
+            r.joins = chunk > 0 || l.joins;
             runs ~= r;
             ++chunk;
             p = q;
@@ -486,7 +491,7 @@ private void addRuns(accesskit_tree_update* t, accesskit_node* k, ref const Acce
     string s = n.info.value;
     Run[] runs = runsOf(n);
     ulong[] ids;
-    foreach (ref Run r; runs)
+    foreach (size_t i, ref Run r; runs)
     {
         ids ~= r.id;
         spots[r.id] = Spot(n.id, r.from, s[r.from .. r.to]);
@@ -505,14 +510,23 @@ private void addRuns(accesskit_tree_update* t, accesskit_node* k, ref const Acce
         if (lengths.length > 0 && r.edges.length == lengths.length + 1)
         {
             float[] widths = new float[lengths.length];
-            foreach (size_t i, ref float w; widths)
+            foreach (size_t c, ref float w; widths)
             {
-                w = r.edges[i + 1] - r.edges[i];
+                w = r.edges[c + 1] - r.edges[c];
             }
             accesskit_node_set_character_positions(run, lengths.length, r.edges.ptr);
             accesskit_node_set_character_widths(run, widths.length, widths.ptr);
         }
-        accesskit_node_set_text_direction(run, ACCESSKIT_TEXT_DIRECTION_LEFT_TO_RIGHT);
+        accesskit_node_set_text_direction(run, r.rtl ? ACCESSKIT_TEXT_DIRECTION_RIGHT_TO_LEFT
+            : ACCESSKIT_TEXT_DIRECTION_LEFT_TO_RIGHT);
+        if (r.joins)
+        {
+            accesskit_node_set_previous_on_line(run, runs[i - 1].id);
+        }
+        if (i + 1 < runs.length && runs[i + 1].joins)
+        {
+            accesskit_node_set_next_on_line(run, runs[i + 1].id);
+        }
         accesskit_node_set_bounds(run, accesskit_rect(r.rect.x, r.rect.y, r.rect.right, r.rect.bottom));
         accesskit_tree_update_push_node(t, r.id, run);
     }

@@ -6,7 +6,7 @@ import dentrite.node;
 import dentrite.signals : effect;
 import dentrite.text;
 import dentrite.widgets.editmenu : EditMenu, menuReplaced;
-import dentrite.widgets.label : TextAlign, TextStyle;
+import dentrite.widgets.label : lineLeft, TextAlign, TextStyle;
 import dentrite.widgets.link : LinkStyle;
 import dentrite.widgets.textselect : TextSelector;
 import std.algorithm.comparison : max, min;
@@ -48,10 +48,11 @@ final class RichText : Node, FocusScope, AccessParts
     /// `current` after a press on the text beside the links.
     private enum size_t noLink = size_t.max;
 
-    /// Glyphs of a span on one line.
+    /// Glyphs of a span that show in one piece on a line.
     private static struct Piece
     {
         size_t span;  /// index into `spans`
+        size_t line;  /// index into `lines`
         size_t first; /// first glyph in `run`
         size_t last;  /// one past the last glyph
         Rect r;       /// place in the node, a line tall
@@ -189,7 +190,7 @@ final class RichText : Node, FocusScope, AccessParts
 
         float room = wrap ? c.maxW : float.infinity;
         bool cut = run.width / t.ppp > room || text.canFind('\n');
-        lines = cut ? .wrap(run, room * t.ppp) : [Line(0, run.glyphs.length, 0, run.width)];
+        lines = cut ? .wrap(run, room * t.ppp) : [run.whole];
         float w = 0;
         foreach (ref Line l; lines)
         {
@@ -213,25 +214,15 @@ final class RichText : Node, FocusScope, AccessParts
         placedW = size.w;
         pieces = null;
         float ppp = tree.text.ppp;
-        /// Run x before glyph `i`.
-        float penOf(size_t i)
-        {
-            return i < run.glyphs.length ? run.pens[i] : run.width;
-        }
-
         foreach (size_t row, ref Line l; lines)
         {
-            float free = size.w - l.width / ppp;
-            float x = align_ == TextAlign.start ? 0 : align_ == TextAlign.center ? round(free / 2) : free;
+            float x = lineLeft(l, align_, size.w, ppp);
             foreach (size_t i; 0 .. spans.length)
             {
-                size_t first = max(starts[i], l.first);
-                size_t last = min(starts[i + 1], l.last);
-                if (first < last)
+                foreach (ref const GlyphSpan g; run.pieces(l, starts[i], starts[i + 1]))
                 {
-                    float left = penOf(first);
-                    pieces ~= Piece(i, first, last, Rect(x + (left - l.x0) / ppp, row * lineH,
-                        (penOf(last) - left) / ppp, lineH));
+                    pieces ~= Piece(i, row, g.first, g.last, Rect(x + g.left / ppp, row * lineH,
+                        (g.right - g.left) / ppp, lineH));
                 }
             }
         }
@@ -558,7 +549,8 @@ final class RichText : Node, FocusScope, AccessParts
                     ctx.list.rect(Rect(r.x, y, r.w, ls.underline), ink);
                 }
             }
-            ctx.list.text(run, Point(r.x, baseline), ink, s.first, s.last);
+            float x = origin.x + lineLeft(lines[s.line], align_, size.w, ctx.text.ppp);
+            ctx.list.text(run, lines[s.line], Point(x, baseline), ink, s.first, s.last);
             if (s.span == focus)
             {
                 ctx.list.rect(r.inset(-2), Color.init, ls.radius, ls.focus, 1);

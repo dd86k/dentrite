@@ -8,7 +8,7 @@ import dentrite.node;
 import dentrite.text : Line, ShapedRun;
 import dentrite.widgets.editmenu : CopyTarget, EditMenu, menuReplaced;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
-import dentrite.widgets.label : TextAlign;
+import dentrite.widgets.label : lineLeft, TextAlign;
 import dentrite.widgets.textarea : wordAt;
 import dentrite.widgets.textbox : TextBoxStyle;
 import std.algorithm.comparison : clamp, max, min;
@@ -151,23 +151,16 @@ final class TextSelector : CopyTarget, HandleTarget
         return shown == c || (shown == ' ' && (c == '\r' || c == '\n'));
     }
 
-    /// Byte of the run where glyph `i` starts, or its end.
-    private size_t byteOf(size_t i) const
-    {
-        return i < run.clusters.length ? run.clusters[i] : run.text.length;
-    }
-
     /// Left edge of line `k` in the node.
     private float leftOf(size_t k)
     {
-        float free = node.size.w - lines[k].width / node.tree.text.ppp;
-        return align_ == TextAlign.start ? 0 : align_ == TextAlign.center ? round(free / 2) : free;
+        return lineLeft(lines[k], align_, node.size.w, node.tree.text.ppp);
     }
 
     /// X of byte `b` of the run on line `k`, in the node.
     private float xOf(size_t k, size_t b)
     {
-        return leftOf(k) + (run.caretX(b) - lines[k].x0) / node.tree.text.ppp;
+        return leftOf(k) + run.caretX(lines[k], b) / node.tree.text.ppp;
     }
 
     /// Byte of the text nearest to window point `p`, on the nearest line.
@@ -179,8 +172,8 @@ final class TextSelector : CopyTarget, HandleTarget
         }
         Point at = p - node.bounds.pos;
         size_t k = cast(size_t) clamp(floor(at.y / lineH), 0f, cast(float) (lines.length - 1));
-        size_t b = run.indexAt(lines[k].x0 + (at.x - leftOf(k)) * node.tree.text.ppp);
-        return toText(clamp(b, byteOf(lines[k].first), byteOf(lines[k].last)));
+        bool past;
+        return toText(run.indexAt(lines[k], (at.x - leftOf(k)) * node.tree.text.ppp, past));
     }
 
     /// Highlight on each line in the node. A selected line break shows as a little extra width.
@@ -195,19 +188,29 @@ final class TextSelector : CopyTarget, HandleTarget
         size_t b = toShown(max(caret, anchor));
         foreach (size_t k, ref const Line l; lines)
         {
-            size_t end = byteOf(l.last);
-            size_t from = max(a, byteOf(l.first));
+            size_t end = run.byteOf(l.last);
+            size_t from = max(a, run.byteOf(l.first));
             size_t to = min(b, end);
             if (from > to)
             {
                 continue;
             }
-            bool broken = b > end && (run.text[end] == '\n' || run.text[end] == '\r');
-            float x = round(xOf(k, from));
-            float w = round(xOf(k, to)) - x + (broken ? round(lineH * 0.35f) : 0);
-            if (w > 0)
+            float extra = b > end && (run.text[end] == '\n' || run.text[end] == '\r') ? round(lineH * 0.35f) : 0;
+            size_t before = all.length;
+            foreach (float[2] x; run.extents(l, from, to))
             {
-                all ~= Rect(x, k * lineH, w, lineH);
+                float left = round(leftOf(k) + x[0] / node.tree.text.ppp);
+                float right = round(leftOf(k) + x[1] / node.tree.text.ppp);
+                all ~= Rect(left, k * lineH, right - left, lineH);
+            }
+            if (extra > 0 && all.length > before && l.lefts.length == 0)
+            {
+                all[$ - 1].w += extra;
+            }
+            else if (extra > 0)
+            {
+                float x = round(leftOf(k) + run.endX(l) / node.tree.text.ppp);
+                all ~= Rect(l.rtl ? x - extra : x, k * lineH, extra, lineH);
             }
         }
         return all;
@@ -219,7 +222,7 @@ final class TextSelector : CopyTarget, HandleTarget
     {
         size_t b = toShown(i);
         size_t k;
-        while (k + 1 < lines.length && (next ? byteOf(lines[k + 1].first) <= b : byteOf(lines[k].last) < b))
+        while (k + 1 < lines.length && (next ? run.byteOf(lines[k + 1].first) <= b : run.byteOf(lines[k].last) < b))
         {
             ++k;
         }

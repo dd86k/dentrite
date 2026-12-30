@@ -153,6 +153,7 @@ builds `SDL3.lib` and `SDL3.dll` for the dynamic configuration.
 | `dock.d` | Docking: tabs, splitters, floating panes, layout save and restore. |
 | `access.d` | Accessibility tree, diffed per frame. |
 | `text.d` | Fonts with fallback, shaping cache, wrapping, glyph atlas. |
+| `bidi.d`, `biditables.d` | Order of mixed left to right and right to left text (UAX #9). |
 | `image.d`, `png.d` | Premultiplied RGBA8 images, PNG reading and writing. |
 | `draw.d` | Draw commands, tessellator, batches, layer compositor. |
 | `host.d` | Window contents: input routing, focus, keys, frames, screenshots. |

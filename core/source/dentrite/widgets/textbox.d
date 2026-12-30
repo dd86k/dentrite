@@ -4,12 +4,14 @@
 module dentrite.widgets.textbox;
 
 import core.time : MonoTime, msecs;
+import dentrite.bidi : rightToLeft;
 import dentrite.immediate;
 import dentrite.node;
 import dentrite.signals : Signal, effect;
 import dentrite.text;
 import dentrite.widgets.editmenu : EditMenu, EditTarget, menuReplaced;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
+import dentrite.widgets.label : lineLeft, TextAlign;
 import dentrite.widgets.textgrab : TextGrab;
 import std.algorithm.comparison : clamp, max, min;
 import std.array : replicate;
@@ -60,7 +62,8 @@ struct LineEdit
     string composing;     /// input method text, not in `text` yet
     size_t composeFrom;   /// byte offset into `composing` where the part being converted starts
     size_t composeTo;     /// byte offset into `composing` where that part ends, also the caret
-    float scrollX = 0;    /// horizontal scroll of the text, keeping the caret visible
+    float scrollX = 0;    /// horizontal scroll of the text, keeping the caret visible, negative for right to left
+                          /// text that does not fill the box
     float caretX = 0;     /// caret x from the text start as last painted, in logical pixels
     MonoTime blinkStart;  /// when the caret blink last restarted, shown from then
     bool showAnchor;      /// the scroll keeps the anchor visible instead, after its handle moved
@@ -89,23 +92,19 @@ struct LineEdit
         switch (e.key)
         {
         case Key.left:
+        case Key.right:
+            bool on = (e.key == Key.right) != rtl;
             if (caret != anchor && shift == false)
             {
-                caret = anchor = min(caret, anchor);
+                caret = anchor = on ? max(caret, anchor) : min(caret, anchor);
+            }
+            else if (on)
+            {
+                move(word ? wordEnd(caret) : next(caret), shift);
             }
             else
             {
                 move(word ? wordStart(caret) : prev(caret), shift);
-            }
-            return true;
-        case Key.right:
-            if (caret != anchor && shift == false)
-            {
-                caret = anchor = max(caret, anchor);
-            }
-            else
-            {
-                move(word ? wordEnd(caret) : next(caret), shift);
             }
             return true;
         case Key.home:
@@ -424,6 +423,12 @@ struct LineEdit
         return i;
     }
 
+    /// True if the text runs right to left, so it starts at the right and Left goes on in it.
+    bool rtl() const
+    {
+        return password == false && rightToLeft(text);
+    }
+
     /// Text as drawn: the text, or a dot per character for a password.
     string shown() const
     {
@@ -503,7 +508,14 @@ private bool onSelection(ref const LineEdit e, Rect r, const ref TextBoxStyle s,
     }
     ShapedRun run = t.shape(s.font, s.size, e.shown, s.features);
     float px = (wx - (r.x + s.padX - round(e.scrollX))) * t.ppp;
-    return px >= run.caretX(e.toShown(min(e.caret, e.anchor))) && px < run.caretX(e.toShown(max(e.caret, e.anchor)));
+    foreach (float[2] x; run.extents(run.whole, e.toShown(min(e.caret, e.anchor)), e.toShown(max(e.caret, e.anchor))))
+    {
+        if (px >= x[0] && px < x[1])
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// True if a press at window x `wx` picks up the selected text, never for a password. See `onSelection`.
@@ -515,7 +527,9 @@ private bool overSelection(ref const LineEdit e, Rect r, const ref TextBoxStyle 
 /// True if a drag held at window x `wx`, with its end at byte `i`, is past the view and has text left to scroll to.
 private bool scrollsOn(ref const LineEdit e, Rect r, const ref TextBoxStyle s, float trailing, float wx, size_t i)
 {
-    return (wx < r.x + s.padX && i > 0) || (wx > r.right - s.padX - trailing && i < e.text.length);
+    bool before = wx < r.x + s.padX;
+    bool after = wx > r.right - s.padX - trailing;
+    return ((e.rtl ? after : before) && i > 0) || ((e.rtl ? before : after) && i < e.text.length);
 }
 
 /// Byte offset a drag held past the view at window x `wx` steps to: the text there, at least a character on.
@@ -532,9 +546,15 @@ private size_t stepIndex(ref const LineEdit e, Rect r, const ref TextBoxStyle s,
 AccessLine[] accessLinesOf(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSystem t)
 {
     string shown = e.shown;
-    float[] edges = t.shape(s.font, s.size, shown, s.features).charEdges(0, shown.length, 0, t.ppp);
-    Rect box = Rect(r.x + s.padX - round(e.scrollX), r.y + s.padY, edges[$ - 1], t.lineHeight(s.font, s.size));
-    return [AccessLine(0, shown.length, box, edges)];
+    ShapedRun run = t.shape(s.font, s.size, shown, s.features);
+    AccessLine[] o;
+    foreach (ref CharSpan p; run.charSpans(run.whole, 0, shown.length, t.ppp))
+    {
+        Rect box = Rect(r.x + s.padX - round(e.scrollX) + p.left, r.y + s.padY, p.edges[$ - 1],
+            t.lineHeight(s.font, s.size));
+        o ~= AccessLine(p.from, p.to, box, p.edges, p.rtl, o.length > 0);
+    }
+    return o;
 }
 
 /// Caret of `e` in a box at `r` as last painted, in window coordinates.
@@ -586,18 +606,23 @@ void paintTextBox(ref PaintContext ctx, Rect r, const ref TextBoxStyle s, ref Li
     {
         e.scrollX = seenPx;
     }
-    e.scrollX = clamp(e.scrollX, 0, max(0f, run.width / t.ppp - viewW + 1));
+    float over = run.width / t.ppp - viewW + 1;
+    e.scrollX = run.whole.rtl ? clamp(e.scrollX, min(0f, over), over) : clamp(e.scrollX, 0, max(0f, over));
     float x0 = inner.x - round(e.scrollX);
     ctx.clipped(inner, {
         if (shown.length == 0 && placeholder.length > 0)
         {
-            ctx.list.text(t.shape(s.font, s.size, placeholder, s.features), Point(inner.x, baseline), s.placeholder);
+            ShapedRun hint = t.shape(s.font, s.size, placeholder, s.features);
+            ctx.list.text(hint, Point(inner.x + lineLeft(hint.whole, TextAlign.start, viewW, t.ppp), baseline),
+                s.placeholder);
         }
         if (e.lit)
         {
-            float sa = run.caretX(a) / t.ppp;
-            float sb = run.caretX(b) / t.ppp;
-            ctx.list.rect(Rect(x0 + sa, top, sb - sa, lineH), s.selection);
+            foreach (float[2] x; run.extents(run.whole, a, b))
+            {
+                float left = x[0] / t.ppp;
+                ctx.list.rect(Rect(x0 + left, top, x[1] / t.ppp - left, lineH), s.selection);
+            }
         }
         ctx.list.text(run, Point(x0, baseline), enabled ? s.text : s.textDisabled);
         if (composes)
@@ -616,11 +641,10 @@ void paintTextBox(ref PaintContext ctx, Rect r, const ref TextBoxStyle s, ref Li
 private void underline(ref PaintContext ctx, ShapedRun run, size_t from, size_t to, float x0, float y,
     float thick, Color c)
 {
-    float ua = run.caretX(from) / ctx.text.ppp;
-    float ub = run.caretX(to) / ctx.text.ppp;
-    if (ub > ua)
+    foreach (float[2] x; run.extents(run.whole, from, to))
     {
-        ctx.list.rect(Rect(x0 + ua, y, ub - ua, thick), c);
+        float left = x[0] / ctx.text.ppp;
+        ctx.list.rect(Rect(x0 + left, y, x[1] / ctx.text.ppp - left, thick), c);
     }
 }
 
@@ -2064,4 +2088,43 @@ unittest
     h.inject(PointerKind.up, edge);
     h.frame();
     assert(q.peek == "word ".replicate(40) ~ "first " && b.anchor == 200 && b.caret == 206);
+}
+
+// Right to left text sits at the right, Left goes on in it, and screen readers get a line part per direction.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.signals : signal;
+    import dentrite.widgets.menu : menuHost;
+    import std.math : abs;
+
+    Host h = menuHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    TextBox b = textBox(signal("אבג ab"));
+    h.setRoot(column()(b));
+    h.setFocus(b);
+    h.frame();
+    TextBoxStyle s;
+    float right = b.bounds.right - s.padX;
+    h.injectKey(Key.home);
+    h.frame();
+    assert(abs(b.caretRect.x + 1 - right) <= 1, "the start is at the right");
+    h.injectKey(Key.left);
+    assert(b.line.caret == 2);
+    h.injectKey(Key.right);
+    assert(b.line.caret == 0);
+    h.injectKey(Key.left, Mod.shift);
+    h.injectKey(Key.left);
+    assert(b.line.caret == 2 && b.line.anchor == 2, "a selection drops to the side of the key");
+    h.inject(PointerKind.down, Point(b.bounds.x + s.padX + 1, b.bounds.y + 8));
+    h.inject(PointerKind.up, Point(b.bounds.x + s.padX + 1, b.bounds.y + 8));
+    assert(b.line.caret == b.line.text.length, "the free room is past the end");
+    AccessInfo a;
+    b.describe(a);
+    assert(a.lines.length == 2 && a.lines[0].rtl && a.lines[1].rtl == false && a.lines[1].joins);
+    assert(a.lines[0].to == 7 && a.lines[1].to == 9 && a.lines[1].rect.right <= a.lines[0].rect.x + 1);
 }

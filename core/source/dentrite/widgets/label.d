@@ -90,12 +90,27 @@ struct TextStyle
     }
 }
 
-/// Horizontal placement of text inside a wider box.
+/// Horizontal placement of text inside a wider box. A line of a right to left paragraph starts at the right.
 enum TextAlign
 {
-    start,  /// left
+    start,  /// left, or right for right to left text
     center, /// centered
-    end,    /// right
+    end,    /// right, or left for right to left text
+}
+
+/// Left end of `line` in a box `width` wide, in logical pixels at `ppp` physical pixels per logical one.
+float lineLeft(ref const Line line, TextAlign align_, float width, float ppp)
+{
+    float free = width - line.width / ppp;
+    final switch (align_)
+    {
+    case TextAlign.start:
+        return line.rtl ? free : 0;
+    case TextAlign.center:
+        return round(free / 2);
+    case TextAlign.end:
+        return line.rtl ? 0 : free;
+    }
 }
 
 /// Paints wrapped `lines` of `run` from the top left `origin`, aligned in `width`.
@@ -107,9 +122,8 @@ void paintLines(ref PaintContext ctx, ShapedRun run, const Line[] lines, Point o
     float ascent = t.ascent(s.font, s.size);
     foreach (size_t i, ref const Line l; lines)
     {
-        float lw = l.width / t.ppp;
-        float x = align_ == TextAlign.start ? 0 : align_ == TextAlign.center ? round((width - lw) / 2) : width - lw;
-        ctx.list.text(run, Point(origin.x + x, origin.y + i * lineH + ascent), s.color, l.first, l.last);
+        float x = lineLeft(l, align_, width, t.ppp);
+        ctx.list.text(run, l, Point(origin.x + x, origin.y + i * lineH + ascent), s.color);
     }
 }
 
@@ -293,7 +307,7 @@ final class Label : Node
             if (next.width == run.width)
             {
                 run = next;
-                lines = [Line(0, next.glyphs.length, 0, next.width)];
+                lines = [run.whole];
                 laidOut(st);
                 markNeedsPaint();
                 return;
@@ -342,7 +356,7 @@ final class Label : Node
                 one = c.maxW > 0 ? shorten(t, s.font, s.size, one, c.maxW, s.features) : null;
             }
             run = t.shape(s.font, s.size, one, s.features);
-            lines = [Line(0, run.glyphs.length, 0, run.width)];
+            lines = [run.whole];
             laidOut(s);
             return Size(run.width / t.ppp, t.lineHeight(s.font, s.size));
         }
@@ -354,7 +368,7 @@ final class Label : Node
         }
         else
         {
-            lines = [Line(0, run.glyphs.length, 0, run.width)];
+            lines = [run.whole];
         }
         laidOut(s);
         float w = 0;

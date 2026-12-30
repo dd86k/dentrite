@@ -149,6 +149,11 @@ Labels break at `\n`, and wrap only with `label(text, wrap: true)`, at the
 width they get. `label(text, elide: true)` stays on one line and ends in "…"
 when it does not fit, such as in `expanded` beside other nodes.
 
+Hebrew and Arabic need no setup. Each paragraph runs the way of its first
+letter, so with `TextAlign.start` a right to left one sits at the right of its
+box, and `TextAlign.end` puts it at the left. The rest of the layout does not
+mirror.
+
 ## Window size
 
 `h.breakpoint(minW:, maxW:, minH:, maxH:)` is a computed value, true while

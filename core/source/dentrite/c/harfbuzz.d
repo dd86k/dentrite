@@ -8,6 +8,10 @@ extern (C) nothrow @nogc:
 struct hb_buffer_t; /// opaque buffer
 struct hb_font_t;   /// opaque font
 struct hb_face_t;   /// opaque face
+struct hb_unicode_funcs_t; /// opaque Unicode data
+
+enum int HB_DIRECTION_LTR = 4; /// left to right
+enum int HB_DIRECTION_RTL = 5; /// right to left
 
 /// Shaped glyph: index and cluster.
 struct hb_glyph_info_t
@@ -42,7 +46,10 @@ hb_buffer_t* hb_buffer_create();                               /// new buffer
 void hb_buffer_destroy(hb_buffer_t* buf);                      /// frees a buffer
 void hb_buffer_clear_contents(hb_buffer_t* buf);               /// empties a buffer for reuse
 void hb_buffer_add_utf8(hb_buffer_t* buf, const(char)* text, int len, uint offset, int itemLen); /// adds text
-void hb_buffer_guess_segment_properties(hb_buffer_t* buf);     /// script, language, direction
+void hb_buffer_guess_segment_properties(hb_buffer_t* buf);     /// sets script, language, direction where unset
+void hb_buffer_set_direction(hb_buffer_t* buf, int direction); /// sets the direction
+hb_unicode_funcs_t* hb_unicode_funcs_get_default();            /// built-in Unicode data
+uint hb_unicode_script(hb_unicode_funcs_t* funcs, uint unicode); /// ISO 15924 tag of the script of a character
 void hb_shape(hb_font_t* font, hb_buffer_t* buf, const(hb_feature_t)* features, uint count); /// shapes
 hb_glyph_info_t* hb_buffer_get_glyph_infos(hb_buffer_t* buf, uint* length);         /// glyphs
 hb_glyph_position_t* hb_buffer_get_glyph_positions(hb_buffer_t* buf, uint* length); /// positions

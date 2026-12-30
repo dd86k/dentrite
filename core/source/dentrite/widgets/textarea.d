@@ -8,6 +8,7 @@
 module dentrite.widgets.textarea;
 
 import core.time : MonoTime, msecs;
+import dentrite.bidi : rightToLeft;
 import dentrite.containers : Fling, ScrollStyle;
 import dentrite.node;
 import dentrite.signals : Signal, effect, signal;
@@ -15,6 +16,7 @@ public import dentrite.textdoc;
 import dentrite.text;
 import dentrite.widgets.editmenu : EditMenu, EditTarget, UndoTarget, menuReplaced;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
+import dentrite.widgets.label : lineLeft, TextAlign;
 import dentrite.widgets.textgrab : TextGrab;
 import std.algorithm.comparison : clamp, max, min;
 import std.array : join, replace, replaceInPlace, replicate;
@@ -307,11 +309,9 @@ private enum TextPos noPos = TextPos(size_t.max, 0);
 private struct Row
 {
     size_t line;  /// line index
-    size_t first; /// first glyph in the line's run
-    size_t last;  /// one past the last glyph
+    Line part;    /// its glyphs in the line's run
     size_t start; /// first caret byte offset on this row
     size_t end;   /// last caret byte offset on this row
-    float x0 = 0; /// physical run x of the first glyph
     float y = 0;  /// top, logical, from the top of the text
     float h = 0;  /// height, logical
     float asc = 0; /// top to baseline, logical
@@ -807,15 +807,18 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
             {
                 lineStart += lines[rows[r - 1].line].length + 1;
             }
-            float[] edges = shapes[row.line].run.charEdges(row.start, row.end, row.x0, ppp);
-            size_t to = lineStart + row.end;
+            float left = k.text.x - k.scrollX + leftOf(row);
+            CharSpan[] parts = shapes[row.line].run.charSpans(row.part, row.start, row.end, ppp);
+            foreach (size_t i, ref CharSpan p; parts)
+            {
+                Rect box = Rect(left + p.left, k.text.y + row.y - k.scrollY, p.edges[$ - 1], row.h);
+                made ~= AccessLine(lineStart + p.from, lineStart + p.to, box, p.edges, p.rtl, i > 0);
+            }
             if ((r + 1 == rows.length || rows[r + 1].line != row.line) && row.line + 1 < lines.length)
             {
-                edges ~= edges[$ - 1];
-                ++to;
+                made[$ - 1].edges ~= made[$ - 1].edges[$ - 1];
+                ++made[$ - 1].to;
             }
-            Rect box = Rect(k.text.x - k.scrollX, k.text.y + row.y - k.scrollY, edges[$ - 1], row.h);
-            made ~= AccessLine(lineStart + row.start, to, box, edges);
         }
         linesKey = k;
         lineCache = made;
@@ -1012,16 +1015,14 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
             return;
         }
         ShapedRun r = l.run;
-        Line[] ls = wrap ? .wrap(r, wrapW, keepSpaces: true) : [Line(0, r.glyphs.length)];
+        Line[] ls = wrap ? .wrap(r, wrapW, keepSpaces: true) : [r.whole];
         l.cut = new Row[ls.length];
         l.cutWidth = wrapW;
         foreach (size_t k, ref Row row; l.cut)
         {
-            row.first = ls[k].first;
-            row.last = ls[k].last;
-            row.start = k == 0 ? 0 : row.first < r.clusters.length ? r.clusters[row.first] : r.text.length;
-            row.end = k + 1 < ls.length ? r.clusters[row.last] : r.text.length;
-            row.x0 = ls[k].x0;
+            row.part = ls[k];
+            row.start = k == 0 ? 0 : r.byteOf(row.part.first);
+            row.end = k + 1 < ls.length ? r.byteOf(row.part.last) : r.text.length;
             float size = l.size;
             foreach (ref const FontSpan p; l.parts)
             {
@@ -1194,30 +1195,44 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         return r;
     }
 
-    /// Logical x of `p` on row `r`, from the row start.
-    private float xOf(TextPos p, size_t r)
+    /// Left end of `row`, logical, from the left of the text. Right to left rows sit at the right.
+    private float leftOf(ref const Row row)
     {
-        return (shapes[p.line].run.caretX(p.col) - rows[r].x0) / tree.text.ppp;
+        if (row.part.rtl == false)
+        {
+            return 0;
+        }
+        // a pixel less, for the caret at the start
+        float room = wrap ? textWidth - 1 : max(widest, textWidth - 1);
+        return max(0f, room - row.part.width / tree.text.ppp);
     }
 
-    /// Position on row `r` nearest to logical x `x` from the row start. `past` is set when `x` is past the
+    /// Logical x of `p` on row `r`, from the left of the text.
+    private float xOf(TextPos p, size_t r)
+    {
+        return leftOf(rows[r]) + shapes[p.line].run.caretX(rows[r].part, p.col) / tree.text.ppp;
+    }
+
+    /// Left and right ends of what bytes `from .. to` of its line cover on row `r`, logical, from the left of the text.
+    private float[2][] extentsOn(size_t r, size_t from, size_t to)
+    {
+        float left = leftOf(rows[r]);
+        float[2][] all = shapes[rows[r].line].run.extents(rows[r].part, from, to);
+        foreach (ref float[2] x; all)
+        {
+            x[0] = left + x[0] / tree.text.ppp;
+            x[1] = left + x[1] / tree.text.ppp;
+        }
+        return all;
+    }
+
+    /// Position on row `r` nearest to logical x `x` from the left of the text. `past` is set when `x` is past the
     /// last glyph.
     private TextPos posAt(size_t r, float x, out bool past)
     {
         Row row = rows[r];
-        ShapedRun run = shapes[row.line].run;
-        float px = x * tree.text.ppp + row.x0;
-        foreach (size_t i; row.first .. row.last)
-        {
-            float st = run.pens[i];
-            float en = i + 1 < run.glyphs.length ? run.pens[i + 1] : run.width;
-            if (px < (st + en) / 2)
-            {
-                return TextPos(row.line, clamp(cast(size_t) run.clusters[i], row.start, row.end));
-            }
-        }
-        past = true;
-        return TextPos(row.line, row.end);
+        size_t at = shapes[row.line].run.indexAt(row.part, (x - leftOf(row)) * tree.text.ppp, past);
+        return TextPos(row.line, past ? row.end : clamp(at, row.start, row.end));
     }
 
     /// Height of a plain row for the style.
@@ -1391,8 +1406,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         ctx.clipped(clip, {
             if (lines.length == 1 && lines[0].length == 0 && placeholder.length > 0)
             {
-                ctx.list.text(t.shape(s.font, s.size, placeholder, s.features),
-                    Point(tr.x, tr.y + t.ascent(s.font, s.size)), s.placeholder);
+                ShapedRun hint = t.shape(s.font, s.size, placeholder, s.features);
+                ctx.list.text(hint, Point(tr.x + lineLeft(hint.whole, TextAlign.start, tr.w, t.ppp),
+                    tr.y + t.ascent(s.font, s.size)), s.placeholder);
             }
             foreach (size_t k; firstVis .. lastVis)
             {
@@ -1725,36 +1741,41 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
     private void paintSelection(ref PaintContext ctx, size_t k, TextPos a, TextPos b, Point at,
         const ref TextAreaStyle s)
     {
-        Rect r = selectionOn(k, a, b);
-        if (r.empty == false)
+        foreach (Rect r; selectionOn(k, a, b))
         {
             ctx.list.rect(Rect(at.x + r.x, at.y + r.y, r.w, r.h), s.selection);
         }
     }
 
-    /// Part of row `k` between `a` and `b`, from the top left of the row, empty for none. A row whose line break is
-    /// selected gets a little extra width, and one selected from above covers its gap.
-    private Rect selectionOn(size_t k, TextPos a, TextPos b)
+    /// Parts of row `k` between `a` and `b`, from the top left of the row. A row whose line break is selected gets a
+    /// little extra at its end, and one selected from above covers its gap.
+    private Rect[] selectionOn(size_t k, TextPos a, TextPos b)
     {
         Row row = rows[k];
         TextPos rs = TextPos(row.line, row.start);
         TextPos re = TextPos(row.line, row.end);
         if (b < rs || a > re)
         {
-            return Rect.init;
+            return null;
         }
-        TextPos sa = max(a, rs);
-        TextPos sb = min(b, re);
         bool lastOfLine = k + 1 >= rows.length || rows[k + 1].line != row.line;
         float extra = b > re && lastOfLine ? round(row.h * 0.35f) : 0;
-        float xa = xOf(sa, k);
-        float xb = xOf(sb, k);
-        if (xb - xa + extra <= 0)
-        {
-            return Rect.init;
-        }
         float gap = a < rs ? row.gap : 0;
-        return Rect(round(xa), -gap, round(xb - xa) + extra, row.h + gap);
+        Rect[] all;
+        foreach (float[2] x; extentsOn(k, max(a, rs).col, min(b, re).col))
+        {
+            all ~= Rect(round(x[0]), -gap, round(x[1] - x[0]), row.h + gap);
+        }
+        if (extra > 0 && all.length > 0 && row.part.lefts.length == 0)
+        {
+            all[0].w += extra;
+        }
+        else if (extra > 0)
+        {
+            float end = round(leftOf(row) + shapes[row.line].run.endX(row.part) / tree.text.ppp);
+            all ~= Rect(row.part.rtl ? end - extra : end, -gap, extra, row.h + gap);
+        }
+        return all;
     }
 
     /// True if a press at window point `p` picks up the selected text. See `onSelection`.
@@ -1778,8 +1799,15 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         }
         float y = p.y - tr.y + round(scrollY);
         size_t k = rowAt(y);
-        Rect r = selectionOn(k, min(caret, anchor), max(caret, anchor));
-        return r.contains(Point(p.x - tr.x + round(scrollX), y - rows[k].y));
+        Point at = Point(p.x - tr.x + round(scrollX), y - rows[k].y);
+        foreach (Rect r; selectionOn(k, min(caret, anchor), max(caret, anchor)))
+        {
+            if (r.contains(at))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// Cursor for window point `p`: an arrow over the scroll bars and over text a press would pick up.
@@ -1798,8 +1826,10 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         TextPos sb = min(b, TextPos(row.line, row.end));
         if (sb > sa)
         {
-            float xa = round(xOf(sa, k));
-            ctx.list.rect(Rect(x0 + xa, y, round(xOf(sb, k)) - xa, thick), c);
+            foreach (float[2] x; extentsOn(k, sa.col, sb.col))
+            {
+                ctx.list.rect(Rect(x0 + round(x[0]), y, round(x[1]) - round(x[0]), thick), c);
+            }
         }
     }
 
@@ -1886,22 +1916,25 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
                 const(LineShape)* l = &shapes[row.line];
                 float size = l.sizeAt(a);
                 float y = round(at.y + row.asc - ctx.text.ascent(l.font, size));
-                float xa = round(xOf(TextPos(row.line, a), k));
-                float xb = round(xOf(TextPos(row.line, b), k));
-                ctx.list.rect(Rect(at.x + xa, y, xb - xa, ctx.text.lineHeight(l.font, size)), own.fill, own.radius);
+                float h = ctx.text.lineHeight(l.font, size);
+                foreach (float[2] x; extentsOn(k, a, b))
+                {
+                    ctx.list.rect(Rect(at.x + round(x[0]), y, round(x[1]) - round(x[0]), h), own.fill, own.radius);
+                }
             }
         }
     }
 
-    /// Glyphs of row `k` in the colors of its spans, with their underlines and strikes, the first glyph at `at` on
-    /// the baseline. While disabled every color is the disabled one.
+    /// Glyphs of row `k` in the colors of its spans, with their underlines and strikes, for a text whose left is
+    /// at `at` on the baseline. While disabled every color is the disabled one.
     private void paintText(ref PaintContext ctx, size_t k, Point at, const ref TextAreaStyle s)
     {
         Row row = rows[k];
-        if (row.first >= row.last)
+        if (row.part.first >= row.part.last)
         {
             return;
         }
+        at.x += leftOf(row);
         const(TextSpan)[] sp = doc.spans(row.line);
         ShapedRun run = shapes[row.line].run;
         float ppp = ctx.text.ppp;
@@ -1944,26 +1977,32 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         /// Draws glyphs `from .. to` with `ink`.
         void draw(size_t from, size_t to, Ink ink)
         {
-            float x = at.x + (run.pens[from] - run.pens[row.first]) / ppp;
-            ctx.list.text(run, Point(x, at.y), ink.color, from, to);
-            float end = at.x + ((to < run.pens.length ? run.pens[to] : run.width) - run.pens[row.first]) / ppp;
-            Rect line = Rect(round(x), 0, round(end) - round(x), max(1f, round(ink.size / 14)));
-            if (ink.underline)
+            ctx.list.text(run, row.part, at, ink.color, from, to);
+            if (ink.underline == false && ink.strike == false)
             {
-                line.y = round(at.y + ink.size * 0.12f);
-                ctx.list.rect(line, ink.color);
+                return;
             }
-            if (ink.strike)
+            foreach (ref const GlyphSpan p; run.pieces(row.part, from, to))
             {
-                line.y = round(at.y - ink.size * 0.3f);
-                ctx.list.rect(line, ink.color);
+                float x = round(at.x + p.left / ppp);
+                Rect line = Rect(x, 0, round(at.x + p.right / ppp) - x, max(1f, round(ink.size / 14)));
+                if (ink.underline)
+                {
+                    line.y = round(at.y + ink.size * 0.12f);
+                    ctx.list.rect(line, ink.color);
+                }
+                if (ink.strike)
+                {
+                    line.y = round(at.y - ink.size * 0.3f);
+                    ctx.list.rect(line, ink.color);
+                }
             }
         }
 
-        size_t from = row.first;
+        size_t from = row.part.first;
         Ink ink = inkOf(from);
         // without spans every glyph draws like the first
-        foreach (size_t g; from + 1 .. sp.length == 0 ? from + 1 : row.last)
+        foreach (size_t g; from + 1 .. sp.length == 0 ? from + 1 : row.part.last)
         {
             Ink next = inkOf(g);
             if (next != ink)
@@ -1973,7 +2012,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
                 ink = next;
             }
         }
-        draw(from, row.last, ink);
+        draw(from, row.part.last, ink);
     }
 
     /// Marks touching lines `a` to `b`.
@@ -2035,9 +2074,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         return said.length > 0 ? said.join("\n") : null;
     }
 
-    /// Logical x of mark `m` on row `k` from the row start in `xs`, false if it is not on the row. A point mark
-    /// covers the character after it, or half the row height at a line end.
-    private bool markSpan(ref const TextMark m, size_t k, out float[2] xs)
+    /// Left and right ends of mark `m` on row `k`, logical, from the left of the text, none if it is not on the row. A
+    /// point mark covers the character after it, or half the row height at a line end.
+    private float[2][] markExtents(ref const TextMark m, size_t k)
     {
         Row row = rows[k];
         TextPos rs = TextPos(row.line, row.start);
@@ -2048,22 +2087,20 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         {
             if (a.line != row.line || rowOf(a) != k)
             {
-                return false;
+                return null;
             }
-            xs[0] = xOf(a, k);
-            xs[1] = a.col < re.col ? xOf(TextPos(a.line, a.col + stride(shownLine(a.line), a.col)), k)
-                : xs[0] + round(row.h / 2);
-            return true;
+            if (a.col < re.col)
+            {
+                return extentsOn(k, a.col, a.col + stride(shownLine(a.line), a.col));
+            }
+            float x = leftOf(row) + shapes[row.line].run.endX(row.part) / tree.text.ppp;
+            float half = round(row.h / 2);
+            float[2] beside = row.part.rtl ? [x - half, x] : [x, x + half];
+            return [beside];
         }
         a = max(a, rs);
         b = min(b, re);
-        if (b <= a)
-        {
-            return false;
-        }
-        xs[0] = xOf(a, k);
-        xs[1] = xOf(b, k);
-        return xs[1] > xs[0];
+        return b > a ? extentsOn(k, a.col, b.col) : null;
     }
 
     /// Underlines of marks `ms` on row `k`, whose top left is `at`, errors on top.
@@ -2075,8 +2112,11 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         {
             foreach (ref const TextMark m; ms)
             {
-                float[2] xs;
-                if (m.severity == __traits(getMember, Severity, name) && markSpan(m, k, xs))
+                if (m.severity != __traits(getMember, Severity, name))
+                {
+                    continue;
+                }
+                foreach (float[2] xs; markExtents(m, k))
                 {
                     squiggle(ctx, at.x + round(xs[0]), at.x + round(xs[1]), y, m.severity,
                         severityColor(m.severity, s));
@@ -2138,10 +2178,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         const(TextMark)[] under;
         foreach (ref const TextMark m; marksOn(rows[r].line, rows[r].line))
         {
-            float[2] xs;
-            if (markSpan(m, r, xs) && x >= xs[0] && x < xs[1])
+            foreach (float[2] xs; markExtents(m, r))
             {
-                under ~= m;
+                if (x >= xs[0] && x < xs[1])
+                {
+                    under ~= m;
+                }
             }
         }
         string said = messagesOf(worstFirst(under));
@@ -2830,12 +2872,14 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
         switch (e.key)
         {
         case Key.left:
-            move(caret != anchor && shift == false && ctrl == false ? lo : ctrl ? wordLeft(caret) : prevPos(caret),
-                shift);
-            break;
         case Key.right:
-            move(caret != anchor && shift == false && ctrl == false ? hi : ctrl ? wordRight(caret) : nextPos(caret),
-                shift);
+            bool on = (e.key == Key.right) != rightToLeft(lines[caret.line]);
+            if (caret != anchor && shift == false && ctrl == false)
+            {
+                move(on ? hi : lo, shift);
+                break;
+            }
+            move(on ? (ctrl ? wordRight(caret) : nextPos(caret)) : (ctrl ? wordLeft(caret) : prevPos(caret)), shift);
             break;
         case Key.up:
         case Key.down:
@@ -4111,8 +4155,8 @@ unittest
     }
     assert(texts.length == 5, "let, a =, 12, ; and the second line");
     assert(texts[0].fill == s.keyword && texts[1].fill == s.text && texts[2].fill == s.number);
-    assert(texts[2].first == 8 && texts[2].last == 10 && texts[2].shift == texts[0].run.pens[8]);
-    assert(texts[2].origin.x > texts[1].origin.x, "each piece where it was");
+    assert(texts[2].first == 8 && texts[2].last == 10);
+    assert(texts[2].shift == 0 && texts[2].origin == texts[0].origin, "each piece where it was on the row");
 
     d.setMarks([TextMark(TextRange(TextPos(0, 4), TextPos(0, 5)), Severity.error, "undefined a"),
         TextMark(TextRange(TextPos(0, 4), TextPos(0, 11)), Severity.hint, "unused"),
@@ -4877,4 +4921,44 @@ unittest
     h.inject(PointerKind.up, edge);
     h.frame();
     assert(doc.text == "row\n".replicate(40) ~ "top\n" && a.selectedText == "top\n");
+}
+
+// Each line runs its own way: a right to left one sits at the right, takes presses there, and its selected line break
+// shows at its left.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.widgets.menu : menuHost;
+
+    foreach (bool wrap; [true, false])
+    {
+        Host h = menuHost(400, 300);
+        scope (exit)
+        {
+            h.close();
+        }
+        TextArea a = textArea(new TextDocument("אבג\nabc"), wrap: wrap);
+        h.setRoot(column()(a));
+        h.setFocus(a);
+        h.frame();
+        TextAreaStyle s;
+        Rect tr = a.textRect(a.bounds.pos, s);
+        assert(abs(a.caretRect.x + 1 - tr.right) <= 1);
+        h.injectKey(Key.left);
+        assert(a.caret == TextPos(0, 2));
+        h.injectKey(Key.end);
+        h.injectKey(Key.left);
+        assert(a.caret == TextPos(1, 0), "on to the next line");
+        h.injectKey(Key.right);
+        assert(a.caret == TextPos(1, 1), "the next line runs left to right");
+        a.selectAll();
+        Rect[] r = a.selectionOn(0, a.anchor, a.caret);
+        assert(r.length == 2 && r[1].right <= r[0].x + 1);
+        bool past;
+        float lh = a.lineHeight();
+        assert(a.posUnder(Point(tr.x + 5, tr.y + lh / 2), past) == TextPos(0, 6) && past);
+        assert(a.posUnder(Point(tr.right - 2, tr.y + lh / 2), past) == TextPos(0, 0) && past == false);
+        assert(a.posUnder(Point(tr.x + 1, tr.y + lh * 1.5f), past) == TextPos(1, 0));
+    }
 }

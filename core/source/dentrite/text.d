@@ -4,6 +4,9 @@
 /// Emoji prefer a fallback with color glyphs, which draw in their own colors at whole pixels.
 /// NOTE: fallback glyphs use the slot font's line metrics.
 ///
+/// Glyphs of a run stay in text order, also where they run right to left. `ShapedRun.place` puts those of one line in
+/// the order they show, as that depends on where lines break.
+///
 /// Shaping runs at the physical pixel size, so runs and metrics are in physical
 /// pixels and callers divide by `ppp` for layout. Glyphs are rasterized with light
 /// (vertical only) hinting at one of four horizontal subpixel offsets. A scale
@@ -11,6 +14,7 @@
 module dentrite.text;
 
 import core.stdc.config : c_long;
+import dentrite.bidi : bidiClass, BidiText, isBidiControl, LevelRun, resolveBidi, trailsLine, visualOrder;
 import dentrite.c.freetype;
 import dentrite.c.harfbuzz;
 import dentrite.geom : Rect;
@@ -202,10 +206,17 @@ final class SizedFont
     float strikeScale = 1; /// physical pixels per bitmap pixel of a bitmap-only font, else 1
 }
 
+/// Script of characters many share, such as spaces.
+private enum uint commonScript = hbTag("Zyyy");
+
+/// Script of marks, which take the one of their letter.
+private enum uint inheritedScript = hbTag("Zinh");
+
 /// Columns between tab stops unless told otherwise, each as wide as a space.
 enum size_t tabColumns = 4;
 
-/// Shaped text in physical pixels from the run's pen start.
+/// Shaped text in physical pixels from the run's pen start. Glyphs, pens and clusters are in text order, so pens tell
+/// widths, and where things show only on a line without right to left text. Else ask with a `Line`.
 final class ShapedRun
 {
     string text;      /// source text, UTF-8
@@ -217,13 +228,19 @@ final class ShapedRun
     float[] ys;       /// y offset of each glyph, down positive
     uint[] clusters;  /// byte offset in `text` of each glyph's cluster
     float width = 0;  /// total advance in physical pixels
+    Line whole;       /// all of the run as one line
+    private BidiText bidi; /// levels of `text`, empty when all of it runs left to right
     private size_t tab = tabColumns; /// spaces between tab stops
     private float space = 0;     /// width of a space, 0 for text without tabs
     private float lineStart = 0; /// pen x after the last `\n`, where tab stops count from
 
-    /// Pen x before the character at byte `index`, for carets. `text.length` gives the end.
+    /// X of a caret before the character at byte `index` with all of the run on one line. `text.length` gives the end.
     float caretX(size_t index) const
     {
+        if (whole.lefts.length > 0)
+        {
+            return caretX(whole, index);
+        }
         foreach (size_t i, uint c; clusters)
         {
             if (c >= index)
@@ -234,9 +251,9 @@ final class ShapedRun
         return width;
     }
 
-    /// Left edge of each character of bytes `from .. to`, then the edge at `to`, in logical pixels from physical
+    /// Pen before each character of bytes `from .. to`, then the one at `to`, in logical pixels from physical
     /// `origin` at `ppp` physical pixels per logical one. Characters inside a ligature after its first are empty.
-    float[] charEdges(size_t from, size_t to, float origin, float ppp) const
+    private float[] charEdges(size_t from, size_t to, float origin, float ppp) const
     {
         import std.utf : stride;
 
@@ -260,9 +277,14 @@ final class ShapedRun
         return edges;
     }
 
-    /// Byte offset of the caret position nearest to physical `x`.
+    /// Byte offset of the caret position nearest to physical `x` with all of the run on one line.
     size_t indexAt(float x) const
     {
+        if (whole.lefts.length > 0)
+        {
+            bool past;
+            return indexAt(whole, x, past);
+        }
         if (glyphs.length == 0 || x <= 0)
         {
             return 0;
@@ -278,15 +300,283 @@ final class ShapedRun
         }
         return text.length;
     }
+
+    /// Line of glyphs `first .. last`, `width` wide without the spaces at its end, each where it shows.
+    Line place(size_t first, size_t last, float width) const
+    {
+        Line l = Line(first, last, penOf(first), width);
+        if (bidi.levels.length == 0)
+        {
+            return l;
+        }
+        ubyte base = bidi.paragraphLevel(byteOf(first));
+        l.rtl = base == 1;
+        if (first >= last)
+        {
+            return l;
+        }
+        l.levels = new ubyte[last - first];
+        bool trailing = true; // spaces at the end of a line are on the side it ends at
+        foreach_reverse (size_t k, ref ubyte level; l.levels)
+        {
+            size_t at = clusters[first + k];
+            size_t next = at;
+            trailing = trailing && trailsLine(bidiClass(decode!(Yes.useReplacementDchar)(text, next)));
+            level = trailing ? base : bidi.levels[at];
+        }
+        LevelRun[] runs;
+        foreach (size_t k, ubyte level; l.levels)
+        {
+            if (k == 0 || level != runs[$ - 1].level)
+            {
+                runs ~= LevelRun(k, k, level);
+            }
+            ++runs[$ - 1].last;
+        }
+        visualOrder(runs);
+        l.lefts = new float[last - first];
+        float x = l.rtl ? width - (penOf(last) - penOf(first)) : 0;
+        foreach (ref const LevelRun r; runs)
+        {
+            foreach (size_t i; r.first .. r.last)
+            {
+                size_t k = r.level % 2 == 1 ? r.last - 1 - (i - r.first) : i;
+                l.lefts[k] = x;
+                x += advance(first + k);
+            }
+        }
+        return l;
+    }
+
+    /// X of a caret before the character at byte `index` on `l`, from its left end. Where the direction changes two
+    /// places are possible, and the one beside the more deeply nested text is taken.
+    float caretX(ref const Line l, size_t index) const
+    {
+        if (l.lefts.length == 0)
+        {
+            return l.first < l.last ? caretX(index) - l.x0 : 0;
+        }
+        size_t next = l.first;
+        while (next < l.last && clusters[next] < index)
+        {
+            ++next;
+        }
+        size_t k = next - l.first;
+        if (k == l.lefts.length || (k > 0 && l.levels[k - 1] > l.levels[k]))
+        {
+            // after the character before
+            return l.lefts[k - 1] + (l.levels[k - 1] % 2 == 1 ? 0 : advance(next - 1));
+        }
+        return l.lefts[k] + (l.levels[k] % 2 == 1 ? advance(next) : 0);
+    }
+
+    /// Byte offset of the caret position on `l` nearest to physical `x` from its left end, with `past` set at the end
+    /// of the line.
+    size_t indexAt(ref const Line l, float x, out bool past) const
+    {
+        size_t near = l.last; // first glyph after the position
+        if (l.lefts.length == 0)
+        {
+            foreach (size_t i; l.first .. l.last)
+            {
+                if (x + l.x0 < (penOf(i) + penOf(i + 1)) / 2)
+                {
+                    near = i;
+                    break;
+                }
+            }
+            past = near == l.last;
+            return byteOf(near);
+        }
+        float least = float.infinity;
+        float low = float.infinity;
+        float high = -float.infinity;
+        size_t i = l.first;
+        while (i < l.last)
+        {
+            size_t from = i;
+            float left = float.infinity;
+            float right = -float.infinity;
+            for (; i < l.last && clusters[i] == clusters[from]; ++i)
+            {
+                left = min(left, l.lefts[i - l.first]);
+                right = max(right, l.lefts[i - l.first] + advance(i));
+            }
+            low = min(low, left);
+            high = max(high, right);
+            float away = max(left - x, x - right, 0f);
+            if (away < least)
+            {
+                least = away;
+                bool rtl = l.levels[from - l.first] % 2 == 1;
+                near = (x < (left + right) / 2) == rtl ? i : from;
+            }
+        }
+        if (x <= low || x >= high)
+        {
+            near = (x <= low) == l.rtl ? l.last : l.first;
+        }
+        past = near == l.last;
+        return byteOf(near);
+    }
+
+    /// Parts of glyphs `first .. last` of `l` that show in one piece, in text order.
+    GlyphSpan[] pieces(ref const Line l, size_t first, size_t last) const
+    {
+        first = max(first, l.first);
+        last = min(last, l.last);
+        if (first >= last)
+        {
+            return null;
+        }
+        if (l.lefts.length == 0)
+        {
+            return [GlyphSpan(first, last, penOf(first) - l.x0, penOf(last) - l.x0)];
+        }
+        GlyphSpan[] o;
+        foreach (size_t i; first .. last)
+        {
+            size_t k = i - l.first;
+            float left = l.lefts[k];
+            float right = left + advance(i);
+            if (i == first || l.levels[k] != l.levels[k - 1])
+            {
+                o ~= GlyphSpan(i, i + 1, left, right);
+                continue;
+            }
+            o[$ - 1].last = i + 1;
+            o[$ - 1].left = min(o[$ - 1].left, left);
+            o[$ - 1].right = max(o[$ - 1].right, right);
+        }
+        return o;
+    }
+
+    /// Left and right ends of what bytes `from .. to` cover on `l`, from its left end, in order from the left. Empty
+    /// ones are left out.
+    float[2][] extents(ref const Line l, size_t from, size_t to) const
+    {
+        import std.algorithm.sorting : sort;
+
+        if (l.lefts.length == 0)
+        {
+            float a = caretX(l, from);
+            float b = caretX(l, to);
+            float[2] all = [a, b];
+            return b > a ? [all] : null;
+        }
+        size_t first = l.first;
+        while (first < l.last && clusters[first] < from)
+        {
+            ++first;
+        }
+        size_t last = first;
+        while (last < l.last && clusters[last] < to)
+        {
+            ++last;
+        }
+        GlyphSpan[] parts = pieces(l, first, last);
+        sort!((ref const GlyphSpan a, ref const GlyphSpan b) => a.left < b.left)(parts);
+        float[2][] o;
+        foreach (ref const GlyphSpan p; parts)
+        {
+            enum float touching = 0.01f;
+            if (p.right <= p.left)
+            {
+                continue;
+            }
+            if (o.length > 0 && p.left <= o[$ - 1][1] + touching)
+            {
+                o[$ - 1][1] = p.right;
+                continue;
+            }
+            float[2] own = [p.left, p.right];
+            o ~= own;
+        }
+        return o;
+    }
+
+    /// Where `l` ends, from its left end: the right side, or the left one for a right to left line, past the spaces
+    /// ending it.
+    float endX(ref const Line l) const
+    {
+        float all = penOf(l.last) - penOf(l.first);
+        return l.rtl ? l.width - all : all;
+    }
+
+    /// Characters of bytes `from .. to` on `l` in parts that run one way, in text order, at `ppp` physical pixels per
+    /// logical one. At least one part, without characters on an empty line.
+    CharSpan[] charSpans(ref const Line l, size_t from, size_t to, float ppp) const
+    {
+        if (l.lefts.length == 0)
+        {
+            return [CharSpan(from, to, l.rtl, 0, charEdges(from, to, l.x0, ppp))];
+        }
+        CharSpan[] o;
+        GlyphSpan[] parts = pieces(l, l.first, l.last);
+        foreach (size_t i, ref const GlyphSpan p; parts)
+        {
+            // characters without a glyph, such as a space the line broke at, go with the part before
+            size_t a = i == 0 ? from : clusters[p.first];
+            size_t b = i + 1 == parts.length ? to : clusters[p.last];
+            float[] edges = charEdges(a, b, penOf(p.first), ppp);
+            foreach (ref float e; edges)
+            {
+                e = min(e, (p.right - p.left) / ppp);
+            }
+            o ~= CharSpan(a, b, l.levels[p.first - l.first] % 2 == 1, p.left / ppp, edges);
+        }
+        return o;
+    }
+
+    /// Pen before glyph `i`, or the run's width at its end.
+    private float penOf(size_t i) const
+    {
+        return i < pens.length ? pens[i] : width;
+    }
+
+    /// Advance of glyph `i`.
+    private float advance(size_t i) const
+    {
+        return penOf(i + 1) - pens[i];
+    }
+
+    /// Byte where glyph `i` starts, or the end of the text.
+    size_t byteOf(size_t i) const
+    {
+        return i < clusters.length ? clusters[i] : text.length;
+    }
 }
 
-/// One line of wrapped text: glyphs `[first, last)` of a run.
+/// One line of wrapped text: glyphs `[first, last)` of a run. `ShapedRun.place` makes it.
 struct Line
 {
     size_t first;  /// index of the first glyph in the run
     size_t last;   /// index one past the last glyph in the run
     float x0 = 0;  /// run x of the first glyph, subtract to start the line at zero
     float width = 0; /// advance of the line without trailing spaces
+    bool rtl;      /// its paragraph runs right to left, so it starts at the right
+    float[] lefts; /// left edge of each glyph from the left end, spaces ending a right to left line are below 0.
+                   /// Empty when the run has no right to left text.
+    ubyte[] levels; /// bidi level of each glyph, odd for right to left, empty like `lefts`
+}
+
+/// Glyphs of a line that show in one piece, from its left end in physical pixels.
+struct GlyphSpan
+{
+    size_t first; /// index of the first glyph in the run
+    size_t last;  /// index one past the last one
+    float left;   /// left end
+    float right;  /// right end
+}
+
+/// Characters of a line that run one way, in logical pixels.
+struct CharSpan
+{
+    size_t from;   /// first byte
+    size_t to;     /// one past the last byte
+    bool rtl;      /// runs right to left
+    float left;    /// left end, from the left end of the line
+    float[] edges; /// distance of each character's start from the side the text starts at, then of the end
 }
 
 /// Lines of `run` no wider than `maxWidth` physical pixels. A line breaks at `\n` or `\r\n`, after its last space, else
@@ -299,7 +589,7 @@ Line[] wrap(const ShapedRun run, float maxWidth, bool keepSpaces = false)
     size_t n = run.glyphs.length;
     if (n == 0)
     {
-        return [Line(0, 0, 0, 0)];
+        return [run.place(0, 0, 0)];
     }
 
     /// Run x where glyph `i` starts, or the run end.
@@ -345,7 +635,7 @@ Line[] wrap(const ShapedRun run, float maxWidth, bool keepSpaces = false)
     /// Ends the current line before glyph `end` and starts the next at `next`.
     void cut(size_t end, size_t next)
     {
-        lines ~= Line(first, end, startOf(first), startOf(end) - startOf(first));
+        lines ~= run.place(first, end, startOf(end) - startOf(first));
         first = next;
     }
 
@@ -418,7 +708,7 @@ Line[] wrap(const ShapedRun run, float maxWidth, bool keepSpaces = false)
         --end;
     }
     size_t last = startOf(n) - startOf(first) > maxWidth ? stop : n;
-    lines ~= Line(first, last, startOf(first), startOf(end) - startOf(first));
+    lines ~= run.place(first, last, startOf(end) - startOf(first));
     return lines;
 }
 
@@ -1072,7 +1362,9 @@ final class TextSystem
         r.text = text.idup;
         r.font = font(kind, size);
         r.space = spaceFor(kind, size, r.text);
+        r.bidi = resolveBidi(r.text);
         shapeRange(r, r.font, size, 0, r.text.length, features);
+        r.whole = r.place(0, r.glyphs.length, r.width);
         runs[RunKey(kind, key.size64, features, r.text)] = CachedRun(r, frame);
         return r;
     }
@@ -1087,6 +1379,7 @@ final class TextSystem
         r.text = text.idup;
         r.font = font(kind, size);
         r.space = spaceFor(kind, size, r.text);
+        r.bidi = resolveBidi(r.text);
         r.tab = max(1, tab);
         /// Byte `b`, or the start of the character it is inside of.
         size_t whole(size_t b)
@@ -1113,6 +1406,7 @@ final class TextSystem
             at = to;
         }
         shapeRange(r, r.font, size, at, r.text.length, features);
+        r.whole = r.place(0, r.glyphs.length, r.width);
         return r;
     }
 
@@ -1129,7 +1423,7 @@ final class TextSystem
     }
 
     /// Shapes bytes `from .. to` of `r.text` with `f`, at logical `size`, and its fallbacks, with `features`, and
-    /// appends the glyphs to `r`.
+    /// appends the glyphs to `r`. In a text with levels, they and scripts are shaped apart.
     private void shapeRange(ShapedRun r, SizedFont f, float size, size_t from, size_t to, Features features)
     {
         if (from >= to)
@@ -1137,6 +1431,7 @@ final class TextSystem
             return;
         }
         SizedFont current;
+        uint script = commonScript;
         size_t start = from;
         size_t i = from;
         while (i < to)
@@ -1146,7 +1441,16 @@ final class TextSystem
             size_t j = i;
             dchar next = j < r.text.length ? decode!(Yes.useReplacementDchar)(r.text, j) : 0;
             SizedFont want = fontFor(c, next, f, current, size);
-            if (current !is null && want !is current)
+            bool cut = current !is null && want !is current;
+            if (r.bidi.levels.length > 0)
+            {
+                uint own = hb_unicode_script(hb_unicode_funcs_get_default(), c);
+                bool neutral = own == commonScript || own == inheritedScript;
+                cut |= r.bidi.levels[at] != r.bidi.levels[start]
+                    || (neutral == false && script != commonScript && own != script);
+                script = neutral == false ? own : cut ? commonScript : script;
+            }
+            if (cut)
             {
                 shapePart(r, current, start, at, features);
                 start = at;
@@ -1165,6 +1469,10 @@ final class TextSystem
         if (current !is null && joins)
         {
             return current;
+        }
+        if (isBidiControl(c))
+        {
+            return current !is null ? current : f; // never drawn
         }
         if (next != 0xFE0E && (next == 0xFE0F || isEmoji(c)))
         {
@@ -1192,13 +1500,15 @@ final class TextSystem
         return f;
     }
 
-    /// Shapes bytes `[start, end)` of `r.text` with `f` and appends the glyphs to `r`, with the rest of the text
-    /// as context and `features` unless `f` has color glyphs. Fills `r.faces` once a part uses a font other
-    /// than `r.font`. A tab is a space reaching to the next tab stop.
+    /// Shapes bytes `[start, end)` of `r.text`, all at one level, with `f` and appends the glyphs to `r` in text
+    /// order, with the rest of the text as context and `features` unless `f` has color glyphs. Fills `r.faces` once a
+    /// part uses a font other than `r.font`. A tab is a space reaching to the next tab stop.
     private void shapePart(ShapedRun r, SizedFont f, size_t start, size_t end, Features features)
     {
         hb_buffer_clear_contents(buffer);
         hb_buffer_add_utf8(buffer, r.text.ptr, cast(int) r.text.length, cast(uint) start, cast(int)(end - start));
+        bool rtl = r.bidi.levels.length > 0 && r.bidi.levels[start] % 2 == 1;
+        hb_buffer_set_direction(buffer, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
         hb_buffer_guess_segment_properties(buffer);
         hb_feature_t[maxFeatures] buf;
         hb_feature_t[] list = f.color ? null : hbFeatures(features, buf);
@@ -1234,16 +1544,17 @@ final class TextSystem
             r.faces[old .. $] = f;
         }
         float pen = r.width;
-        foreach (uint i; 0 .. n)
+        foreach (uint nth; 0 .. n)
         {
-            size_t k = old + i;
+            size_t k = old + nth;
+            uint i = rtl ? n - 1 - nth : nth; // HarfBuzz gives the left one first
             r.glyphs[k] = infos[i].codepoint;
             r.clusters[k] = infos[i].cluster;
             r.pens[k] = pen;
             r.xs[k] = pen + pos[i].x_offset / 64.0f;
             r.ys[k] = -pos[i].y_offset / 64.0f;
             pen += pos[i].x_advance / 64.0f;
-            if (r.space == 0 || (i > 0 && infos[i].cluster == infos[i - 1].cluster))
+            if (r.space == 0 || (nth > 0 && r.clusters[k] == r.clusters[k - 1]))
             {
                 continue;
             }
@@ -1642,6 +1953,67 @@ unittest
     assert(r.indexAt(adv * 1.4) == 1);
     assert(r.indexAt(adv * 1.6) == 2);
     assert(r.indexAt(1000) == 4);
+}
+
+// Right to left text: glyphs stay in text order but show from the right, carets and presses agree on where, and a range
+// over a change of direction has two parts.
+unittest
+{
+    TextSystem t = testText();
+    scope (exit)
+    {
+        t.dispose();
+    }
+    // no Hebrew in the font, but its boxes are as wide as every glyph
+    ShapedRun r = t.shape(FontKind.mono, 13, "ab אבג cd");
+    float adv = r.width / 9;
+    /// Rounded column of `x`.
+    int col(float x)
+    {
+        return cast(int) round(x / adv);
+    }
+
+    assert(r.clusters == [0, 1, 2, 3, 5, 7, 9, 10, 11]);
+    assert(r.whole.rtl == false && r.whole.levels == [0, 0, 0, 1, 1, 1, 0, 0, 0]);
+    assert(col(r.whole.lefts[3]) == 5 && col(r.whole.lefts[5]) == 3 && col(r.whole.lefts[6]) == 6);
+    assert(col(r.caretX(2)) == 2 && col(r.caretX(3)) == 6 && col(r.caretX(5)) == 5 && col(r.caretX(9)) == 3);
+    assert(r.caretX(0) == 0 && col(r.caretX(12)) == 9);
+    assert(r.indexAt(adv * 5.9f) == 3 && r.indexAt(adv * 5.1f) == 5 && r.indexAt(adv * 3.1f) == 9);
+    assert(r.indexAt(-5) == 0 && r.indexAt(1000) == 12);
+    float[2][] parts = r.extents(r.whole, 1, 5);
+    assert(parts.length == 2 && col(parts[0][0]) == 1 && col(parts[0][1]) == 3, "b and the space");
+    assert(col(parts[1][0]) == 5 && col(parts[1][1]) == 6, "the first Hebrew letter");
+    assert(r.extents(r.whole, 0, 12).length == 1 && r.extents(r.whole, 5, 5).length == 0);
+    CharSpan[] spans = r.charSpans(r.whole, 0, 12, 1);
+    assert(spans.length == 3 && spans[1].rtl && spans[1].from == 3 && spans[1].to == 9);
+    assert(col(spans[1].left) == 3 && spans[1].edges.length == 4 && col(spans[1].edges[1]) == 1);
+
+    ShapedRun h = t.shape(FontKind.mono, 13, "אב 12");
+    assert(h.whole.rtl && h.whole.levels == [1, 1, 1, 2, 2]);
+    assert(col(h.caretX(0)) == 5 && h.indexAt(1000) == 0 && h.indexAt(-1) == h.text.length);
+    ShapedRun tabs = t.shape(FontKind.mono, 13, "א\tב");
+    assert(col(tabs.width) == 5 && col(tabs.whole.lefts[0]) == 4 && tabs.whole.lefts[2] == 0,
+        "tabs count from the right");
+    assert(t.shape(FontKind.mono, 13, "ab").whole.lefts.length == 0, "nothing extra for plain text");
+}
+
+// Wrapped right to left text orders each line by itself, with the space at the end of the last one past its left end.
+unittest
+{
+    TextSystem t = testText();
+    scope (exit)
+    {
+        t.dispose();
+    }
+    ShapedRun r = t.shape(FontKind.mono, 13, "אב ab גד ");
+    float adv = r.width / 9;
+    Line[] lines = wrap(r, adv * 5.5f, keepSpaces: true);
+    assert(lines.length == 2 && lines[0].rtl && lines[1].rtl);
+    assert(round(lines[0].lefts[0] / adv) == 4 && lines[0].lefts[3] == 0, "the English word goes left");
+    assert(round(lines[1].width / adv) == 2 && round(lines[1].lefts[2] / adv) == -1);
+    assert(round(r.endX(lines[1]) / adv) == -1 && round(r.caretX(lines[1], r.text.length) / adv) == -1);
+    lines = wrap(t.shape(FontKind.mono, 13, "אב\nab"), 1000);
+    assert(lines.length == 2 && lines[0].rtl && lines[1].rtl == false, "a direction per paragraph");
 }
 
 // Tabs reach to the next stop: after wide characters, in spans, from the line start, as far apart as told.

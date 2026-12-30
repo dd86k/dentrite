@@ -105,13 +105,16 @@ enum AccessAction : ubyte
     setSelection,    /// move the caret or selection of a text field
 }
 
-/// Line of a text field as laid out, so screen readers find each character on screen.
+/// Line of a text field as laid out, or the part of it that runs one way, so screen readers find each character on screen.
 struct AccessLine
 {
     size_t from;   /// first byte in the field's value
     size_t to;     /// byte after the last, past the newline ending it
     Rect rect;     /// line box in window coordinates
-    float[] edges; /// x of each character's left edge from `rect.x`, then of the line's right end
+    float[] edges; /// x of each character's left edge from `rect.x`, then of the line's right end. In right to left
+                   /// text the distance of its right edge from the right end, then the width.
+    bool rtl;      /// runs right to left
+    bool joins;    /// goes on in the line of the one before, where the direction changes
 }
 
 /// Accessible description of a node, filled by `Node.describe`.

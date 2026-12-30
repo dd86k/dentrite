@@ -66,6 +66,7 @@ struct DrawCmd
     size_t first;       /// index of the first glyph of `run` to draw
     size_t last;        /// index one past the last glyph of `run` to draw
     float shift = 0;    /// run x of the first glyph, physical pixels
+    const(float)[] lefts; /// place of each glyph drawn, from `shift`, empty when they follow each other
     Point origin;       /// start of the text baseline
     CustomDraw callback; /// backend callback for `Op.custom`
     Layer layer;        /// child layer
@@ -135,12 +136,34 @@ struct DrawList
         cmds ~= d;
     }
 
-    /// Glyphs `[first, last)` of `run`, the first one at `origin` on the baseline.
+    /// Glyphs `[first, last)` of `run` as one line, the leftmost one at `origin` on the baseline.
     void text(ShapedRun run, Point origin, Color c, size_t first = 0, size_t last = size_t.max)
     {
+        import std.algorithm.searching : minElement;
+
         last = min(last, run.glyphs.length);
-        float shift = first < run.glyphs.length ? run.pens[first] : 0;
-        DrawCmd d = { op: Op.text, run: run, origin: origin, fill: c, first: first, last: last, shift: shift };
+        first = min(first, last);
+        const(float)[] lefts = run.whole.lefts.length > 0 ? run.whole.lefts[first .. last] : null;
+        float shift = lefts.length > 0 ? lefts.minElement : first < run.glyphs.length ? run.pens[first] : 0;
+        DrawCmd d = { op: Op.text, run: run, origin: origin, fill: c, first: first, last: last, shift: shift,
+            lefts: lefts };
+        cmds ~= d;
+    }
+
+    /// Glyphs `[first, last)` of `line` of `run`, all of them by default, where they show on it. The left end of the
+    /// line is at `origin` on the baseline.
+    void text(ShapedRun run, ref const Line line, Point origin, Color c, size_t first = 0, size_t last = size_t.max)
+    {
+        first = max(first, line.first);
+        last = min(last, line.last);
+        if (first >= last)
+        {
+            return;
+        }
+        const(float)[] lefts = line.lefts.length > 0 ? line.lefts[first - line.first .. last - line.first] : null;
+        float shift = lefts.length > 0 ? 0 : line.x0;
+        DrawCmd d = { op: Op.text, run: run, origin: origin, fill: c, first: first, last: last, shift: shift,
+            lefts: lefts };
         cmds ~= d;
     }
 
@@ -983,7 +1006,8 @@ struct Tessellator
         foreach (size_t i; c.first .. c.last)
         {
             int pen;
-            ubyte bin = subpixel(ox + run.xs[i] - c.shift, pen);
+            float x = c.lefts.length > 0 ? c.lefts[i - c.first] + (run.xs[i] - run.pens[i]) : run.xs[i];
+            ubyte bin = subpixel(ox + x - c.shift, pen);
             GlyphSlot* s = text.glyph(mixed ? cast(SizedFont) run.faces[i] : f, run.glyphs[i], bin);
             if (s is null)
             {

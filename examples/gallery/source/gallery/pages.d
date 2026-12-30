@@ -126,6 +126,7 @@ Page[] pages(Gallery g)
         Page("Check boxes", "Boxes bound to signals, with and without captions.", () => checkboxesPage()),
         Page("Radio buttons", "One choice among options, grouped by the signal they share.", () => radiosPage()),
         Page("Text", "Label variants from the theme, wrapping and alignment.", () => textPage()),
+        Page("Right to left", "Hebrew and Arabic, alone and mixed with other text.", () => rightToLeftPage()),
         Page("Links", "Text that opens an address in the browser or runs an action.", () => linksPage()),
         Page("Rich text", "Styles and links mixed in one text that wraps.", () => richTextPage()),
         Page("Text boxes", "Single-line editing bound to signals.", () => textBoxesPage()),
@@ -362,6 +363,41 @@ Node textPage()
             alignedLabel("Center", TextAlign.center),
             alignedLabel("End", TextAlign.end),
         )),
+    );
+}
+
+/// Right to left text in labels, rich text and text fields.
+Node rightToLeftPage()
+{
+    enum string hebrew = "כל בני האדם נולדו בני חורין ושווים בערכם ובזכויותיהם. כולם חוננו בתבונה ובמצפון.";
+    enum string arabic = "يولد جميع الناس أحرارًا متساوين في الكرامة والحقوق، وقد وهبوا عقلًا وضميرًا.";
+    Signal!string name = signal("שלום world 123");
+    Signal!string notes = signal(hebrew ~ "\n\nPlain English, then עברית (with brackets) and العربية in one line.\n"
+        ~ arabic);
+    return column(gap: 22)(
+        section("Mixed", column(gap: 6, cross: CrossAlign.start)(
+            label("The word שלום means peace, and سلام does too."),
+            label("המחיר הוא 1,250.50 ₪ (כולל VAT)."),
+            label("File: דוח שנתי 2026.pdf"),
+        )),
+        section("Wrapping", narrow(320, column(gap: 10)(
+            label(hebrew, wrap: true, selectable: true),
+            label(arabic, wrap: true, selectable: true),
+        ))),
+        section("Alignment", column(gap: 6, cross: CrossAlign.start)(
+            alignedLabel("התחלה", TextAlign.start),
+            alignedLabel("מרכז", TextAlign.center),
+            alignedLabel("סוף", TextAlign.end),
+        )),
+        section("Rich text", narrow(320, richText()("קראו את ", linkSpan("המדריך המלא", "https://example.org"),
+            " לפני ", span("dub build", "mono"), ", זה ", span("חשוב", "strong"), "."))),
+        section("Text fields", narrow(320, column(gap: 8)(
+            textBox(name),
+            textBox(signal(""), placeholder: "חיפוש"),
+            sized(h: 170)(textArea(notes, wrap: true)),
+        ))),
+        section("Keys", label("Left and Right follow the direction of the paragraph, Home goes to its start.", "muted",
+            wrap: true)),
     );
 }
 
