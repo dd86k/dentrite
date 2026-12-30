@@ -205,6 +205,9 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
     private float top = 0;      /// scroll distance, from the scroll view
     private float viewH = float.infinity; /// view height, everything until a scroll view says otherwise
     private float shift = 0;    /// scroll move owed to the scroll view, see `takeShift`
+    private bool stale = true;  /// the items changed since the last layout
+    private bool awaited;       /// the next layout shows the item of `awaitedKey`
+    private K awaitedKey;       /// key of the item `reveal` waits to show
     private RowRange bound;     /// rows bound and laid out
     private Slot[K] byKey;      /// bound slots
     private Slot[] active;      /// bound slots in item order
@@ -336,6 +339,7 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
         items = next;
         spareKeys = itemKeys;
         itemKeys = nextKeys;
+        stale = true;
         if (grabbed)
         {
             regrab();
@@ -1077,15 +1081,41 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
         return Rect(bounds.x, bounds.y + cast(float) heights.offsetOf(i), width, heights.height(i));
     }
 
-    /// Scrolls the parent scroll view the least distance that shows item `i`.
+    /// Scrolls the parent scroll view the least distance that shows item `i`, at the next layout if the items
+    /// changed since the last one or there was none.
     void reveal(size_t i)
     {
-        ScrollView sv = cast(ScrollView) parent;
-        if (sv is null || heights is null || i >= heights.length)
+        if (i >= items.length)
         {
             return;
         }
-        sv.reveal(Rect(0, cast(float) heights.offsetOf(i), width, heights.height(i)));
+        if (stale)
+        {
+            awaited = true;
+            awaitedKey = itemKeys[i];
+            return;
+        }
+        if (ScrollView sv = cast(ScrollView) parent)
+        {
+            sv.reveal(Rect(0, cast(float) heights.offsetOf(i), width, heights.height(i)));
+        }
+    }
+
+    /// Moves the view to show the awaited item, if any, owing the move to the scroll view. Nothing outside one.
+    private void showAwaited()
+    {
+        ScrollView sv = cast(ScrollView) parent;
+        ptrdiff_t i = awaited && sv !is null ? indexOf(awaitedKey) : -1;
+        if (i < 0)
+        {
+            return;
+        }
+        float total = cast(float) heights.total;
+        float from = sv.followed(top, total);
+        float y = scrollShowing(from, viewH, cast(float) heights.offsetOf(i), heights.height(i));
+        shift += y - top;
+        top = y;
+        sv.noteEnds(top, total);
     }
 
     /// Up and down move the selection a row, page up and page down a view, home and end to the ends. Enter
@@ -1370,6 +1400,8 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
                 keepAnchor(a);
             }
         }
+        stale = false;
+        showAwaited();
         foreach (int pass; 0 .. 3)
         {
             bind(heights.visible(top, viewH, overscan));
@@ -1389,7 +1421,9 @@ final class VirtualList(K, T) : Node, ViewportAware, RowChooser, AccessFocus
                 break;
             }
             keepAnchor(a);
+            showAwaited();
         }
+        awaited = false;
         foreach (Slot s; active)
         {
             s.node.offset = Point(0, cast(float) heights.offsetOf(s.index));
@@ -2210,6 +2244,119 @@ unittest
     root.dispose();
     items.set([1, 2]);
     assert(runs == before + 1, "nothing runs after the owner is disposed");
+}
+
+// A row selected before the first layout, or right after the items changed, shows once laid out.
+unittest
+{
+    import std.array : array;
+    import std.range : iota;
+
+    Signal!(int[]) items = signal(iota(100).array);
+    Signal!int sel = signal(-1);
+    int runs;
+    VirtualList!(int, int) list = virtualList!(int, int)(&items.get, (int i) => i,
+        (int delegate() item) => probeRow(item, &runs, (int i) => i % 2 == 1), sel);
+    list.select(50);
+    ScrollView sv = scroll()(list);
+    Tree t = bareTree(sv, Size(50, 100));
+    t.flush();
+    assert(sel.peek == 50 && list[50] !is null && list[50].bounds.y == 90, "at the bottom, past taller rows");
+
+    items.set(items.peek ~ iota(100, 200).array);
+    list.select(199);
+    t.flush();
+    assert(list[199] !is null && list[199].bounds.y == 70, "a row added since the last layout");
+    list.select(0);
+    items.set(iota(-10, 0).array ~ items.peek);
+    list.select(10);
+    t.flush();
+    assert(list[0].bounds.y == 0, "rows added above");
+
+    list.select(5);
+    items.set([1, 2, 3]);
+    t.flush();
+    assert(sv.scrollY == 0, "the item left before the layout");
+}
+
+// Selecting before the first layout wins over following an end, which goes on when the row is at that end.
+unittest
+{
+    import std.array : array;
+    import std.range : iota;
+
+    foreach (bool top; [false, true])
+    {
+        foreach (int at; [0, 25, 49])
+        {
+            Signal!(int[]) items = signal(iota(50).array);
+            Signal!int sel = signal(-1);
+            int runs;
+            VirtualList!(int, int) list = virtualList!(int, int)(&items.get, (int i) => i,
+                (int delegate() item) => probeRow(item, &runs, (int i) => false), sel);
+            ScrollView sv = scroll(follow: top == false, followTop: top)(list);
+            list.select(at);
+            Tree t = bareTree(sv, Size(50, 100));
+            t.flush();
+            float want = top ? max(0, at * 10 - 90) : min(400, at * 10); // the least from the end followed
+            assert(sv.scrollY == want);
+            items.set(top ? -1 ~ items.peek : items.peek ~ 50);
+            t.flush();
+            bool follows = at == (top ? 0 : 49);
+            assert(sv.scrollY == (top ? (follows ? 0 : want + 10) : (follows ? want + 10 : want)));
+        }
+    }
+}
+
+// Selecting a row in view right after adding one keeps following the end.
+unittest
+{
+    import std.array : array;
+    import std.range : iota;
+
+    Signal!(int[]) items = signal(iota(50).array);
+    Signal!int sel = signal(-1);
+    int runs;
+    VirtualList!(int, int) list = virtualList!(int, int)(&items.get, (int i) => i,
+        (int delegate() item) => probeRow(item, &runs, (int i) => false), sel);
+    ScrollView sv = scroll(follow: true)(list);
+    Tree t = bareTree(sv, Size(50, 100));
+    t.flush();
+    foreach (int added; 50 .. 53)
+    {
+        items.set(items.peek ~ added);
+        list.select(45);
+        t.flush();
+        assert(sv.scrollY == added * 10 - 90);
+    }
+}
+
+// Selecting while a dialog opens shows the row in its first frame.
+unittest
+{
+    import dentrite.host : Host;
+    import dentrite.widgets.dialog : Dialog, dialog;
+    import dentrite.widgets.menu : menuHost;
+    import std.array : array;
+    import std.range : iota;
+
+    Host h = menuHost(400, 300);
+    scope (exit)
+    {
+        h.close();
+    }
+    h.setRoot(column()());
+    h.frame();
+    int[] items = iota(1000).array;
+    Signal!int sel = signal(-1);
+    VirtualList!(int, int) list = virtualList!(int, int)(() => items, (int i) => i,
+        (int delegate() it) => new Fixed(Size(10, 10)), sel);
+    ScrollView sv = scroll()(list);
+    Dialog d = dialog("Pick")(sized(h: 100)(sv));
+    d.open(h);
+    list.select(500);
+    h.frame();
+    assert(list[500] !is null && list[500].bounds.bottom <= sv.bounds.bottom && list[500].bounds.y >= sv.bounds.y);
 }
 
 // Rows taller than the first one are measured as they come into view.

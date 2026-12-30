@@ -44,7 +44,6 @@ final class FontDialog
     private size_t[string] index;   /// index in `all` by lowercase name
     private FontFamily[] delegate() source; /// families read on the first open, installed ones when null
     private VirtualList!(string, FontFamily) families; /// family rows
-    private FamilyView familyView;  /// family list view, scrolling to the selection on open
     private ushort weight = FontWeight.regular; /// weight the style follows when the family changes
     private bool italic;            /// slant the style follows when the family changes
     private string picked;          /// style set by a family change, not by the user, so `weight` and `italic` stay
@@ -66,7 +65,6 @@ final class FontDialog
         VirtualList!(string, FontFace) styles = virtualList!(string, FontFace)(items: () => current().faces,
             key: (FontFace f) => faceKey(f), row: (FontFace delegate() f) => faceRow(f), selected: style,
             onActivate: (FontFace f) { dialog.close(1); }, text: (FontFace f) => styleName(f));
-        familyView = new FamilyView(scroll()(families), families);
         Label preview = label(sample, wrap: true);
         effect(() {
             FontFace f = face();
@@ -104,7 +102,7 @@ final class FontDialog
             row(gap: 12, cross: CrossAlign.start)(
                 expanded(column(gap: 4)(
                     label("Family", "heading", for_: families),
-                    sized(h: 232)(panel(variant: "pane")(familyView)),
+                    sized(h: 232)(panel(variant: "pane")(scroll()(families))),
                 )),
                 sized(w: 170)(column(gap: 4)(
                     label("Style", "heading", for_: styles),
@@ -221,8 +219,11 @@ final class FontDialog
     private void show(Tree t)
     {
         search.set("");
-        familyView.pending = true;
-        familyView.markNeedsLayout();
+        ptrdiff_t at = families.selectedIndex;
+        if (at >= 0)
+        {
+            families.reveal(at);
+        }
         dialog.open(t);
     }
 
@@ -352,36 +353,6 @@ private final class FaceName : Node
             name.setFont(use, rowSize);
         }
         return children[0].layout(c);
-    }
-}
-
-/// View around the family list that scrolls the selected family into view in the layout after an open.
-private final class FamilyView : Node
-{
-    bool pending; /// scroll at the next layout
-    private VirtualList!(string, FontFamily) list; /// family list in the view
-
-    /// Wraps `view`, the scroll view holding `list`.
-    this(Node view, VirtualList!(string, FontFamily) list)
-    {
-        this.list = list;
-        add(view);
-    }
-
-    /// The view at the size of `c`, then the selection revealed if pending.
-    protected override Size performLayout(Constraints c)
-    {
-        Size s = children[0].layout(c);
-        if (pending)
-        {
-            pending = false;
-            ptrdiff_t i = list.selectedIndex;
-            if (i >= 0)
-            {
-                list.reveal(i);
-            }
-        }
-        return s;
     }
 }
 

@@ -1157,6 +1157,17 @@ interface ViewportAware
     float takeShift();
 }
 
+/// Scroll distance nearest to `scroll` where a view `view` tall shows the content from `y` on, `height` tall, or
+/// its top when it is taller.
+package float scrollShowing(float scroll, float view, float y, float height)
+{
+    if (y < scroll)
+    {
+        return y;
+    }
+    return y + height > scroll + view ? min(y, y + height - view) : scroll;
+}
+
 /// Vertical scroll view over one child as tall as it wants.
 final class ScrollView : Node, DragScroller
 {
@@ -1213,15 +1224,7 @@ final class ScrollView : Node, DragScroller
             {
                 scrollY += keptShift(va);
             }
-            if (follow && atBottom)
-            {
-                scrollY = maxScroll;
-            }
-            if (followTop && atTop)
-            {
-                scrollY = 0;
-            }
-            scrollY = clamp(scrollY, 0, maxScroll);
+            scrollY = clamp(followed(scrollY, contentH), 0, maxScroll);
             if (va is null || scrollY == shown)
             {
                 break;
@@ -1247,13 +1250,29 @@ final class ScrollView : Node, DragScroller
         return Point(0, -round(scrollY * ppp) / ppp);
     }
 
+    /// Scroll distance after `follow` and `followTop` in content `height` tall, `y` if neither applies.
+    package float followed(float y, float height)
+    {
+        if (followTop && atTop)
+        {
+            return 0;
+        }
+        return follow && atBottom ? max(0f, height - size.h) : y;
+    }
+
+    /// Takes which ends show at `y` in content `height` tall, for `follow` and `followTop`.
+    package void noteEnds(float y, float height)
+    {
+        atBottom = y >= max(0f, height - size.h) - 0.5f;
+        atTop = y <= 0.5f;
+    }
+
     /// Scrolls to `y`, clamped.
     void scrollTo(float y)
     {
         float before = scrollY;
         scrollY = clamp(y, 0, maxScroll);
-        atBottom = scrollY >= maxScroll - 0.5f;
-        atTop = scrollY <= 0.5f;
+        noteEnds(scrollY, contentH);
         children[0].offset = contentOffset();
         if (ViewportAware va = cast(ViewportAware) children[0])
         {
@@ -1269,13 +1288,10 @@ final class ScrollView : Node, DragScroller
     /// shows its top.
     void reveal(Rect r)
     {
-        if (r.y < scrollY)
+        float y = scrollShowing(scrollY, size.h, r.y, r.h);
+        if (y != scrollY)
         {
-            scrollTo(r.y);
-        }
-        else if (r.bottom > scrollY + size.h)
-        {
-            scrollTo(min(r.y, r.bottom - size.h));
+            scrollTo(y);
         }
     }
 
