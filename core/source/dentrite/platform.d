@@ -105,6 +105,7 @@ enum EventKind
     fileLeave,   /// the drag over the window left or ended without files
     fileDrop,    /// files dropped on the window, which also ends the drag
     colorScheme, /// the system switched between light and dark, see `Appearance`
+    clipboard,   /// the clipboard changed and now holds `offer`
     popupMoved,  /// the system put popup window `surface` elsewhere than asked, at `pos` from the window's top left
 }
 
@@ -135,6 +136,16 @@ struct Event
     int length = -1;     /// `compose`: code points it is converting, -1 or 0 for none
     void delegate() call; /// `call`: work for the UI thread
     AccessRequest request; /// `access`: what to do
+    ClipboardOffer offer; /// `clipboard`: what it holds, `serial` unset
+}
+
+/// What the clipboard holds, without its contents, see `App.clipboardOffer`.
+struct ClipboardOffer
+{
+    ulong serial; /// goes up on every change, 0 before the first
+    bool text;    /// has text, for `Services.clipboard`
+    bool image;   /// has a PNG or BMP image
+    bool own;     /// set by this app, which includes copies from its text boxes
 }
 
 /// What a file dialog asks for.

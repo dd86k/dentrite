@@ -41,6 +41,10 @@ Known gaps, by area.
   size or place it had before, and so can starting in fullscreen on Wayland.
 - File drops: no dropped text. A drag over the window shows whether it holds
   files only at the drop. Hovering has been tried on X11 and Wayland only.
+- `Host.clipboardOffer`: tried on X11 and sway only. Wayland reports changes
+  only while a window has keyboard focus, and again on every focus. With SDL
+  3.2.10, that focus also turns `own` false for the app's own copy, and X11
+  says nothing of what the clipboard held at start. SDL 3.4.20 does neither.
 - `Host.colorScheme` comes from SDL, `unknown` where it cannot tell, such as
   on Linux without an XDG portal.
 - Tray submenus on SDL before 3.2.16 rely on a workaround that reads SDL's

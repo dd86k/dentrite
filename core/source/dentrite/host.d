@@ -177,6 +177,7 @@ final class App
     private Host[] hosts;         /// open windows, the main one first
     private Host pointerHost;     /// window of the last pointer event
     private Signal!ColorScheme schemeNow; /// system appearance, for `colorScheme`
+    private Signal!ClipboardOffer offerNow; /// what the clipboard holds, for `clipboardOffer`
     private Theme own;            /// theme from `setTheme` or the theme file, null for the defaults
     private Theme touchLayer;     /// theme `touchSized` puts over `own`
     private bool touchOn;         /// controls take touch sizes
@@ -201,6 +202,7 @@ final class App
         restyle();
         Appearance look = cast(Appearance) p;
         schemeNow = signal(look is null ? ColorScheme.unknown : look.colorScheme());
+        offerNow = signal(ClipboardOffer.init);
     }
 
     /// Font of each slot in `o`, from `o.fonts` where `o.fontFiles` has none.
@@ -461,6 +463,12 @@ final class App
                 wantHooks();
             }
             break;
+        case EventKind.clipboard:
+            ClipboardOffer o = e.offer;
+            o.serial = offerNow.peek.serial + 1;
+            offerNow.set(o);
+            wantHooks();
+            break;
         default:
             Host h = hostOf(e.window);
             if (h is null)
@@ -646,6 +654,14 @@ final class App
     ColorScheme colorScheme()
     {
         return schemeNow.get;
+    }
+
+    /// What the clipboard holds, empty until the platform first reports it. Effects reading it rerun on every
+    /// change, also while the windows are hidden. NOTE: `serial` can go up with the same contents, such as when a
+    /// window gets focus on Wayland, and reading them can block on the app that owns them.
+    ClipboardOffer clipboardOffer()
+    {
+        return offerNow.get;
     }
 
     /// Opens `url` with the system's handler, such as the default browser. False if the platform cannot open
@@ -1472,6 +1488,7 @@ class Host : Services
         case EventKind.wake:
         case EventKind.call:
         case EventKind.colorScheme:
+        case EventKind.clipboard:
             app.handle(e);
             break;
         case EventKind.resized:
@@ -2569,6 +2586,12 @@ class Host : Services
         return app.colorScheme();
     }
 
+    /// What the clipboard holds, see `App.clipboardOffer`.
+    ClipboardOffer clipboardOffer()
+    {
+        return app.clipboardOffer();
+    }
+
     /// Handler for typed text the focused node did not take, or null.
     void delegate(string) onText()
     {
@@ -3555,6 +3578,19 @@ unittest
     Event changed = Event(EventKind.colorScheme);
     h.handle(changed);
     assert(seen == ColorScheme.dark);
+
+    ClipboardOffer[] offers;
+    effect(() { offers ~= h.clipboardOffer; });
+    Event copied = Event(EventKind.clipboard);
+    copied.offer.image = true;
+    h.handle(copied);
+    h.handle(copied);
+    h.setClipboard("mine");
+    Event own;
+    assert(p.wait(own, Duration.zero));
+    h.handle(own);
+    assert(offers == [ClipboardOffer.init, ClipboardOffer(1, false, true), ClipboardOffer(2, false, true),
+        ClipboardOffer(3, true, false, true)], "the same offer twice counts twice");
 
     Event typed = Event(EventKind.text);
     typed.text = "[";

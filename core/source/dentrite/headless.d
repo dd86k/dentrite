@@ -282,10 +282,14 @@ final class HeadlessPlatform : Platform, FileDialogs, AccessAdapter, WindowContr
         return clip;
     }
 
-    /// Sets the clipboard contents.
+    /// Sets the clipboard contents and queues the `clipboard` event.
     void setClipboard(string s)
     {
         clip = s;
+        Event e = Event(EventKind.clipboard);
+        e.offer.text = s.length > 0;
+        e.offer.own = true;
+        queue ~= e;
     }
 
     /// Stops `wakeUi` from reaching this platform.

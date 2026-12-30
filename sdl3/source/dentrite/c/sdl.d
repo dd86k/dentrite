@@ -103,6 +103,7 @@ enum SDL_EventType : uint
     mouseButtonDown = 0x401,
     mouseButtonUp = 0x402,
     mouseWheel = 0x403,
+    clipboardUpdate = 0x900,
     dropFile = 0x1000,
     dropText = 0x1001,
     dropBegin = 0x1002,
@@ -227,6 +228,17 @@ struct SDL_DropEvent
     const(char)* data;   /// file name or text, owned by SDL, null on begin and complete
 }
 
+/// Clipboard change.
+struct SDL_ClipboardEvent
+{
+    uint type;           /// SDL_EventType
+    uint reserved;       /// unused
+    ulong timestamp;     /// nanoseconds
+    bool owner;          /// this app set it
+    int num_mime_types;  /// length of `mime_types`
+    const(char*)* mime_types; /// types offered, owned by SDL
+}
+
 /// Application event.
 struct SDL_UserEvent
 {
@@ -252,6 +264,7 @@ union SDL_Event
     SDL_MouseButtonEvent button;  /// pointer buttons
     SDL_MouseWheelEvent wheel;    /// wheel
     SDL_DropEvent drop;           /// drag and drop
+    SDL_ClipboardEvent clipboard; /// clipboard change
     SDL_UserEvent user;           /// application events
     ubyte[128] padding;           /// full size
 }
@@ -395,6 +408,7 @@ enum uint SDL_PEN_MOUSEID = 0xfffffffe;                 /// mouse id of mouse ev
 
 char* SDL_GetClipboardText();                           /// clipboard, free with SDL_free
 bool SDL_SetClipboardText(const(char)* text);           /// sets the clipboard
+char** SDL_GetClipboardMimeTypes(size_t* count);         /// types on the clipboard, free with one SDL_free
 bool SDL_OpenURL(const(char)* url);                     /// opens a URL with the system handler
 
 void SDL_GetLogOutputFunction(SDL_LogOutputFunction* callback, void** userdata); /// current receiver and its data

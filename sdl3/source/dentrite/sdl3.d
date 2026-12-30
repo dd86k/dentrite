@@ -474,6 +474,41 @@ bool alert(Severity severity, string title, string text)
     return false;
 }
 
+/// What MIME or X11 `types` offer. The text ones are those `SDL_GetClipboardText` reads.
+private ClipboardOffer offerOf(const(char*)[] types)
+{
+    ClipboardOffer o;
+    foreach (const(char)* t; types)
+    {
+        switch (fromStringz(t))
+        {
+        case "text/plain;charset=utf-8":
+        case "text/plain":
+        case "UTF8_STRING":
+        case "TEXT":
+        case "STRING":
+            o.text = true;
+            break;
+        case "image/png":
+        case "image/bmp":
+            o.image = true;
+            break;
+        default:
+            break;
+        }
+    }
+    return o;
+}
+
+// Text and images are found among other types, and rich text alone is neither
+unittest
+{
+    assert(offerOf(null) == ClipboardOffer.init);
+    assert(offerOf(["TARGETS".ptr, "UTF8_STRING".ptr]) == ClipboardOffer(0, true));
+    assert(offerOf(["text/html".ptr, "image/png".ptr]) == ClipboardOffer(0, false, true));
+    assert(offerOf(["text/html".ptr, "image/jpeg".ptr]) == ClipboardOffer.init);
+}
+
 // SDL priorities map to the severity of the same name
 unittest
 {
@@ -1661,6 +1696,11 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         case SDL_EventType.systemThemeChanged:
             e.kind = EventKind.colorScheme;
             break;
+        case SDL_EventType.clipboardUpdate:
+            e.kind = EventKind.clipboard;
+            e.offer = currentOffer();
+            e.offer.own = s.clipboard.owner;
+            break;
         default:
             if (s.type == wakeEvent)
             {
@@ -1707,6 +1747,20 @@ final class SdlPlatform : Platform, FileDialogs, AccessAdapter, WindowControl, T
         default:
             return ColorScheme.unknown;
         }
+    }
+
+    /// What the clipboard holds now, `own` unset.
+    private static ClipboardOffer currentOffer()
+    {
+        size_t count;
+        char** types = SDL_GetClipboardMimeTypes(&count);
+        if (types is null)
+        {
+            return ClipboardOffer.init;
+        }
+        ClipboardOffer o = offerOf(types[0 .. count]);
+        SDL_free(types);
+        return o;
     }
 
     /// Turns a press on the tray entry with `key` into a `call` event, none if its tray closed.

@@ -75,6 +75,9 @@ What each part does:
   and `w.onFileLeave` follow a drag over it, such as to light a drop
   target. `w.colorScheme` says whether the system is light or dark,
   rerunning effects that read it when that changes.
+- `w.clipboardOffer` says whether the clipboard holds text or an image and
+  whether this app put it there. Effects that read it rerun on every
+  change. `w.clipboard` reads the text and `w.setClipboard` replaces it.
 
 Without a theme every widget uses the dark look built into its style
 struct, variants included. Set `o.themePath` to a theme file to change it,
