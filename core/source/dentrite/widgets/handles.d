@@ -263,8 +263,9 @@ private final class Knob : Node
     }
 }
 
-// A touch press held on a text box selects the word under it and shows a handle under each end. Dragging a
-// handle moves its end, and a tap hides them. The mouse shows none, a double tap does, and so does a text area.
+// A touch press held on a text box selects the word under it and opens its menu. Closing the menu shows a handle
+// under each end. Dragging a handle moves its end, and a tap hides them. The mouse shows none, a double tap does, and
+// so does a text area.
 unittest
 {
     import core.time : MonoTime, msecs;
@@ -298,11 +299,19 @@ unittest
     touch(PointerKind.down, word, 0);
     h.frame();
     h.frame();
-    assert(box.focused && box.line.anchor == 6 && box.line.caret == 11, "the word under the press");
-    assert(box.handlesShown && stage.popups.length == 2);
+    assert(box.line.anchor == 6 && box.line.caret == 11, "the word under the press");
+    assert(box.menuOpen && box.handlesShown == false && stage.popups.length == 1);
+    Rect menu = stage.popups[0].bounds;
+    assert(menu.y >= box.bounds.bottom || menu.bottom <= box.bounds.y, "clear of the word");
     touch(PointerKind.up, word, 600);
     h.frame();
-    assert(box.line.anchor == 6 && box.line.caret == 11, "the release leaves the selection");
+    assert(box.menuOpen && box.line.anchor == 6 && box.line.caret == 11, "the release leaves both");
+    touch(PointerKind.down, Point(395, 5), 700);
+    touch(PointerKind.up, Point(395, 5), 710);
+    h.frame();
+    h.frame();
+    assert(box.focused && box.menuOpen == false && box.line.anchor == 6 && box.line.caret == 11);
+    assert(box.handlesShown && stage.popups.length == 2, "handles once the menu closed");
 
     Rect knob = stage.popups[0].bounds;
     assert(knob.y >= box.bounds.y + box.bounds.h / 2 && knob.y < box.bounds.bottom, "under the line");
@@ -333,9 +342,11 @@ unittest
     touch(PointerKind.down, two, 3000);
     h.frame();
     h.frame();
-    assert(area.focused && box.handlesShown == false, "focus left the box");
-    assert(area.anchor == TextPos(0, 4) && area.caret == TextPos(0, 7) && area.handlesShown);
+    assert(area.menuOpen && box.handlesShown == false, "focus left the box");
+    assert(area.anchor == TextPos(0, 4) && area.caret == TextPos(0, 7));
     touch(PointerKind.up, two, 3600);
+    h.injectKey(Key.escape);
     h.frame();
-    assert(stage.popups.length == 2);
+    h.frame();
+    assert(area.focused && area.handlesShown && stage.popups.length == 2);
 }

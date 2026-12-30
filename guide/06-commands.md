@@ -94,7 +94,8 @@ while it is set.
   button: `m.toggle(button)` opens it below the button, or closes it.
 - `contextMenu(items...)(content)` opens on a right click or a long touch
   or pen press in `content`, or Shift+F10 and the menu key while it has
-  focus. Screen readers can open it from any control inside.
+  focus. Screen readers can open it from any control inside. Text fields
+  have one of their own, which it replaces only around a single field.
 - A node with `longPress` set hears a long touch or pen press in
   `onLongPress` first, innermost first, and returns true to keep the
   context menu closed. Text fields use it to select a word.

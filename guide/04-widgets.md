@@ -266,9 +266,18 @@ their caret and selection. A text area is described by the marks at its caret,
 such as "Error: expected key = value, 1 of 2", in words from `markWords`. Table
 rows expose a cell per column, with its row and column.
 
-On a touch screen, a long press or a double tap in a text box or text area
-selects a word and shows a handle under each end, which a drag moves. A
-context menu around the field opens along with it.
+## Text fields
+
+Text boxes and text areas have a context menu with Cut, Copy, Paste and
+Select all, and Undo and Redo in text areas. The same actions are methods,
+such as `box.copy()` and `area.paste()`, for a toolbar or a menu of your own.
+`editWords` in `dentrite.widgets.editmenu` holds the labels, to translate
+them. A `contextMenu` around a single field replaces its menu, and one around
+more content, such as a list row, leaves it.
+
+On a touch screen, a double tap in a field selects a word and shows a handle
+under each end, which a drag moves. A long press also opens the context menu,
+and the handles show once it closes.
 
 Focus on a field asks for an on-screen keyboard that fits it: digits for a
 spin box, several lines for a text area, and `textBox(signal, kind:

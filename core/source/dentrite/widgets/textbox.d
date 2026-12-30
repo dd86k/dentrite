@@ -8,6 +8,7 @@ import dentrite.immediate;
 import dentrite.node;
 import dentrite.signals : Signal, effect;
 import dentrite.text;
+import dentrite.widgets.editmenu : EditMenu, EditTarget, menuReplaced;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
 import dentrite.widgets.textgrab : TextGrab;
 import std.algorithm.comparison : clamp, max, min;
@@ -132,33 +133,28 @@ struct LineEdit
             {
                 return typesText(e);
             }
-            anchor = 0;
-            caret = text.length;
+            selectAll();
             return true;
         case Key.c:
+            if (word == false)
+            {
+                return typesText(e);
+            }
+            copy(sv);
+            return true;
         case Key.x:
             if (word == false)
             {
                 return typesText(e);
             }
-            if (caret != anchor && sv !is null && password == false)
-            {
-                sv.setClipboard(text[min(caret, anchor) .. max(caret, anchor)]);
-                if (e.key == Key.x)
-                {
-                    replace("");
-                }
-            }
+            cut(sv);
             return true;
         case Key.v:
             if (word == false)
             {
                 return typesText(e);
             }
-            if (sv !is null)
-            {
-                replace(singleLine(sv.clipboard));
-            }
+            paste(sv);
             return true;
         case Key.escape:
             if (grab.moving)
@@ -177,6 +173,49 @@ struct LineEdit
         default:
             return typesText(e);
         }
+    }
+
+    /// True if there is a selection that may go on the clipboard, never for a password.
+    bool canCopy() const
+    {
+        return caret != anchor && password == false;
+    }
+
+    /// Copies the selection to the clipboard of `sv`. False if it may not or `sv` is null.
+    bool copy(Services sv)
+    {
+        if (sv is null || canCopy == false)
+        {
+            return false;
+        }
+        sv.setClipboard(text[min(caret, anchor) .. max(caret, anchor)]);
+        return true;
+    }
+
+    /// Moves the selection to the clipboard of `sv`.
+    void cut(Services sv)
+    {
+        if (copy(sv))
+        {
+            replace("");
+        }
+    }
+
+    /// Replaces the selection with the clipboard text of `sv`, as one line. Nothing without any.
+    void paste(Services sv)
+    {
+        string s = sv is null ? null : sv.clipboard;
+        if (s.length > 0)
+        {
+            replace(singleLine(s));
+        }
+    }
+
+    /// Selects the whole text.
+    void selectAll()
+    {
+        anchor = 0;
+        caret = text.length;
     }
 
     /// Replaces the selection with typed `s`, line breaks and tabs as spaces, ending any composition.
@@ -455,17 +494,22 @@ size_t indexAtX(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSyst
     return e.fromShown(t.shape(s.font, s.size, e.shown, s.features).indexAt(local * t.ppp));
 }
 
-/// True if window x `wx` is over the selection as last painted in a box at `r`, where a press picks up its text.
-/// Never for a password.
-private bool overSelection(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSystem t, float wx)
+/// True if window x `wx` is over the selection as last painted in a box at `r`.
+private bool onSelection(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSystem t, float wx)
 {
-    if (e.lit == false || e.password || e.caret == e.anchor)
+    if (e.lit == false || e.caret == e.anchor)
     {
         return false;
     }
-    ShapedRun run = t.shape(s.font, s.size, e.text, s.features);
+    ShapedRun run = t.shape(s.font, s.size, e.shown, s.features);
     float px = (wx - (r.x + s.padX - round(e.scrollX))) * t.ppp;
-    return px >= run.caretX(min(e.caret, e.anchor)) && px < run.caretX(max(e.caret, e.anchor));
+    return px >= run.caretX(e.toShown(min(e.caret, e.anchor))) && px < run.caretX(e.toShown(max(e.caret, e.anchor)));
+}
+
+/// True if a press at window x `wx` picks up the selected text, never for a password. See `onSelection`.
+private bool overSelection(ref const LineEdit e, Rect r, const ref TextBoxStyle s, TextSystem t, float wx)
+{
+    return e.password == false && onSelection(e, r, s, t, wx);
 }
 
 /// True if a drag held at window x `wx`, with its end at byte `i`, is past the view and has text left to scroll to.
@@ -581,7 +625,7 @@ private void underline(ref PaintContext ctx, ShapedRun run, size_t from, size_t 
 }
 
 /// Retained single-line text box. Open for the combo box, which takes keys before the box does.
-class TextBox : Node, Composer, HandleTarget
+class TextBox : Node, Composer, HandleTarget, EditTarget
 {
     Signal!string value;  /// bound text
     string placeholder;   /// placeholder text shown while empty
@@ -589,6 +633,8 @@ class TextBox : Node, Composer, HandleTarget
     float trailing = 0;   /// space at the right end kept clear of text, for a combo box arrow
     bool enabled = true;  /// takes focus and input
     private SelectionHandles handles; /// touch selection handles, made on first use
+    private EditMenu editMenu; /// default context menu, made on first use
+    private bool handlesBack;  /// show the handles again once the menu closes
     private bool handleHeld; /// selecting with a touch handle
     private bool caretHeld;  /// the held drag moves the caret end, else the anchor end
     private float dragX = 0; /// where the held drag aims, window x
@@ -602,6 +648,7 @@ class TextBox : Node, Composer, HandleTarget
         focusable = true;
         textInput = true;
         longPress = true;
+        hasContextMenu = true;
         cursor = CursorShape.text;
         effect(() {
             string v = value.get;
@@ -645,11 +692,135 @@ class TextBox : Node, Composer, HandleTarget
             return;
         }
         enabled = on;
+        if (on == false && editMenu !is null)
+        {
+            editMenu.close();
+        }
         focusable = on;
         cursor = on ? CursorShape.text : CursorShape.arrow;
         if (on == false && focused && tree !is null && tree.services !is null)
         {
             tree.services.setFocus(null);
+        }
+        markNeedsPaint();
+    }
+
+    /// True if there is a selection that may be cut, never for a password.
+    bool canCut()
+    {
+        return enabled && line.canCopy;
+    }
+
+    /// True if there is a selection that may be copied, never for a password.
+    bool canCopy()
+    {
+        return line.canCopy;
+    }
+
+    /// True if it takes input. Says nothing about the clipboard.
+    bool canPaste()
+    {
+        return enabled;
+    }
+
+    /// Moves the selected text to the clipboard, except for a password.
+    void cut()
+    {
+        if (enabled)
+        {
+            string before = line.text;
+            line.cut(services);
+            settle(before);
+        }
+    }
+
+    /// Copies the selected text to the clipboard, except for a password.
+    void copy()
+    {
+        line.copy(services);
+    }
+
+    /// Replaces the selection with the clipboard text, if it has any.
+    void paste()
+    {
+        if (enabled)
+        {
+            string before = line.text;
+            line.paste(services);
+            settle(before);
+        }
+    }
+
+    /// Selects the whole text.
+    void selectAll()
+    {
+        line.selectAll();
+        touch();
+    }
+
+    /// Services of the window, or null outside of one.
+    private Services services()
+    {
+        return tree is null ? null : tree.services;
+    }
+
+    /// Writes the value if the text is no longer `before`, and shows the caret without handles.
+    private void settle(string before)
+    {
+        if (line.text != before)
+        {
+            value.set(line.text);
+        }
+        hideHandles();
+        touch();
+    }
+
+    /// True while its default context menu is open, which holds the focus until it closes.
+    bool menuOpen() const
+    {
+        return editMenu !is null && editMenu.isOpen;
+    }
+
+    /// Opens the default menu, with the caret put under a press outside the selection. A context menu around the box
+    /// alone replaces it, see `menuReplaced`.
+    override bool onContextMenu(Point p, bool keyboard)
+    {
+        if (enabled == false || tree is null || menuReplaced(this))
+        {
+            return false;
+        }
+        if (tree.services !is null)
+        {
+            tree.services.setFocus(this);
+        }
+        TextBoxStyle s = tree.style!TextBoxStyle();
+        // a long press just selected a word, not painted yet
+        if (keyboard == false && handlesShown == false && onSelection(line, bounds, s, tree.text, p.x) == false)
+        {
+            line.caret = line.anchor = indexAtX(line, bounds, s, tree.text, p.x);
+            touch();
+        }
+        if (editMenu is null)
+        {
+            editMenu = new EditMenu(this, &menuClosed);
+        }
+        handlesBack = handlesShown;
+        // clear of the word a long press selected
+        Rect at = handlesBack && keyboard == false ? Rect(p.x, bounds.y, 0, bounds.h) : Rect(p.x, p.y, 0, 0);
+        editMenu.open(tree, at, keyboard);
+        return true;
+    }
+
+    /// Shows the handles again, or acts on the focus that left for good.
+    private void menuClosed()
+    {
+        if (focused == false)
+        {
+            onFocus(false);
+        }
+        else if (handlesBack && line.caret != line.anchor)
+        {
+            showHandles();
         }
         markNeedsPaint();
     }
@@ -711,8 +882,8 @@ class TextBox : Node, Composer, HandleTarget
             caretOn = caretBlink(line.blinkStart, tree.services.now, next);
             markNeedsPaintAt(next);
         }
-        paintTextBox(ctx, Rect(origin.x, origin.y, size.w, size.h), s, line, placeholder, trailing, focused,
-            enabled, caretOn);
+        paintTextBox(ctx, Rect(origin.x, origin.y, size.w, size.h), s, line, placeholder, trailing,
+            focused || menuOpen, enabled, caretOn);
         if (handles !is null && handles.shown)
         {
             ShapedRun run = ctx.text.shape(s.font, s.size, line.shown, s.features);
@@ -731,7 +902,7 @@ class TextBox : Node, Composer, HandleTarget
         }
     }
 
-    /// Selects the word under `p` with handles to change it. A context menu around it still opens.
+    /// Selects the word under `p` with handles to change it. The context menu still opens.
     override bool onLongPress(Point p)
     {
         if (enabled == false || tree is null)
@@ -848,10 +1019,14 @@ class TextBox : Node, Composer, HandleTarget
         }
     }
 
-    /// Drops the handles with the box.
+    /// Drops the menu and handles with the box.
     override void onDetach()
     {
         endSelecting();
+        if (editMenu !is null)
+        {
+            editMenu.drop();
+        }
         hideHandles();
     }
 
@@ -978,16 +1153,11 @@ class TextBox : Node, Composer, HandleTarget
             return false;
         }
         string before = line.text;
-        if (line.key(e, tree is null ? null : tree.services) == false)
+        if (line.key(e, services) == false)
         {
             return false;
         }
-        if (line.text != before)
-        {
-            value.set(line.text);
-        }
-        hideHandles();
-        touch();
+        settle(before);
         return true;
     }
 

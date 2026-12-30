@@ -156,8 +156,9 @@ Known gaps, by area.
 - Touch sizes leave dock tab bars, scroll bars and text sizes as they are.
   Check boxes and radios get a bigger box but no taller row.
 - Touch selection handles are for retained text boxes and text areas, not
-  island text boxes. They follow the text one frame late. There is no cut,
-  copy or paste bar, give the field a context menu for those.
+  island text boxes. They follow the text one frame late. There is no
+  floating cut, copy or paste bar, the context menu opens first and the
+  handles show once it closes.
 - Selected text moves by dragging it with a mouse only, a touch or pen drag
   selects or scrolls.
 - Drag scrolling covers scroll views, tables, text areas and tab bars. Dock tab
@@ -171,6 +172,9 @@ Known gaps, by area.
 
 ## Widgets
 
+- The default Cut, Copy and Paste menu is for retained text fields, not island
+  text boxes. Paste is offered without looking at the clipboard. Screen
+  readers are not offered the menu on spin boxes and editable combo boxes.
 - Lists, trees, tables: type-ahead matches the text start only.
 - Text fields: selected text moves by drag within its own field only, not to
   another field or program.

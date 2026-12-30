@@ -580,11 +580,43 @@ private final class ComboEdit : TextBox
         return took;
     }
 
-    /// Tells the box, which settles the text when focus leaves.
+    /// Moves the selected text to the clipboard, which filters the list.
+    override void cut()
+    {
+        string before = text;
+        super.cut();
+        if (text != before)
+        {
+            combo.edited();
+        }
+    }
+
+    /// Pastes text, which filters the list.
+    override void paste()
+    {
+        string before = text;
+        super.paste();
+        if (text != before)
+        {
+            combo.edited();
+        }
+    }
+
+    /// Closes the list first, as closing it later would take the menu above it along.
+    override bool onContextMenu(Point p, bool keyboard)
+    {
+        combo.close();
+        return super.onContextMenu(p, keyboard);
+    }
+
+    /// Tells the box, which settles the text when focus leaves, not when its menu takes it.
     override void onFocus(bool gained)
     {
         super.onFocus(gained);
-        combo.editFocus(gained);
+        if (menuOpen == false)
+        {
+            combo.editFocus(gained);
+        }
     }
 }
 
@@ -2018,4 +2050,30 @@ unittest
     clickOn(h, c);
     h.injectKey(Key.down);
     assert(c.isOpen == false && name.peek == "two");
+}
+
+// The field's menu closes the list, keeps the typed text unsettled, and pasting filters the list.
+unittest
+{
+    Host h = comboHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!int pick = signal(1);
+    ComboBox c = comboBox([1, 2, 3], pick, label: (int i) => ["one", "two", "three"][i - 1], editable: true);
+    h.setRoot(c);
+    h.frame();
+    h.setClipboard("t");
+    h.setFocus(c.edit);
+    c.edit.selectAll();
+    h.injectText("tw");
+    assert(c.isOpen);
+    c.edit.selectAll();
+    h.injectKey(Key.menu);
+    assert(c.edit.menuOpen && c.isOpen == false && c.text == "tw" && c.edit.anchor == 0);
+    h.injectKey('p');
+    h.frame();
+    assert(c.edit.focused && c.text == "t" && c.isOpen && c.list.shown.length == 2);
+    assert(pick.peek == 1);
 }

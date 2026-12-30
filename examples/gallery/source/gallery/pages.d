@@ -370,7 +370,8 @@ Node textBoxesPage()
                 label(() => format("%d of %d characters", bio.get.count, bioBox.maxLength), "muted")),
         )),
         section("Keys", label("Arrows, Home and End move, Shift selects, Ctrl moves by word, Ctrl+A selects all, "
-            ~ "Ctrl+C, X and V use the clipboard, Ctrl+Backspace deletes a word. Selected text moves by dragging "
+            ~ "Ctrl+C, X and V use the clipboard, Ctrl+Backspace deletes a word. A right click, a "
+            ~ "long touch or Shift+F10 opens a menu for the clipboard. Selected text moves by dragging "
             ~ "it, or copies with Ctrl. A dead key's accent or other "
             ~ "input method text shows underlined until the next key commits it.", "muted", wrap: true)),
     );
@@ -1639,8 +1640,8 @@ Node textAreasPage()
             ~ "Backspace in the indent goes back to the tab stop before, Alt+Up and Alt+Down move the lines, "
             ~ "Ctrl+D duplicates them, Ctrl+Shift+K deletes them and Ctrl+Tab leaves. Ctrl+Z undoes, "
             ~ "Ctrl+Shift+Z or Ctrl+Y redoes. F8 and Shift+F8 go through the marks and show their messages. "
-            ~ "A double click selects a word, a triple click a line. Selected text moves by dragging "
-            ~ "it, or copies with Ctrl.", "muted", wrap: true)),
+            ~ "A double click selects a word, a triple click a line, a right click opens a menu for the clipboard "
+            ~ "and undo. Selected text moves by dragging it, or copies with Ctrl.", "muted", wrap: true)),
     );
 }
 

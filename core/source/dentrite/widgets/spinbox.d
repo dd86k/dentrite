@@ -68,11 +68,11 @@ private final class SpinEdit : TextBox
         return kept.length == 0 || super.onText(kept);
     }
 
-    /// Commits the text when focus leaves.
+    /// Commits the text when focus leaves, not when its menu takes it.
     override void onFocus(bool gained)
     {
         super.onFocus(gained);
-        if (gained == false)
+        if (gained == false && menuOpen == false)
         {
             spin.commit();
         }
@@ -537,4 +537,38 @@ unittest
     h.inject(PointerKind.down, upAt);
     h.inject(PointerKind.up, upAt);
     assert(n.peek == 4, "disabled");
+}
+
+// Opening the field's menu does not commit what is typed, and focus leaving after it does.
+unittest
+{
+    import dentrite.containers : column;
+    import dentrite.host : Host;
+    import dentrite.widgets.button : Button, button;
+    import dentrite.widgets.menu : menuHost;
+
+    Host h = menuHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!int n = signal(4);
+    SpinBox b = spinBox(n, 0, 10);
+    Button other = button("Other");
+    h.setRoot(column()(b, other));
+    h.frame();
+    h.setClipboard("7");
+    h.setFocus(b.field);
+    b.field.selectAll();
+    h.injectText("99");
+    b.field.selectAll();
+    h.injectKey(Key.menu);
+    assert(b.field.menuOpen && b.field.text == "99" && b.field.anchor == 0 && n.peek == 4);
+    h.injectKey('p');
+    assert(b.field.focused && b.field.text == "7" && n.peek == 4);
+    h.injectKey(Key.menu);
+    h.setFocus(other);
+    assert(n.peek == 4, "the menu is still open");
+    b.field.setEnabled(false);
+    assert(b.field.menuOpen == false && n.peek == 7, "left for good");
 }

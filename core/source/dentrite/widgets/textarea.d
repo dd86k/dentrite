@@ -13,6 +13,7 @@ import dentrite.node;
 import dentrite.signals : Signal, effect, signal;
 public import dentrite.textdoc;
 import dentrite.text;
+import dentrite.widgets.editmenu : EditMenu, EditTarget, UndoTarget, menuReplaced;
 import dentrite.widgets.handles : HandleTarget, SelectionHandles;
 import dentrite.widgets.textgrab : TextGrab;
 import std.algorithm.comparison : clamp, max, min;
@@ -349,7 +350,7 @@ private bool typesText(ref const KeyEvent e)
 }
 
 /// Retained multi-line editor. Build it with `textArea`.
-final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
+final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, EditTarget, UndoTarget
 {
     string placeholder;   /// placeholder text shown while empty
     string variant;       /// TextAreaStyle variant
@@ -402,6 +403,8 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
     private AccessLine[] lineCache; /// rows as lines for screen readers, see `accessLines`
     private LinesKey linesKey;      /// what `lineCache` was made from
     private SelectionHandles handles; /// touch selection handles, made on first use
+    private EditMenu editMenu;      /// default context menu, made on first use
+    private bool handlesBack;       /// show the handles again once the menu closes
 
     /// Creates an editor over `doc`, which it follows while in a tree.
     this(TextDocument doc, string placeholder, string variant)
@@ -414,6 +417,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
         textInput = true;
         textKind = TextKind.multiline;
         longPress = true;
+        hasContextMenu = true;
         cursor = CursorShape.text;
         shapes = new LineShape[doc.lineCount];
         sel = signal(TextSelection.init);
@@ -468,7 +472,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
         linesChanged();
     }
 
-    /// Stops following the document and drops the handles.
+    /// Stops following the document and drops the menu and handles.
     override void onDetach()
     {
         doc.unsubscribe(&edited);
@@ -476,6 +480,10 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
         tree.removeWindowKeys(this);
         tipDue = false;
         endSelecting();
+        if (editMenu !is null)
+        {
+            editMenu.drop();
+        }
         hideHandles();
     }
 
@@ -510,6 +518,10 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
             return;
         }
         enabled = on;
+        if (on == false && editMenu !is null)
+        {
+            editMenu.close();
+        }
         focusable = on;
         cursor = on ? CursorShape.text : CursorShape.arrow;
         if (on == false && focused && tree !is null && tree.services !is null)
@@ -581,6 +593,62 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
         return textBetween(min(caret, anchor), max(caret, anchor));
     }
 
+    /// True if there is a selection that may be cut.
+    bool canCut()
+    {
+        return canPaste && canCopy;
+    }
+
+    /// True if there is a selection.
+    bool canCopy()
+    {
+        return caret != anchor;
+    }
+
+    /// True if the text can be edited. Says nothing about the clipboard.
+    bool canPaste()
+    {
+        return enabled && readOnly == false;
+    }
+
+    /// Moves the selected text to the clipboard, or copies it when read only.
+    void cut()
+    {
+        if (canCopy && tree !is null && tree.services !is null)
+        {
+            copy();
+            replaceSelection("", EditKind.other);
+            hideHandles();
+        }
+    }
+
+    /// Copies the selected text to the clipboard.
+    void copy()
+    {
+        if (canCopy && tree !is null && tree.services !is null)
+        {
+            tree.services.setClipboard(selectedText());
+        }
+    }
+
+    /// Replaces the selection with the clipboard text, if it has any.
+    void paste()
+    {
+        string s = canPaste && tree !is null && tree.services !is null ? tree.services.clipboard : null;
+        if (s.length > 0)
+        {
+            replaceSelection(clean(s), EditKind.other);
+            hideHandles();
+        }
+    }
+
+    /// Selects the whole text without scrolling.
+    void selectAll()
+    {
+        place(TextPos(0, 0), doc.end);
+        touch();
+    }
+
     /// Selects from `from` to `to`, with the caret at `to`, and scrolls it into view.
     void select(TextPos from, TextPos to)
     {
@@ -635,6 +703,12 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
     bool canUndo()
     {
         return doc.canUndo;
+    }
+
+    /// True if there is something to redo.
+    bool canRedo()
+    {
+        return doc.canRedo;
     }
 
     /// Goes back one step of the document, with the selection from before it.
@@ -1262,8 +1336,9 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
         TextAreaStyle s = ctx.style!TextAreaStyle(variant);
         TextSystem t = ctx.text;
         Rect r = Rect(origin.x, origin.y, size.w, size.h);
-        ctx.list.rect(r, enabled == false ? s.fillDisabled : focused ? s.fillFocus : s.fill, s.radius,
-            focused ? s.borderFocus : s.border, 1);
+        bool active = focused || menuOpen;
+        ctx.list.rect(r, enabled == false ? s.fillDisabled : active ? s.fillFocus : s.fill, s.radius,
+            active ? s.borderFocus : s.border, 1);
         float g = gutterWidth(s);
         if (g > 0)
         {
@@ -1300,7 +1375,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
         size_t lastVis = min(rows.length, rowAt(sy + tr.h) + 2);
         TextPos a = min(caret, anchor);
         TextPos b = max(caret, anchor);
-        selectionLit = focused && a != b;
+        selectionLit = active && a != b;
         TextPos sc = shownCaret();
         size_t caretRow = rows.length > 0 ? rowOf(sc) : 0;
         TextPos ca = TextPos(caret.line, caret.col + composeFrom);
@@ -1372,7 +1447,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
                     ShapedRun n = t.shape(s.font, s.size, (row.line + 1).to!string, Features.tabular);
                     float y = tr.y + row.y - sy + row.asc;
                     ctx.list.text(n, Point(r.x + g - s.gutterPad - n.width / t.ppp, y),
-                        row.line == caret.line && focused ? s.gutterCurrent : s.gutterText);
+                        row.line == caret.line && active ? s.gutterCurrent : s.gutterText);
                 }
             });
         }
@@ -1417,7 +1492,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
         return Rect(tr.x - round(scrollX) + round(xOf(p, r)), tr.y + rows[r].y - round(scrollY), 1, rows[r].h);
     }
 
-    /// Selects the word under `p` with handles to change it. A context menu around it still opens.
+    /// Selects the word under `p` with handles to change it. The context menu still opens.
     override bool onLongPress(Point p)
     {
         if (enabled == false || tree is null || rows.length == 0 || composing.length > 0)
@@ -1435,6 +1510,64 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
         dragging = false;
         showHandles();
         return false;
+    }
+
+    /// True while its default context menu is open, which holds the focus until it closes.
+    bool menuOpen() const
+    {
+        return editMenu !is null && editMenu.isOpen;
+    }
+
+    /// Opens the default menu, with the caret put under a press outside the selection. A context menu around the area
+    /// alone replaces it, see `menuReplaced`.
+    override bool onContextMenu(Point p, bool keyboard)
+    {
+        if (enabled == false || tree is null || menuReplaced(this))
+        {
+            return false;
+        }
+        if (tree.services !is null)
+        {
+            tree.services.setFocus(this);
+        }
+        TextAreaStyle s = style();
+        ScrollStyle ss = tree.style!ScrollStyle();
+        // a long press just selected a word, not painted yet
+        if (keyboard == false && handlesShown == false && rows.length > 0 && composing.length == 0
+            && overBar(p, ss, s) == false && onSelection(p) == false)
+        {
+            bool past;
+            TextPos at = posUnder(p, past);
+            upAt = past ? at : noPos;
+            place(at, at);
+            goalX = float.nan;
+            reveal = true;
+            touch();
+        }
+        if (editMenu is null)
+        {
+            editMenu = new EditMenu(this, &menuClosed);
+        }
+        handlesBack = handlesShown;
+        Rect at = Rect(p.x, p.y, 0, 0);
+        if (handlesBack && keyboard == false)
+        {
+            // clear of the word a long press selected
+            Rect word = boxOf(caret);
+            at = Rect(p.x, word.y, 0, word.h);
+        }
+        editMenu.open(tree, at, keyboard);
+        return true;
+    }
+
+    /// Shows the handles again if focus came back.
+    private void menuClosed()
+    {
+        if (focused && handlesBack && caret != anchor)
+        {
+            showHandles();
+        }
+        markNeedsPaint();
     }
 
     /// Moves an end of the selection to the text under `p`, from a handle.
@@ -1624,10 +1757,16 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
         return Rect(round(xa), -gap, round(xb - xa) + extra, row.h + gap);
     }
 
-    /// True if window point `p` is over the selection as last painted, where a press picks up its text.
+    /// True if a press at window point `p` picks up the selected text. See `onSelection`.
     private bool overSelection(Point p)
     {
-        if (selectionLit == false || readOnly || rowsStale || composing.length > 0 || caret == anchor)
+        return readOnly == false && onSelection(p);
+    }
+
+    /// True if window point `p` is over the selection as last painted.
+    private bool onSelection(Point p)
+    {
+        if (selectionLit == false || rowsStale || composing.length > 0 || caret == anchor)
         {
             return false;
         }
@@ -2765,32 +2904,28 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys
             {
                 return typesText(e);
             }
-            place(TextPos(0, 0), doc.end);
+            selectAll();
             break;
         case Key.c:
+            if (ctrl == false)
+            {
+                return typesText(e);
+            }
+            copy();
+            break;
         case Key.x:
             if (ctrl == false)
             {
                 return typesText(e);
             }
-            if (caret != anchor && tree.services !is null)
-            {
-                tree.services.setClipboard(selectedText());
-                if (e.key == Key.x)
-                {
-                    replaceSelection("", EditKind.other);
-                }
-            }
+            cut();
             break;
         case Key.v:
             if (ctrl == false)
             {
                 return typesText(e);
             }
-            if (tree.services !is null && readOnly == false)
-            {
-                replaceSelection(clean(tree.services.clipboard), EditKind.other);
-            }
+            paste();
             break;
         case 'z':
             if (ctrl == false)
