@@ -10,6 +10,7 @@ import dentrite.widgets.icons : Icon;
 import std.ascii : isAlpha, isDigit, toLower, toUpper;
 import std.format : format;
 import std.string : split, strip;
+import std.utf : isValidDchar;
 
 /// Key with modifiers, such as Ctrl+S.
 struct Chord
@@ -93,7 +94,7 @@ private string keyName(uint k)
     {
         return [cast(char) toUpper(cast(char) k)];
     }
-    if (k < 0x40000000)
+    if (isValidDchar(k))
     {
         import std.conv : to;
 
@@ -182,6 +183,7 @@ unittest
     assert(chord("Escape").toString == "Esc");
     assert(chord("F12").toString == "F12");
     assert(Chord('+', Mod.ctrl).toString == "Ctrl+Plus");
+    assert(Chord(0x20000003).toString == "Key 20000003", "no character");
     bool threw;
     try
     {

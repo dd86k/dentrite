@@ -26,6 +26,7 @@ import dentrite.png : encodePNG;
 import dentrite.signals : Computed, Signal, batch, computed, signal;
 import dentrite.text;
 import dentrite.theme : Theme, checkTheme;
+import dentrite.utf : charLength;
 import dentrite.widgets.button : ButtonStyle;
 import dentrite.widgets.checkbox : CheckboxStyle;
 import dentrite.widgets.colorpicker : ColorPickerStyle;
@@ -53,7 +54,6 @@ import std.algorithm.mutation : remove;
 import std.algorithm.searching : all, any, canFind, countUntil;
 import std.math : PI, abs, ceil, cos, round, sin;
 import std.meta : AliasSeq;
-import std.utf : stride;
 
 /// Look of the window itself.
 struct WindowStyle
@@ -3023,15 +3023,11 @@ private struct HeldKey
 private size_t byteOffset(string s, int n)
 {
     size_t i;
-    foreach (int k; 0 .. n)
+    for (int k; k < n && i < s.length; ++k)
     {
-        if (i >= s.length)
-        {
-            break;
-        }
-        i += stride(s, i);
+        i += charLength(s, i);
     }
-    return min(i, s.length);
+    return i;
 }
 
 // Headless host: frames draw in software, platform events click a button, Tab and typing reach a text box,

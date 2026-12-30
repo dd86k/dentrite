@@ -6,17 +6,18 @@ import dentrite.containers;
 import dentrite.access : AccessFocus, contentText, textOnly;
 import dentrite.node;
 import dentrite.signals;
+import dentrite.utf : charLength, startsNoCase, wellFormed;
 import dentrite.virtual : Anchor, capture, matchKeys, restore, RowHeights, RowRange;
 import dentrite.widgets.button : PressBehavior;
 import dentrite.widgets.label : Label;
 import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.mutation : remove, swap;
-import std.algorithm.searching : all, canFind, startsWith;
+import std.algorithm.searching : all, canFind;
 import std.math : abs, isInfinity, isNaN;
 import std.range : front;
 import std.string : strip;
 import std.uni : toLower;
-import std.utf : byDchar, stride;
+import std.utf : byDchar;
 
 /// Letters typed into a list, jumping to the next row whose text starts with them. Letters typed within
 /// `delay` of each other add up, and the same letter again goes to the next row starting with it.
@@ -39,18 +40,18 @@ struct TypeAhead
             return -1;
         }
         last = now;
-        typed ~= s;
+        typed ~= wellFormed(s);
         string want = typed;
         bool repeated = typed.byDchar.all!(c => toLower(c) == toLower(typed.front));
         if (repeated)
         {
-            want = typed[0 .. typed.stride];
+            want = typed[0 .. charLength(typed, 0)];
         }
         size_t start = at < 0 ? 0 : repeated ? at + 1 : at;
         foreach (size_t n; 0 .. count)
         {
             size_t i = (start + n) % count;
-            if (textOf(i).startsWith!((a, b) => toLower(a) == toLower(b))(want))
+            if (startsNoCase(textOf(i), want))
             {
                 return i;
             }
@@ -2608,6 +2609,11 @@ unittest
     assert(type("ch", 2.seconds) == 4, "pasted text searches at once");
     assert(type("z", 2.seconds) == -1 && at == 4 && t.typed == "z");
     assert(type(" ", 2.seconds) == -1 && t.typed.length == 0, "a space alone is no search");
+
+    fruit = ["\xffpple", "Fig\xff", "\xe2\x80", "Élan"];
+    assert(type("fig", 2.seconds) == 1 && type("é", 2.seconds) == 3, "past rows with invalid UTF-8");
+    type("\xff", 2.seconds);
+    type("\xe2");
 }
 
 // Typing in sibling rows selects by the first label, and in a virtual list by the item text.

@@ -8,6 +8,7 @@ import dentrite.host : Host;
 import dentrite.node;
 import dentrite.signals : Signal, effect, signal, untracked;
 import dentrite.text : FontFile;
+import dentrite.utf : wellFormed;
 import dentrite.widgets.dialog : Dialog, dialog;
 import dentrite.widgets.label : Label, label;
 import dentrite.widgets.list : VirtualList, listItem, virtualList;
@@ -233,7 +234,7 @@ final class FontDialog
         import std.algorithm.searching : canFind;
         import std.uni : asLowerCase;
 
-        string s = search.get.toLower;
+        string s = wellFormed(search.get).toLower; // canFind throws on invalid UTF-8
         FontFamily[] list = all.get;
         if (s.length == 0)
         {
@@ -390,6 +391,8 @@ unittest
     FontChoice c = d.choice();
     assert(c.family == "Inter" && c.face.file.path == semi && c.size == 20, "starts from the given font");
 
+    d.search.set("a\xff");
+    assert(d.shown().length == 0, "invalid UTF-8 matches nothing");
     d.search.set("mono");
     h.frame();
     assert(d.shown().length == 1 && d.shown()[0].name == "JetBrains Mono");

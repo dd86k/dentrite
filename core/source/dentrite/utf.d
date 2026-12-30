@@ -2,6 +2,7 @@
 /// `std.utf` throws or skips the character after.
 module dentrite.utf;
 
+import std.uni : toLower;
 import std.utf : decode;
 
 /// Bytes of the character at byte `i` of `s`, 1 for an invalid byte.
@@ -85,6 +86,28 @@ string wellFormed(string s, string mark = "\uFFFD")
     return kept == 0 ? s : o ~ s[kept .. $];
 }
 
+/// True if `s` starts with `prefix`, ignoring case.
+bool startsNoCase(const(char)[] s, const(char)[] prefix)
+{
+    size_t i;
+    size_t j;
+    while (j < prefix.length)
+    {
+        if (i >= s.length || toLower(nextChar(s, i)) != toLower(nextChar(prefix, j)))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Any case, any script.
+unittest
+{
+    assert(startsNoCase("Élan", "éL") && startsNoCase("Élan", ""));
+    assert(startsNoCase("Élan", "a") == false && startsNoCase("Él", "élan") == false);
+}
+
 // Every invalid byte is a character, the ones around it stay whole, and steps back land where steps forward do.
 unittest
 {
@@ -123,6 +146,7 @@ unittest
     assert(wellFormed(fine) is fine);
     assert(wellFormed("a\xffé\xe2\x80") == "a\uFFFDé\uFFFD\uFFFD");
     assert(wellFormed("\xffé", "?") == "?é");
+    assert(startsNoCase("É\xff", "é") && startsNoCase("\xffé", "é") == false);
 
     // agrees with Phobos on what is valid
     foreach (uint n; 0 .. 1 << 16)

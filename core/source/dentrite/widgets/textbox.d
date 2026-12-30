@@ -1783,6 +1783,9 @@ unittest
     assert(b.line.composing is null && p.textOn, "focus moves on and text input restarts");
     h.injectText("x");
     assert(other.peek == "x" && q.peek == "ft");
+
+    h.injectCompose("\xffé\xe2", 1, 1);
+    assert(c.line.composeFrom == 1 && c.line.composeTo == 3, "past invalid UTF-8");
 }
 
 // An island text box takes the press, typing, editing keys, the clipboard and input method text, leaves Enter to

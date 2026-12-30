@@ -2614,7 +2614,7 @@ final class TextArea : Node, Composer, DragScroller, HandleTarget, WindowKeys, E
     {
         string l = lines[lo.line];
         string ind = l[0 .. min(leadingBlanks(l), lo.col)];
-        size_t last = wellFormed(l[0 .. lo.col], "?").stripRight.length; // stripRight throws on invalid UTF-8
+        size_t last = l[0 .. lo.col].stripRight.length;
         char open = tabSpaces > 0 && last > 0 && notCode(doc.spans(lo.line), last - 1) == false
             ? (closerOf(l[last - 1]) != 0 ? l[last - 1] : 0) : 0;
         if (open == 0)

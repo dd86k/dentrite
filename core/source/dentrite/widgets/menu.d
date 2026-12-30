@@ -14,6 +14,7 @@ import dentrite.overlay;
 import dentrite.immediate : Id, Press, Ui;
 import dentrite.signals : effect, runWithOwner;
 import dentrite.text;
+import dentrite.utf : nextChar;
 import dentrite.widgets.button : ButtonBox, ButtonState, ButtonStyle;
 import dentrite.widgets.icons;
 import std.algorithm.comparison : max, min;
@@ -76,7 +77,6 @@ struct Mnemonic
 Mnemonic mnemonic(string label)
 {
     import std.uni : toLower;
-    import std.utf : decode;
 
     Mnemonic m;
     char[] t;
@@ -94,7 +94,7 @@ Mnemonic mnemonic(string label)
             if (m.at < 0)
             {
                 size_t j = i + 1;
-                dchar ch = decode(label, j);
+                dchar ch = nextChar(label, j);
                 m.at = t.length;
                 m.len = j - i - 1;
                 m.key = toLower(ch);
@@ -118,6 +118,31 @@ unittest
     assert(m.text == "R&D" && m.at == -1 && m.key == 0);
     m = mnemonic("&Ébauche");
     assert(m.text == "Ébauche" && m.at == 0 && m.len == 2 && m.key == 'é');
+}
+
+// Labels with invalid UTF-8, a marked byte counts as one letter, and letters still pick the other items.
+unittest
+{
+    import dentrite.containers : column;
+
+    Mnemonic m = mnemonic("a&\xffé");
+    assert(m.text == "a\xffé" && m.at == 1 && m.len == 1);
+
+    Host h = menuHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    bool ran;
+    MenuBar bar = menuBar(menu("&File")(menuItem("\xff.d", () {}), menuItem("&\xe2\x80", () {}),
+        menuItem("Quit", () { ran = true; })));
+    h.setRoot(column()(bar));
+    h.frame();
+    h.injectKey('f', Mod.alt);
+    h.frame();
+    h.injectKey('q');
+    h.injectKey(Key.enter);
+    assert(ran);
 }
 
 /// Draws `m.text` with its left end at `x` and baseline at `base`, underlining the marked letter if `marks`.
@@ -576,7 +601,6 @@ final class MenuList : Node, AccessFocus
     private bool typed(uint key)
     {
         import std.uni : toLower;
-        import std.utf : decodeFront;
 
         dchar want = toLower(cast(dchar) key);
         int[] marks;
@@ -589,11 +613,12 @@ final class MenuList : Node, AccessFocus
                 continue;
             }
             string text = it.label.text;
+            size_t first;
             if (it.label.key == want)
             {
                 marks ~= cast(int) i;
             }
-            else if (text.length > 0 && toLower(decodeFront(text)) == want)
+            else if (text.length > 0 && toLower(nextChar(text, first)) == want)
             {
                 firsts ~= cast(int) i;
             }

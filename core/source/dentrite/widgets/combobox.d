@@ -12,6 +12,7 @@ import dentrite.node;
 import dentrite.overlay;
 import dentrite.signals;
 import dentrite.text;
+import dentrite.utf : startsNoCase, wellFormed;
 import dentrite.widgets.button : ButtonState, ButtonStyle, paintButton;
 import dentrite.widgets.icons;
 import dentrite.widgets.list : VirtualList, virtualList;
@@ -56,15 +57,6 @@ private bool same(T)(T a, T b)
     {
         return a == b;
     }
-}
-
-/// True if `text` starts with `prefix`, ignoring case.
-private bool startsNoCase(string text, string prefix)
-{
-    import std.algorithm.searching : startsWith;
-    import std.uni : toLower;
-
-    return text.startsWith!((dchar a, dchar b) => toLower(a) == toLower(b))(prefix);
 }
 
 /// Widest label in one font, cached until the labels, the style or the scale change.
@@ -223,8 +215,12 @@ private struct TypeAhead
     {
         import std.algorithm.searching : count;
         import std.uni : toLower;
-        import std.utf : encode;
+        import std.utf : encode, isValidDchar;
 
+        if (isValidDchar(cast(dchar) key) == false) // such as Compose
+        {
+            return -1;
+        }
         if (now - at > msecs(window))
         {
             prefix = null;
@@ -835,10 +831,10 @@ final class ComboBox : Node
         if (filtering && edit !is null && edit.text.length > 0)
         {
             next = null;
-            string want = edit.text;
+            string want = wellFormed(edit.text); // indexOf throws on invalid UTF-8
             foreach (size_t i, string l; labels)
             {
-                if (indexOf(l, want, CaseSensitive.no) >= 0)
+                if (indexOf(wellFormed(l), want, CaseSensitive.no) >= 0)
                 {
                     next ~= i;
                 }
@@ -2007,6 +2003,43 @@ unittest
 
     f.set(Fruit.banana);
     assert(c.text == "banana", "outside writes show");
+}
+
+// Items and typed text with invalid UTF-8 search and filter like others, and keys without a character are no letters.
+unittest
+{
+    import dentrite.containers : column;
+
+    enum uint compose = 0x20000003; // SDLK_MULTI_KEY_COMPOSE
+
+    Host h = comboHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    string[] files = ["\xffa.d", "b\xe2\x80.d", "main.d"];
+    Signal!string file = signal("");
+    Signal!string path = signal("");
+    ComboBox c = comboBox(files, file);
+    ComboBox e = comboBox(files, path, editable: true);
+    h.setRoot(column()(c, e));
+    h.frame();
+    h.setFocus(c);
+    h.injectKey('m');
+    assert(file.peek == files[2]);
+    h.injectKey(compose);
+    h.frame();
+    h.injectKey('b');
+    assert(file.peek == files[1]);
+
+    h.setFocus(e.edit);
+    h.injectText("a");
+    h.frame();
+    assert(e.list.shown == [0, 2]);
+    h.injectKey('a', Mod.ctrl);
+    h.injectText("\xff");
+    h.frame();
+    assert(e.list.shown == [0, 1]);
 }
 
 // Enum members, items changing while open, a value outside the items, and a disabled box.

@@ -734,7 +734,7 @@ string shorten(TextSystem t, FontKind font, float size, string text, float maxW,
     {
         return text;
     }
-    text = sanitize(text); // graphemeStride and stripRight throw on invalid UTF-8
+    text = sanitize(text); // graphemeStride throws on invalid UTF-8
     size_t[] cuts;
     for (size_t i = 0; i < text.length; i += graphemeStride(text, i))
     {
@@ -1338,9 +1338,9 @@ final class TextSystem
     bool covers(FontKind kind, string text)
     {
         SizedFont f = font(kind, 16);
-        foreach (dchar c; text)
+        for (size_t i; i < text.length;)
         {
-            if (FT_Get_Char_Index(f.face, c) == 0)
+            if (FT_Get_Char_Index(f.face, nextChar(text, i)) == 0)
             {
                 return false;
             }
@@ -2427,6 +2427,7 @@ unittest
     assert(t.measure(semi, 14, "Font") == t.measure(FontKind.uiStrong, 14, "Font"));
     assert(other.measure(semi, 14, "Font") == other.measure(FontKind.uiStrong, 14, "Font"));
     assert(t.covers(mono, "ab") && t.covers(mono, "a中") == false);
+    t.covers(mono, "a\xff"); // does not throw
     assertThrown(t.addFont(FontFile("fonts/missing.ttf")));
     assertThrown(t.addFont(FontFile.init));
 }
