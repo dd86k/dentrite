@@ -7,7 +7,7 @@
 module dentrite.dock;
 
 import core.time : MonoTime, msecs;
-import dentrite.access : AccessPartTree;
+import dentrite.access : AccessPartKeys, AccessPartTree, mixId;
 import dentrite.geom : Point, Rect;
 import dentrite.node;
 import dentrite.signals : Effect, Signal, effect, runWithOwner;
@@ -909,16 +909,18 @@ private enum Drag
     keys,     /// a pane, by the arrow keys, see `DockView.startMove`
 }
 
-/// Where a dragged pane would land.
-/// Item of a dock view exposed to screen readers: a stack's tab list, one of its tabs, or its shown pane.
+/// Item of a dock view exposed to screen readers: a stack's tab list, one of its tabs, a tab's close button, the
+/// shown pane, or the target of a keyboard move.
 private struct AccessItem
 {
-    DockNode stack;   /// stack it belongs to
-    Role role;        /// `Role.tabList`, `Role.tab` or `Role.pane`
-    size_t tab;       /// index into the stack's panes, for a tab
-    ptrdiff_t parent; /// item holding it, the tab list for a tab, else -1
+    DockNode stack;   /// stack it belongs to, null for a move target
+    Role role;        /// `Role.tabList`, `Role.tab`, `Role.button`, `Role.pane` or `Role.group`
+    size_t tab;       /// index into the stack's panes, for a tab, close button or pane
+    ptrdiff_t parent; /// item holding it, the tab list for a tab, the tab for a close button, else -1
+    string pane;      /// pane of a tab or close button
 }
 
+/// Where a dragged pane would land.
 private struct Drop
 {
     enum Kind
@@ -975,7 +977,7 @@ struct PaneContent
 /// a window inside the view. A floating window moves by its tab bar, or by its tab when it holds one pane,
 /// which also docks it. It resizes by its border. Escape or losing window focus cancels a drag. `startMove` docks a
 /// pane by the arrow keys instead, `shiftTab` reorders tabs.
-final class DockView : Node, WindowKeys, AccessPartTree
+final class DockView : Node, WindowKeys, AccessPartTree, AccessPartKeys
 {
     DockSpace space;       /// dock layout shown
     Node[string] panes;    /// pane content nodes by pane ID
@@ -991,6 +993,7 @@ final class DockView : Node, WindowKeys, AccessPartTree
     /// buttons.
     void delegate(string pane) onCloseRequest;
     bool delegate(string pane) closable; /// whether a pane can be closed, null for all
+    string closeWords = "Close %s"; /// what screen readers call the close button of the tab titled `%s`
     /// Menu for a right press on the tab of `pane`, or null for none. The press does not choose the tab.
     Menu delegate(string pane) tabMenu;
     void delegate(DockNode stack) onBarDoubleClick; /// runs on a double click on the empty part of a tab bar
@@ -1662,9 +1665,9 @@ final class DockView : Node, WindowKeys, AccessPartTree
         markNeedsLayout();
     }
 
-    /// Number of items exposed to screen readers: per stack a tab list holding its tabs, then a pane named by the
-    /// chosen tab holding its content, and last the target of a keyboard move. Lists them anew, so the other item
-    /// calls refer to this update.
+    /// Number of items exposed to screen readers: per stack a tab list holding its tabs with their close buttons,
+    /// then a pane named by the chosen tab holding its content, and last the target of a keyboard move. Lists them
+    /// anew, so the other item calls refer to this update.
     size_t accessPartCount()
     {
         items = null;
@@ -1680,9 +1683,13 @@ final class DockView : Node, WindowKeys, AccessPartTree
             }
             ptrdiff_t list = items.length;
             items ~= AccessItem(n, Role.tabList, 0, -1);
-            foreach (size_t i; 0 .. n.panes.length)
+            foreach (size_t i, string p; n.panes)
             {
-                items ~= AccessItem(n, Role.tab, i, list);
+                items ~= AccessItem(n, Role.tab, i, list, p);
+                if (canClose(p))
+                {
+                    items ~= AccessItem(n, Role.button, i, items.length - 1, p);
+                }
             }
             if (n.panes.length > 0)
             {
@@ -1702,8 +1709,8 @@ final class DockView : Node, WindowKeys, AccessPartTree
         return items.length;
     }
 
-    /// Item `i`: a tab named by its title, selected when chosen, a pane named by its chosen tab, a tab list, or the
-    /// target of a keyboard move named by `moveWords`.
+    /// Item `i`: a tab named by its title, selected when chosen, its close button named by `closeWords`, a pane
+    /// named by its chosen tab, a tab list, or the target of a keyboard move named by `moveWords`.
     void describePart(size_t i, ref AccessInfo a, ref Rect r)
     {
         AccessItem it = items[i];
@@ -1722,6 +1729,13 @@ final class DockView : Node, WindowKeys, AccessPartTree
             a.allow(AccessAction.click);
             r = tabRects(it.stack, s)[it.tab].translate(at);
             break;
+        case Role.button:
+            DockStyle s = tree.style!DockStyle();
+            TabLook l = lookOf(s);
+            a.label = closeWords.replace("%s", titleOf(it.pane));
+            a.allow(AccessAction.click);
+            r = slotRect(tabRects(it.stack, s)[it.tab], l).inset(-3).translate(at);
+            break;
         case Role.group:
             a.label = moveTarget();
             a.allow(AccessAction.focus);
@@ -1734,7 +1748,15 @@ final class DockView : Node, WindowKeys, AccessPartTree
         }
     }
 
-    /// Tab list of item `i`'s tab, else none.
+    /// Key of item `i`: by pane for a tab and its close button, by stack for a tab list and a shown pane.
+    ulong partKey(size_t i)
+    {
+        AccessItem it = items[i];
+        ulong of = it.pane is null ? cast(size_t) cast(void*) it.stack : hashOf(it.pane);
+        return mixId(of, it.role);
+    }
+
+    /// Tab list of a tab, tab of a close button, else none.
     ptrdiff_t partParent(size_t i)
     {
         return items[i].parent;
@@ -1757,15 +1779,25 @@ final class DockView : Node, WindowKeys, AccessPartTree
         return -1;
     }
 
-    /// Click chooses the tab of item `i`.
+    /// Click chooses a tab, on a close button it runs `onCloseRequest`.
     bool accessPartAction(size_t i, ref const AccessRequest r)
     {
-        if (r.action != AccessAction.click || i >= items.length || items[i].role != Role.tab)
+        if (r.action != AccessAction.click || i >= items.length)
         {
             return false;
         }
         AccessItem it = items[i];
-        if (it.tab >= it.stack.panes.length)
+        if (it.role == Role.button)
+        {
+            // the pane may have gone since the last access update
+            if (space.find(it.pane) is null || canClose(it.pane) == false)
+            {
+                return false;
+            }
+            onCloseRequest(it.pane);
+            return true;
+        }
+        if (it.role != Role.tab || it.tab >= it.stack.panes.length)
         {
             return false;
         }
@@ -3572,6 +3604,74 @@ unittest
     f.send(PointerKind.down, x("breakpoints", 0));
     f.end();
     assert(bw.panes == ["watch"] && f.nodes["watch"].tree !is null);
+}
+
+// Screen readers get a close button inside the tab of each closable pane, named by `closeWords`.
+unittest
+{
+    import dentrite.access : AccessDemand, AccessNode;
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.host : Host;
+    import dentrite.platform : Event, EventKind, WindowOptions;
+    import dentrite.widgets.button : button;
+
+    WindowOptions o;
+    o.accessibility = true;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    HeadlessPlatform p = new HeadlessPlatform(1004, 604);
+    Host h = new Host(p, new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+    Node[string] ps;
+    foreach (string id; ["source", "breakpoints", "watch", "memory"])
+    {
+        ps[id] = button(id);
+    }
+    DockView v = new DockView(sample(), ps, ["breakpoints": "Breakpoints", "watch": "Watch"]);
+    p.listening = AccessDemand.full;
+    h.setRoot(v);
+    h.frame();
+    assert(h.access.find(Role.button, "Close Watch") is null, "nothing closes without `onCloseRequest`");
+
+    string[] asked;
+    v.onCloseRequest = (string id) { asked ~= id; };
+    v.closable = (string id) => id != "memory";
+    h.requestFrame();
+    h.frame();
+    const(AccessNode)* t = h.access.find(Role.tab, "Watch");
+    const(AccessNode)* x = h.access.find(Role.button, "Close Watch");
+    assert(t.children == [x.id] && x.info.allows(AccessAction.click));
+    assert(x.bounds.x > t.bounds.x && x.bounds.right < t.bounds.right);
+    assert(h.access.find(Role.button, "Close memory") is null && h.access.find(Role.tab, "memory") !is null);
+    assert(h.access.find(Role.pane, "Breakpoints").children == [ps["breakpoints"].accessId]);
+    h.click(Role.button, "Close Watch");
+    assert(asked == ["watch"] && v.space.find("watch").active == 0, "sits where it is drawn, asks without choosing");
+
+    v.onCloseRequest = (string id) {
+        asked ~= id;
+        v.removePane(id);
+    };
+    Event e = {kind: EventKind.access};
+    e.request = AccessRequest(h.access.find(Role.button, "Close Breakpoints").id, AccessAction.click);
+    ulong watch = h.access.find(Role.tab, "Watch").id;
+    ulong closeWatch = h.access.find(Role.button, "Close Watch").id;
+    ulong memory = h.access.find(Role.tab, "memory").id;
+    h.handle(e);
+    h.handle(e);
+    h.frame();
+    assert(asked == ["watch", "breakpoints"], "a second click before the next update does not close its neighbor");
+    assert(v.space.find("watch").panes == ["watch"] && h.access.find(Role.tab, "Breakpoints") is null);
+    h.handle(e);
+    assert(asked.length == 2, "nor does one after it");
+    assert(h.access.find(Role.tab, "Watch").id == watch && h.access.find(Role.tab, "memory").id == memory
+        && h.access.find(Role.button, "Close Watch").id == closeWatch, "the others keep their ids");
+    v.closeWords = "Fermer %s";
+    h.requestFrame();
+    h.frame();
+    assert(h.access.find(Role.button, "Fermer Watch") !is null);
 }
 
 // With `floating` off a tab dropped away from the buttons goes back, and a bar double click runs its callback.

@@ -2,7 +2,7 @@
 module dentrite.widgets.tabs;
 
 import core.time : MonoTime, msecs;
-import dentrite.access : AccessParts;
+import dentrite.access : AccessPartTree;
 import dentrite.containers : Fling, ScrollStyle;
 import dentrite.draw : DrawList;
 import dentrite.node;
@@ -12,6 +12,7 @@ import dentrite.widgets.icons;
 import dentrite.widgets.progress : ProgressStyle, busyPhase, paintProgress;
 import std.algorithm.comparison : clamp, max, min;
 import std.algorithm.searching : any;
+import std.array : replace;
 import std.math : abs, ceil, isInfinity, round;
 
 /// Look of a tab strip.
@@ -300,9 +301,10 @@ private enum int dragTick = 16;
 /// Ctrl+Shift+PgUp and PgDn move the chosen tab. Like closing, moving only calls `onMove`. Disabled tabs stay put but
 /// others can move past them.
 /// `setTabs` or the `TabInfo` form of `tabBar` adds tooltips and marks, and the `maxTitle` style shortens long titles.
-final class TabBar : Node, AccessParts, DragScroller, HoldDrag
+final class TabBar : Node, AccessPartTree, DragScroller, HoldDrag
 {
     void delegate(size_t index) onClose; /// runs to close tab `index`, null for tabs without a close button
+    string closeWords = "Close %s"; /// what screen readers call the close button of tab `%s`
     /// Runs to move tab `from` so it ends up at index `to`, null for tabs that stay put. The moved tab is the chosen
     /// one, so set the index to `to`.
     void delegate(size_t from, size_t to) onMove;
@@ -518,39 +520,81 @@ final class TabBar : Node, AccessParts, DragScroller, HoldDrag
         a.role = Role.tabList;
     }
 
-    /// Number of tabs, each one an access part.
+    /// Access parts per tab: the tab, then its close button with `onClose` set.
+    private size_t partsPerTab() const
+    {
+        return onClose is null ? 1 : 2;
+    }
+
+    /// Number of tabs and close buttons, each one an access part.
     size_t accessPartCount()
     {
-        return min(tabs.length, widths.length);
+        return min(tabs.length, widths.length) * partsPerTab;
     }
 
-    /// Tab `i` named by its title, selected when chosen.
+    /// Part `i`: a tab named by its title, selected when chosen, or its close button named by `closeWords`.
     void describePart(size_t i, ref AccessInfo a, ref Rect r)
     {
-        a.role = Role.tab;
-        a.label = tabs[i].title;
-        a.description = tabs[i].tooltip;
-        a.selected = tri(i == shown);
-        a.disabled = enabledAt(i) == false;
+        size_t k = i / partsPerTab;
+        a.disabled = enabledAt(k) == false;
         a.allow(AccessAction.click);
-        r = tabRect(i);
+        r = tabRect(k);
+        if (i % partsPerTab == 1)
+        {
+            TabsStyle s = tree.style!TabsStyle();
+            TabLook l = lookOf(s);
+            a.role = Role.button;
+            a.label = closeWords.replace("%s", tabs[k].title);
+            r = slotRect(r, l).inset(-3);
+            return;
+        }
+        a.role = Role.tab;
+        a.label = tabs[k].title;
+        a.description = tabs[k].tooltip;
+        a.selected = tri(k == shown);
     }
 
-    /// Click and focus choose tab `i`.
+    /// The tab of close button `i`, else none.
+    ptrdiff_t partParent(size_t i)
+    {
+        return i % partsPerTab == 1 ? i - 1 : -1;
+    }
+
+    /// None, the strip has no children.
+    ptrdiff_t childPart(Node c)
+    {
+        return -1;
+    }
+
+    /// Click and focus choose a tab, click on a close button runs `onClose`.
     bool accessPartAction(size_t i, ref const AccessRequest r)
     {
-        if ((r.action != AccessAction.click && r.action != AccessAction.focus) || enabledAt(i) == false)
+        size_t k = i / partsPerTab;
+        if (k >= tabs.length || enabledAt(k) == false)
         {
             return false;
         }
-        current.set(i);
+        if (i % partsPerTab == 1)
+        {
+            if (r.action != AccessAction.click)
+            {
+                return false;
+            }
+            onClose(k);
+            return true;
+        }
+        if (r.action != AccessAction.click && r.action != AccessAction.focus)
+        {
+            return false;
+        }
+        current.set(k);
         return true;
     }
 
     /// The chosen tab while the strip has focus.
     ptrdiff_t accessFocusPart()
     {
-        return focused && shown < tabs.length ? shown : -1;
+        return focused && shown < tabs.length ? shown * partsPerTab : -1;
     }
 
     /// Width of every tab together.
@@ -1342,6 +1386,76 @@ unittest
     files.set(["a.d", "b.d"]);
     h.frame();
     assert(bar.length == 2);
+}
+
+// Screen readers get a close button inside each tab, named by `closeWords`, off on a disabled tab.
+unittest
+{
+    import dentrite.access : AccessDemand, AccessNode;
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.containers : column;
+    import dentrite.headless : HeadlessPlatform;
+    import dentrite.host : Host;
+    import dentrite.platform : Event, EventKind, WindowOptions;
+    import dentrite.signals : signal;
+
+    WindowOptions o;
+    o.accessibility = true;
+    o.fonts = ["fonts/Inter-Regular.otf", "fonts/Inter-SemiBold.otf", "fonts/JetBrainsMono-Regular.ttf"];
+    HeadlessPlatform p = new HeadlessPlatform(400, 200);
+    Host h = new Host(p, new SoftwareRenderer, o);
+    scope (exit)
+    {
+        h.close();
+    }
+
+    /// Clicks node `id` as a screen reader and runs a frame.
+    void ask(ulong id)
+    {
+        Event e = {kind: EventKind.access, request: AccessRequest(id, AccessAction.click)};
+        h.handle(e);
+        h.frame();
+    }
+
+    p.listening = AccessDemand.full;
+    Signal!size_t cur = signal(size_t(1));
+    Signal!(string[]) files = signal(["a.d", "b.d", "c.d"]);
+    size_t[] closed;
+    TabBar bar = tabBar(() => files.get, cur, (size_t i) { closed ~= i; }, enabled: (size_t i) => i != 2);
+    h.setRoot(column()(bar));
+    h.frame();
+    const(AccessNode)* list = h.access.find(bar.accessId);
+    const(AccessNode)* b = h.access.find(Role.tab, "b.d");
+    const(AccessNode)* x = h.access.find(Role.button, "Close b.d");
+    assert(list.children.length == 3 && b.children == [x.id], "the list holds tabs only");
+    assert(x.info.allows(AccessAction.click) && x.info.allows(AccessAction.focus) == false);
+    assert(x.bounds.x > b.bounds.x && x.bounds.right < b.bounds.right);
+    assert(b.info.selected == Tri.yes && x.info.selected == Tri.unset);
+    h.setFocus(bar);
+    h.frame();
+    assert(p.accessUpdates[$ - 1].focus == b.id, "focus is on the chosen tab");
+
+    ask(h.access.find(Role.button, "Close a.d").id);
+    assert(closed == [0] && cur.peek == 1, "closes without choosing");
+    h.click(Role.button, "Close b.d");
+    assert(closed == [0, 1], "sits where it is drawn");
+    x = h.access.find(Role.button, "Close c.d");
+    assert(x.info.disabled);
+    ask(x.id);
+    ask(h.access.find(Role.tab, "c.d").id);
+    assert(closed == [0, 1] && cur.peek == 1);
+    ask(h.access.find(Role.tab, "a.d").id);
+    assert(cur.peek == 0);
+
+    bar.closeWords = "Fermer %s";
+    bar.onClose = null;
+    files.set(["a.d"]);
+    h.frame();
+    assert(h.access.find(Role.tab, "a.d").children.length == 0, "no button without `onClose`");
+    bar.onClose = (size_t i) {};
+    files.set(["d.d"]);
+    h.frame();
+    assert(h.access.find(Role.button, "Fermer d.d") !is null);
 }
 
 // Disabled tabs ignore presses, keys skip them, and they follow their `enabled` signal.

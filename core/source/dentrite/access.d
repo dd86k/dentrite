@@ -274,6 +274,13 @@ interface AccessPartTree : AccessParts
     ptrdiff_t childPart(Node c);    /// item holding child `c`, or -1 for none
 }
 
+/// `AccessParts` node whose items change places, such as a dock view when a pane closes. Without it an item's id
+/// follows its index. NOTE: an id must keep its role, AT-SPI clients cache which actions a node has.
+interface AccessPartKeys
+{
+    ulong partKey(size_t i); /// number of item `i`, unique in the node and kept while the item lives
+}
+
 /// Id of the window node.
 enum ulong accessRootId = 1;
 
@@ -412,12 +419,11 @@ final class AccessTree
         AccessPartTree nest = cast(AccessPartTree) n;
         if (AccessParts p = cast(AccessParts) n)
         {
-            ulong id = accessIdOf(n);
             items.length = p.accessPartCount();
             held.length = items.length;
             foreach (size_t i, ref AccessNode pn; items)
             {
-                pn.id = partId(id, i);
+                pn.id = partId(n, i);
                 pn.bounds = n.bounds;
                 p.describePart(i, pn.info, pn.bounds);
                 ptrdiff_t up = nest is null ? -1 : nest.partParent(i);
@@ -510,10 +516,11 @@ final class AccessTree
         }
     }
 
-    /// Id of item `i` of the node with id `id`. Bit 62 keeps it apart from other ids, bit 63 from islands.
-    private static ulong partId(ulong id, size_t i)
+    /// Id of item `i` of `n`. Bit 62 keeps it apart from other ids, bit 63 from islands.
+    private static ulong partId(Node n, size_t i)
     {
-        return (mixId(i, id) | 1UL << 62) & ~(1UL << 63);
+        AccessPartKeys k = cast(AccessPartKeys) n;
+        return (mixId(k is null ? i : k.partKey(i), accessIdOf(n)) | 1UL << 62) & ~(1UL << 63);
     }
 
     /// Id of the nearest exposed node at or above `focus`, asking `AccessFocus` and `AccessParts` nodes first.
@@ -529,9 +536,9 @@ final class AccessTree
         if (AccessParts p = cast(AccessParts) focus)
         {
             ptrdiff_t i = p.accessFocusPart();
-            if (i >= 0 && focus.accessId != 0 && (partId(focus.accessId, i) in byId) !is null)
+            if (i >= 0 && focus.accessId != 0 && (partId(focus, i) in byId) !is null)
             {
-                return partId(focus.accessId, i);
+                return partId(focus, i);
             }
         }
         for (Node n = focus; n !is null; n = n.parent)
