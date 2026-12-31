@@ -6,7 +6,7 @@ dentrite needs SDL3 (3.2 or newer), FreeType and HarfBuzz, see the
 repository README for packages and Windows notes. Add it to `dub.sdl`:
 
 ```sdl
-dependency "dentrite" version="~>0.3.0"
+dependency "dentrite" version="~>0.3.1"
 ```
 
 `dentrite` pulls in everything: the core, the GL 3.3 renderer and the SDL3

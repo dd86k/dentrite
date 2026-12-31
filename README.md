@@ -76,8 +76,8 @@ cd examples/debugger && dub        # build and run debugger example
 As a dependency:
 
 ```sdl
-dependency "dentrite" version="~>0.3.0"        # everything
-dependency "dentrite:core" version="~>0.3.0"   # custom platform or headless
+dependency "dentrite" version="~>0.3.1"        # everything
+dependency "dentrite:core" version="~>0.3.1"   # custom platform or headless
 ```
 
 Bindings are hand-written `extern(C)` in `*/source/dentrite/c/`, no ImportC (finicky

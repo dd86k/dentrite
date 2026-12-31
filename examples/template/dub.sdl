@@ -5,7 +5,7 @@ targetPath "bin"
 mainSourceFile "source/app.d"
 
 // Outside this repository, take a dentrite release instead:
-// dependency "dentrite:sdl3" version="~>0.3.0"
+// dependency "dentrite:sdl3" version="~>0.3.1"
 dependency "dentrite:sdl3" path="../.."
 
 // Windows: no console window. D main is wmain under LDC, main under DMD.
