@@ -1,12 +1,10 @@
 # Changelog
 
-## 0.3.0
-
 ### Added
 
-- Right to left text (Hebrew, Arabic), also mixed with left to right. The layout does not mirror.
-- Built-in light look: `WindowOptions.baseLook` picks dark, light or the system's. Dark stays the default.
-- Color picker: `colorPicker` and `colorButton`, plus `DrawList.gradient`, `Hsv`, `Color.hex` and `hexColor`.
+- Right to left text support (Hebrew, Arabic).
+- Built-in light look. Dark stays the default.
+- Color picker widget.
 - Selectable text: `selectable: true` on `label` and `richText`.
 - Context menus: Cut, Copy, Paste and Select all in text fields, Copy link on links.
 - Clipboard images, and `clipboardOffer` to follow what the clipboard holds.
@@ -16,7 +14,7 @@
 
 ### Improved
 
-- The software renderer only redraws what changed, about 10 times faster on hover and typing.
+- The software renderer only redraws what changed, about 10 times faster on hover and typing. (damaged-based rendering)
 - SVGs are drawn again at the size they show, and images below half size no longer alias.
 
 ### Fixed

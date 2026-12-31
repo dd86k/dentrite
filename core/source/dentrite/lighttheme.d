@@ -269,6 +269,10 @@ keys = gray.500
 highlight = accent
 highlightText = white
 separator = gray.200
+[menu.danger]
+fill = red.100
+text = red.600
+highlight = red.600
 
 [menubar]
 text = gray.800

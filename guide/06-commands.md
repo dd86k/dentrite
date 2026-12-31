@@ -89,7 +89,7 @@ while it is set.
 - `menuBar(menu("&File")(items...), ...)`: Alt and a mnemonic opens a menu.
 - `menuItem(cmd)` shows a command. `menuItem(label, action, keys:, ...)`
   makes a one-off item, and `menu(label)(items...)` inside a menu is a
-  submenu.
+  submenu. `variant: "danger"` makes an item red.
 - `popupMenu(items...)` makes a menu to open from code, such as from a
   button: `m.toggle(button)` opens it below the button, or closes it.
 - `contextMenu(items...)(content)` opens on a right click or a long touch

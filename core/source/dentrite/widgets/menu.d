@@ -21,10 +21,20 @@ import std.algorithm.comparison : max, min;
 import std.math : ceil, isInfinity, round;
 
 /// Look of menus. The popup body is the `popup` panel variant.
+///
+/// Apps can add variants: style them in the theme as `[menu.name]`, list them with `dentrite.theme.Variants` in
+/// `WindowOptions.checkTheme`, and pass the name to `menuItem`. A name without a section gets the normal look.
 struct MenuStyle
 {
     enum section = "menu"; /// section name in theme files
 
+    /// Variants theme files can style as `[section.variant]`, for single items.
+    enum Variants
+    {
+        danger, /// destructive action
+    }
+
+    Color fill;                                         /// background of an enabled item
     Color text = Color(0xdd, 0xdd, 0xdd, 0xff);         /// item label
     Color textDisabled = Color(0x80, 0x80, 0x80, 0xff); /// label and shortcut of a disabled item
     Color keys = Color(0x99, 0x99, 0x99, 0xff);         /// shortcut text
@@ -43,6 +53,35 @@ struct MenuStyle
     float hoverDelay = 200; /// milliseconds of hover before a submenu opens or closes
     FontKind font = FontKind.ui; /// label font
     float size = 13;        /// label size
+
+    /// Look of `variant` without a theme: red.
+    static void applyVariant(ref MenuStyle s, string variant)
+    {
+        switch (variant)
+        {
+        case "danger":
+            s.fill = Color(0x3b, 0x22, 0x24, 0xff);
+            s.text = Color(0xf4, 0x7a, 0x7a, 0xff);
+            s.highlight = Color(0xb4, 0x23, 0x2a, 0xff);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+/// Add a `warn` variant:
+unittest
+{
+    import dentrite.theme : checkTheme, Theme, Variants;
+
+    enum string text = "[menu.warn]\ntext = #e5b454\nhighlight = #8f5a00\n";
+    static assert(checkTheme!(MenuStyle, Variants!(MenuStyle, "warn"))(text, "app.theme"));
+
+    Theme t = new Theme(text, "app.theme");
+    assert(t.style!MenuStyle("warn").text == Color(0xe5, 0xb4, 0x54, 0xff));
+    MenuItem item = menuItem("&Suspend", null, variant: "warn");
+    assert(item.variant == "warn");
 }
 
 /// Look of menu bars.
@@ -164,6 +203,7 @@ final class MenuItem : Node
 {
     Command command; /// label, shortcut, states and action, null for a submenu
     Menu sub;        /// submenu, null for a command
+    string variant;  /// theme variant, null for the normal look
 
     private Mnemonic label; /// shown text and mnemonic
     private bool enabled = true; /// accepts activation
@@ -250,7 +290,7 @@ final class MenuItem : Node
     /// Width the row needs and its height.
     Size natural()
     {
-        MenuStyle s = tree.style!MenuStyle();
+        MenuStyle s = tree.style!MenuStyle(variant);
         TextSystem t = tree.text;
         float w = s.padX * 2 + s.gutter + t.measure(s.font, s.size, label.text);
         string k = keysText();
@@ -274,13 +314,14 @@ final class MenuItem : Node
     /// Highlight, check mark or icon, label, shortcut and submenu arrow.
     override void paint(ref PaintContext ctx, Point origin)
     {
-        MenuStyle s = ctx.style!MenuStyle();
+        MenuStyle s = ctx.style!MenuStyle(variant);
         MenuList l = cast(MenuList) parent;
         bool hot = l !is null && l.hotItem is this;
         Rect r = Rect(origin.x, origin.y, size.w, size.h);
-        if (hot)
+        Color back = hot ? s.highlight : enabled ? s.fill : Color.init;
+        if (back.a > 0)
         {
-            ctx.list.rect(r, s.highlight, s.radius);
+            ctx.list.rect(r, back, s.radius);
         }
         Color ink = enabled == false ? s.textDisabled : hot ? s.highlightText : s.text;
         TextSystem t = ctx.text;
@@ -1224,9 +1265,10 @@ final class ContextMenu : Node
 }
 
 /// Menu item running `c`, following its enabled and checked states.
-MenuItem menuItem(Command c)
+MenuItem menuItem(Command c, string variant = null)
 {
     MenuItem it = new MenuItem(c);
+    it.variant = variant;
     if (c.enabled !is null || c.checked !is null)
     {
         effect(() { it.setState(c.isEnabled, c.isChecked); });
@@ -1234,11 +1276,11 @@ MenuItem menuItem(Command c)
     return it;
 }
 
-/// Menu item with its own command: `menuItem("&Copy", &copy, keys: "Ctrl+C")`.
+/// Menu item with its own command: `menuItem("&Copy", &copy, keys: "Ctrl+C")`. `variant: "danger"` makes it red.
 MenuItem menuItem(string label, void delegate() action, string keys = null, Icon icon = Icon.none,
-    bool delegate() enabled = null, bool delegate() checked = null)
+    bool delegate() enabled = null, bool delegate() checked = null, string variant = null)
 {
-    return menuItem(command(label, action, keys, icon, enabled, checked));
+    return menuItem(command(label, action, keys, icon, enabled, checked), variant);
 }
 
 /// Line between groups of menu items.
@@ -1541,6 +1583,48 @@ unittest
     assert(line.size.h == MenuStyle.init.separatorPad * 2 + 1);
     assert(longItem.offset.y == shortItem.size.h + line.size.h);
     assert(m.popup.bounds.y == b.bounds.bottom, "below the button");
+}
+
+// A danger item is red, more so when highlighted, and has no background when disabled. Others stay as they were.
+unittest
+{
+    import dentrite.backend.software : SoftwareRenderer;
+    import dentrite.containers : column;
+    import dentrite.signals : Signal, signal;
+    import dentrite.widgets.button : Button, button;
+
+    Host h = menuHost();
+    scope (exit)
+    {
+        h.close();
+    }
+    Signal!bool on = signal(true);
+    MenuItem plain = menuItem("Reset", null);
+    MenuItem off = menuItem("Power off", null, enabled: &on.get, variant: "danger");
+    Menu m = popupMenu(plain, off);
+    Button b = button("Open");
+    h.setRoot(column()(b));
+    h.frame();
+    m.open(b);
+    m.list.setHot(-1);
+    SoftwareRenderer r = cast(SoftwareRenderer) h.renderer;
+    /// Color near the right end of `n`, past its label.
+    Color back(MenuItem n)
+    {
+        h.frame();
+        Rect k = n.bounds;
+        uint p = r.pixels[cast(int)(k.y + k.h / 2) * r.width + cast(int)(k.right - 5)];
+        return Color(p & 0xff, p >> 8 & 0xff, p >> 16 & 0xff, p >> 24);
+    }
+
+    MenuStyle red = h.tree.style!MenuStyle("danger");
+    Color body_ = back(plain);
+    assert(back(off) == red.fill && body_ != red.fill);
+    m.list.setHot(1);
+    assert(back(off) == red.highlight && back(plain) == body_);
+    m.list.setHot(-1);
+    on.set(false);
+    assert(back(off) == body_);
 }
 
 // Menu bar: a press opens a menu, hover switches menus while one is open, a click on an item closes all and
