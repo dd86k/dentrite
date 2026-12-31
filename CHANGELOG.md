@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1
+
+### Added
+
+- `danger` variant for menu items: `menuItem("&Delete", &del, variant: "danger")`. Apps can add their own, see `MenuStyle`.
+
+### Fixed
+
+- Dialogs: the scroll bar no longer covers the content.
+- Images failed to load in static builds with SDL3_image installed, on Linux with LDC and on Windows.
+
+## 0.3.0
+
 ### Added
 
 - Right to left text support (Hebrew, Arabic).
