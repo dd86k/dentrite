@@ -2,7 +2,7 @@
 /// button, Tab stays inside, and focus goes back where it was on close.
 module dentrite.widgets.dialog;
 
-import dentrite.containers : Flex, ScrollView, pad, row, scroll;
+import dentrite.containers : Flex, ScrollStyle, ScrollView, pad, row, scroll;
 import dentrite.host : Host;
 import dentrite.node;
 import dentrite.overlay : Popup, popup;
@@ -45,6 +45,7 @@ final class Dialog : Node
     int primary;             /// index of the button Enter presses, -1 for none
     float width = 0;         /// fixed width, 0 to fit the content between the style's widths
 
+    private ScrollView view;  /// scrolls the content
     private Button[] buttons; /// in order
     private int result = -1;  /// button that closed the dialog
 
@@ -67,7 +68,8 @@ final class Dialog : Node
             buttons ~= b;
             row_ ~= b;
         }
-        add(scroll()(pad(all: DialogStyle.init.ringRoom)(content)));
+        view = scroll()(pad(all: DialogStyle.init.ringRoom)(content));
+        add(view);
         add(row(gap: DialogStyle.init.buttonGap)(row_));
         popup = .popup(dismiss: false, modal: true, onClose: &closed)(this);
     }
@@ -181,7 +183,8 @@ final class Dialog : Node
     }
 
     /// Title, content, and the buttons at the bottom right, between the style's widths. Content keeps its natural
-    /// width unless it scrolls, then it spans the dialog.
+    /// width unless it scrolls, then it spans the dialog and the bar sits
+    /// in the side padding.
     protected override Size performLayout(Constraints c)
     {
         DialogStyle s = tree.style!DialogStyle();
@@ -199,10 +202,16 @@ final class Dialog : Node
         float fixed = y + s.gap + bs.h + s.padY;
         float most = isInfinity(c.maxH) ? float.infinity : max(0f, c.maxH - s.margin * 2 - fixed) + ring * 2;
         float fh = framed.layout(Constraints(fs.w, fs.w, 0, float.infinity)).h;
-        float sw = fh > most ? w - s.padX * 2 + ring * 2 : fs.w;
+        float sw = fs.w;
+        view.barRoom = 0;
+        if (fh > most)
+        {
+            view.barRoom = tree.style!ScrollStyle().width + 4;
+            sw = w - s.padX * 2 + ring * 2 + min(view.barRoom, max(0f, s.padX - ring));
+        }
         float sh = min(fh, most);
-        children[0].layout(Constraints(sw, sw, sh, sh));
-        children[0].offset = Point(s.padX - ring, y - ring);
+        view.layout(Constraints(sw, sw, sh, sh));
+        view.offset = Point(s.padX - ring, y - ring);
         y += sh - ring * 2 + s.gap;
         children[1].offset = Point(w - s.padX - bs.w, y);
         return c.constrain(Size(w, y + bs.h + s.padY));
@@ -355,7 +364,11 @@ unittest
     ScrollView sv = cast(ScrollView) d.children[0];
     DialogStyle s;
     assert(d.bounds.h == 400 - s.margin * 2 && d.bounds.y == s.margin, "as tall as the window allows");
-    assert(sv.size.w == 300 - s.padX * 2 + s.ringRoom * 2 && d.button(0).bounds.bottom <= d.bounds.bottom);
+    float right = 300 - s.padX;
+    assert(boxes[0].size.w == right - s.padX, "as wide as without the bar");
+    assert(sv.hitTest(Point(d.bounds.x + right - 1, boxes[0].bounds.y + 5), sv.bounds.pos) is boxes[0],
+        "the bar is clear of the boxes");
+    assert(sv.bounds.right < d.bounds.right && d.button(0).bounds.bottom <= d.bounds.bottom);
     assert(h.focused is boxes[0] && sv.scrollY == 0);
     foreach (int i; 0 .. 29)
     {

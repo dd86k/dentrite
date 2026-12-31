@@ -1175,6 +1175,7 @@ final class ScrollView : Node, DragScroller
     bool follow;        /// true to keep showing the end while scrolled to it, for logs
     bool followTop;     /// true to keep showing the top while scrolled to it, for newest-first feeds
     ScrollDrag drag;    /// pointers that scroll it by dragging the content
+    package float barRoom = 0; /// strip kept free of content on the right, for the bar
     private Fling fling;    /// content drag and fling
     private bool dragging;  /// thumb is being dragged
     private float grabY;    /// pointer y minus thumb top at grab
@@ -1207,7 +1208,8 @@ final class ScrollView : Node, DragScroller
     protected override Size performLayout(Constraints c)
     {
         Size own = Size(isInfinity(c.maxW) ? c.minW : c.maxW, isInfinity(c.maxH) ? c.minH : c.maxH);
-        Constraints cc = Constraints(own.w, own.w, 0, float.infinity);
+        float cw = max(0f, own.w - barRoom);
+        Constraints cc = Constraints(cw, cw, 0, float.infinity);
         ViewportAware va = cast(ViewportAware) children[0];
         size = own;
         foreach (int pass; 0 .. 3)

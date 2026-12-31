@@ -1990,6 +1990,10 @@ Node dialogsPage(Gallery g)
     Dialog about = dialog("About the gallery")(label("One page per widget, each showing its variants and states. "
         ~ "Pages are built once, so they keep their state while you switch.", wrap: true));
     Node[] options;
+    options ~= label("Theme", "muted");
+    options ~= comboBox(["System", "Dark", "Light"], signal("System"), accessName: "Theme");
+    options ~= label("Project folder", "muted");
+    options ~= textBox(signal("~/projects"), accessName: "Project folder");
     foreach (string group; ["Editor", "Debugger", "Terminal", "Files"])
     {
         options ~= label(group, "strong");
@@ -2006,7 +2010,7 @@ Node dialogsPage(Gallery g)
         label("Your changes are lost if you don't save them.", wrap: true));
     Dialog settings = dialog("Settings", buttons: ["Cancel", "Save"], primary: 1, width: 360,
         onClose: (int b) { result.set(b == 1 ? "Saved the settings" : "Settings unchanged"); })(
-        column(gap: 6, cross: CrossAlign.start)(options));
+        column(gap: 6)(options));
     Signal!string font = signal("No font picked yet");
     Label sample = label("Sphinx of black quartz, judge my vow", wrap: true);
     FontChoice last;
