@@ -79,6 +79,8 @@ Known gaps, by area.
 ## Images
 
 - SDL3_image is only loaded at run time, no configuration links it. Without it only PNG loads.
+  The same goes for static builds on Windows, where it uses `SDL3.dll` instead of
+  the SDL linked in.
 - PNG: 16-bit samples keep their high byte, gamma, color profiles and APNG frames are ignored.
 - One texture per image, no atlas, so many images split batches.
 - SVGs are drawn again at the size they show up to 4096 pixels a side, larger

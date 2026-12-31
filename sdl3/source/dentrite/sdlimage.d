@@ -1,7 +1,8 @@
 /// Image files decoded by SDL3_image: PNG, JPEG, WebP, BMP, GIF and the other formats its build reads.
 ///
 /// SDL3_image is loaded at run time on first use. Without it PNG files still decode, through `dentrite.png`,
-/// and other formats fail to load. `DENTRITE_SDL_IMAGE` names its file if it is not on the library path.
+/// and other formats fail to load, also when it uses another copy of SDL. `DENTRITE_SDL_IMAGE` names its file
+/// if it is not on the library path.
 /// Animations give their first frame. SVGs are drawn again at the size they show, see `Image.drawWith`.
 module dentrite.sdlimage;
 
@@ -113,7 +114,7 @@ private Image withoutLibrary(const(ubyte)[] data, string what)
 {
     if (isPNG(data) == false)
     {
-        throw new Exception(what ~ ": SDL3_image not found, DENTRITE_SDL_IMAGE names its file");
+        throw new Exception(what ~ ": SDL3_image not found or uses another SDL, DENTRITE_SDL_IMAGE names its file");
     }
     try
     {
@@ -169,6 +170,16 @@ unittest
     string bad = collectExceptionMsg(decodeImage([1, 2, 3]));
     assert(bad.length > 0 && (canLoadImages() || bad.canFind("SDL3_image not found")));
     assert(collectExceptionMsg(loadImage("no such file.png")).canFind("no such file.png"));
+}
+
+// An installed SDL3_image is used, in static builds too.
+version (linux) unittest
+{
+    if (environment.get("DENTRITE_SDL_IMAGE").length == 0)
+    {
+        SDL_SharedObject* lib = SDL_LoadObject("libSDL3_image.so.0");
+        assert(lib is null || canLoadImages());
+    }
 }
 
 // SVGs are drawn again at any size, edges sharp, padded where rounding leaves the aspect.

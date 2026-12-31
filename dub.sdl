@@ -27,6 +27,7 @@ configuration "unittest-static" {
     importPaths "core/source" "gl33/source" "sdl3/source"
     lflags "/LIBPATH:$PACKAGE_DIR/deps" platform="windows"
     lflags "-L$PACKAGE_DIR/deps" "-l:libharfbuzz.a" "-l:libfreetype.a" "-l:libSDL3.a" platform="linux"
+    lflags "--export-dynamic-symbol=SDL_*" platform="linux"
     libs "freetype" "harfbuzz" platform="windows"
     libs "m" "pthread" platform="linux"
     libs "SDL3-static" "kernel32" "user32" "gdi32" "winmm" "imm32" "ole32" "oleaut32" "version" "uuid" \
@@ -95,6 +96,8 @@ subPackage {
         platforms "linux" "windows"
         subConfiguration "dentrite:core" "static"
         lflags "-L$PACKAGE_DIR/deps" "-l:libSDL3.a" platform="linux"
+        // SDL3_image must use this SDL, not the system's
+        lflags "--export-dynamic-symbol=SDL_*" platform="linux"
         libs "m" "pthread" platform="linux"
         libs "SDL3-static" "kernel32" "user32" "gdi32" "winmm" "imm32" "ole32" "oleaut32" "version" "uuid" \
             "advapi32" "setupapi" "shell32" "dinput8" platform="windows"

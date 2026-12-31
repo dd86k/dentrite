@@ -1,7 +1,8 @@
 /// SDL3_image subset, loaded at run time so the library stays optional. Checked against SDL3_image 3.2 headers.
 module dentrite.c.sdlimage;
 
-import dentrite.c.sdl : SDL_IOStream, SDL_LoadFunction, SDL_LoadObject, SDL_SharedObject, SDL_Surface;
+import dentrite.c.sdl : SDL_ClearError, SDL_GetError, SDL_IOStream, SDL_LoadFunction, SDL_LoadObject,
+    SDL_SharedObject, SDL_Surface;
 
 /// `IMG_Load`.
 alias LoadFn = extern (C) SDL_Surface* function(const(char)* file) nothrow @nogc;
@@ -38,7 +39,7 @@ else
 }
 
 /// Loads the library from `path`, or the system's default name when null, once. False if it or a function is
-/// missing. Safe from any thread.
+/// missing, or it uses another copy of SDL. Safe from any thread.
 bool loadSdlImage(const(char)* path)
 {
     __gshared bool tried;
@@ -58,7 +59,17 @@ bool loadSdlImage(const(char)* path)
         IMG_Load = cast(LoadFn) SDL_LoadFunction(lib, "IMG_Load");
         IMG_Load_IO = cast(LoadIOFn) SDL_LoadFunction(lib, "IMG_Load_IO");
         IMG_LoadSizedSVG_IO = cast(LoadSizedSVGFn) SDL_LoadFunction(lib, "IMG_LoadSizedSVG_IO");
-        loaded = IMG_Load !is null && IMG_Load_IO !is null;
+        loaded = IMG_Load !is null && IMG_Load_IO !is null && sharesSDL();
         return loaded;
     }
+}
+
+/// True if SDL3_image uses the SDL linked here. Surfaces of another copy, such as next to a static SDL, are invalid.
+private bool sharesSDL()
+{
+    SDL_ClearError();
+    IMG_Load(""); // fails, setting the error in its SDL
+    bool same = *SDL_GetError() != 0;
+    SDL_ClearError();
+    return same;
 }

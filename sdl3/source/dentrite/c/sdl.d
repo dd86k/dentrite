@@ -300,6 +300,7 @@ bool SDL_Init(uint flags);                              /// starts subsystems
 int SDL_GetVersion();                                   /// loaded version, major * 1000000 + minor * 1000 + patch
 void SDL_Quit();                                        /// stops everything
 const(char)* SDL_GetError();                            /// last error text
+bool SDL_ClearError();                                  /// empties `SDL_GetError`
 const(char)* SDL_GetCurrentVideoDriver();               /// video driver name, such as "x11" or "wayland"
 bool SDL_SetHint(const(char)* name, const(char)* value); /// sets a hint
 void SDL_free(void* mem);                               /// frees SDL allocations
