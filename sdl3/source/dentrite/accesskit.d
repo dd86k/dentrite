@@ -4,7 +4,8 @@
 /// On Linux the AccessKit handlers run on a thread of their own. Activation only flags that the next update must
 /// hold the whole tree and wakes the UI loop, and actions travel as SDL user events, so no dentrite state is
 /// touched there. Windows and macOS call the handlers on the UI thread and take the same path.
-/// NOTE: only the Linux adapter has been run. The Windows and macOS calls follow accesskit-c's SDL example.
+/// NOTE: the Windows adapter has only been run under Wine, with no screen reader. The macOS calls follow
+/// accesskit-c's SDL example and have not been run.
 module dentrite.accesskit;
 
 import core.atomic : atomicLoad, atomicStore, cas;
@@ -62,6 +63,7 @@ final class AccessKitAdapter : AccessAdapter
 
     /// Adapter on `win`, or null when the library is missing or the system has none. `path` overrides the
     /// library file. Actions come back as SDL events of type `actionEvent`, see `request`.
+    /// NOTE: make it before `win` first shows, AccessKit aborts the process on Windows otherwise.
     static AccessKitAdapter open(SDL_Window* win, uint actionEvent, const(char)* path)
     {
         if (loadAccessKit(path) == false)

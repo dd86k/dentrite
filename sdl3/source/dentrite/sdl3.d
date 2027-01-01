@@ -578,8 +578,18 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
         forced = o.scale;
         int w = toWindow(o.width);
         int h = toWindow(o.height);
+        // NOTE: AccessKit aborts the process on Windows if the window shows before its adapter is made, macOS wants
+        // the same order.
+        version (linux)
+        {
+            bool showLate = false;
+        }
+        else
+        {
+            bool showLate = o.accessibility && o.hidden == false;
+        }
         ulong flags = SDL_WINDOW_RESIZABLE | (useGL ? SDL_WINDOW_OPENGL : 0)
-            | (forced > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (o.hidden ? SDL_WINDOW_HIDDEN : 0)
+            | (forced > 0 ? 0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) | (o.hidden || showLate ? SDL_WINDOW_HIDDEN : 0)
             | (o.fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
         win = SDL_CreateWindow(o.title.toStringz, w, h, flags);
         if (useGL)
@@ -636,6 +646,10 @@ final class SdlWindow : TopWindow, WindowControl, PopupWindows, AccessAdapter, F
                 logLine(Severity.warning,
                     "accessibility off, AccessKit not found. DENTRITE_ACCESSKIT names its file");
             }
+        }
+        if (showLate)
+        {
+            SDL_ShowWindow(win);
         }
     }
 

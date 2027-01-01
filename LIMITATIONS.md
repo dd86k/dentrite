@@ -165,8 +165,8 @@ Known gaps, by area.
 - Table cells carry their row and column, but accesskit-c 0.23 has no AT-SPI
   table interface, so Orca reads them as plain cells.
 - Island text boxes take no `setValue` or `setSelection`.
-- Only the Linux adapter has been run (AT-SPI). Windows and macOS follow
-  accesskit-c's SDL example.
+- Screen readers have only been tried on Linux (AT-SPI). The Windows adapter
+  has been run under Wine, the macOS one not at all.
 
 ## Touch
 

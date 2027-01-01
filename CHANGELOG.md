@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Crash at startup on Windows with `accessibility` on and `accesskit.dll` found.
+
 ## 0.3.1
 
 ### Added
